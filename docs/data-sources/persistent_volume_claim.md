@@ -49,6 +49,7 @@ Optional:
 
 - `selector` (Block List) A label query over volumes to consider for binding. (see [below for nested schema](#nestedblock--spec--selector))
 - `storage_class_name` (String) Name of the storage class requested by the claim
+- `volume_attributes_class_name` (String) Name of the volume attributes class used by this claim.
 - `volume_mode` (String) Defines what type of volume is required by the claim.
 - `volume_name` (String) The binding reference to the PersistentVolume backing this claim.
 

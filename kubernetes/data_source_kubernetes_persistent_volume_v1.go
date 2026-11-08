@@ -96,6 +96,11 @@ func dataSourceKubernetesPersistentVolumeV1() *schema.Resource {
 							Description: "A description of the persistent volume's class. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes/#class",
 							Optional:    true,
 						},
+						"volume_attributes_class_name": {
+							Type:        schema.TypeString,
+							Description: "A description of the persistent volume's volume attributes class. More info: https://kubernetes.io/docs/concepts/storage/volume-attributes-classes/",
+							Optional:    true,
+						},
 						"node_affinity": {
 							Type:        schema.TypeList,
 							Description: "A description of the persistent volume's node affinity. More info: https://kubernetes.io/docs/concepts/storage/volumes/#local",

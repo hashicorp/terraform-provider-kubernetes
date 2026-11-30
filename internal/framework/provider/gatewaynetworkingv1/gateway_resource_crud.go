@@ -136,10 +136,10 @@ func (r *GatewayResource) Read(ctx context.Context, req resource.ReadRequest, re
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, gatewayIdentity(namespace, name))...)
 }
 
-// gatewaySpecPatch diffs the managed spec so removed nested fields become
-// explicit nulls instead of disappearing through omitempty and remaining
+// gatewaySpecPatch is shared by Gateway and HTTPRoute so removed nested fields
+// become explicit nulls instead of disappearing through omitempty and remaining
 // remote.
-func gatewaySpecPatch(before, after gatewayv1.GatewaySpec) (json.RawMessage, error) {
+func gatewaySpecPatch[T any](before, after T) (json.RawMessage, error) {
 	oldJSON, err := json.Marshal(before)
 	if err != nil {
 		return nil, err

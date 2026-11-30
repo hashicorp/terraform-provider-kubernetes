@@ -28,5 +28,7 @@ func TestGatewayClassMuxRegistration(t *testing.T) {
 	require.Contains(t, response.ResourceSchemas, "kubernetes_gateway_class_v1")
 	require.Contains(t, response.DataSourceSchemas, "kubernetes_gateway_class_v1")
 	require.Contains(t, response.ResourceSchemas, "kubernetes_gateway_v1")
+	require.Contains(t, response.ResourceSchemas, "kubernetes_http_route_v1")
 	require.Contains(t, response.DataSourceSchemas, "kubernetes_gateway_v1")
+	require.Contains(t, response.DataSourceSchemas, "kubernetes_http_route_v1")
 }

@@ -41,3 +41,7 @@
 ```release-note:note
 `resource/kubernetes_persistent_volume_claim_v1`: An invalid quantity in `resources.limits` or `resources.requests` is reported during validation. A plan that sets `storage_class_name`, `volume_name` or `volume_mode` on a claim whose state holds none reads the claim from Kubernetes, even with `-refresh=false`.
 ```
+
+```release-note:bug
+`resource/kubernetes_persistent_volume_v1`: Adding `claim_ref` for the claim that already holds the volume, for example with `-refresh=false` after the claim bound it, no longer rewrites the reference without the claim's UID, which made Kubernetes mark the claim `Lost`. Changing `claim_ref` to another claim gives a warning.
+```

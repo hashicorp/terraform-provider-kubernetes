@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -247,6 +248,87 @@ resource "kubernetes_persistent_volume_v1" "test" {
 					testAccUIDsEqual(&replaced, &kept, true),
 					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.revision", "two"),
 				),
+			},
+		},
+	})
+}
+
+// Kubernetes takes a claim reference without the claim's UID and then treats
+// a bound claim as lost. Writing down the claim that already holds the volume,
+// from state that predates the binding, must leave the pair bound.
+func TestAccKubernetesPersistentVolumeV1_claimRefOfBoundClaim(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	config := func(claimRef string) string {
+		return fmt.Sprintf(`resource "kubernetes_persistent_volume_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec {
+    capacity = {
+      storage = "1Gi"
+    }
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = %[1]q
+    %[2]s
+    persistent_volume_source {
+      host_path {
+        path = "/tmp/%[1]s"
+      }
+    }
+  }
+}
+
+resource "kubernetes_persistent_volume_claim_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = %[1]q
+    volume_name        = kubernetes_persistent_volume_v1.test.metadata[0].name
+    resources {
+      requests = {
+        storage = "1Gi"
+      }
+    }
+  }
+}
+`, name, claimRef)
+	}
+	stillBound := func(*terraform.State) error {
+		conn, err := kubetest.Clientset()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		// The volume controller reacts within its sync period.
+		time.Sleep(10 * time.Second)
+		claim, err := conn.CoreV1().PersistentVolumeClaims("default").Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		volume, err := conn.CoreV1().PersistentVolumes().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if claim.Status.Phase != "Bound" || volume.Spec.ClaimRef == nil || volume.Spec.ClaimRef.UID != claim.UID {
+			return fmt.Errorf("the pair is no longer bound: claim phase %s, volume claimRef %+v", claim.Status.Phase, volume.Spec.ClaimRef)
+		}
+		return nil
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
+		Steps: []resource.TestStep{
+			{Config: config("")},
+			{
+				Config: config(fmt.Sprintf(`claim_ref = {
+      name = %q
+    }`, name)),
+				Check: stillBound,
 			},
 		},
 	})

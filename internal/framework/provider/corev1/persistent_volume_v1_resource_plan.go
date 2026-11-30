@@ -5,6 +5,7 @@ package corev1
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -93,6 +94,11 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 		resp.RequiresReplace = append(resp.RequiresReplace, source)
 	}
 
+	// The warnings below describe the volume, so they do not apply when the
+	// plan replaces it.
+	priorSpec := prior.Elements()[0].(types.Object).Attributes()
+	replaced := len(resp.RequiresReplace) > 0 || !spec["volume_mode"].Equal(priorSpec["volume_mode"])
+
 	affinity := specPath.AtName("node_affinity")
 	before := persistentVolumeSpecPart(prior, "node_affinity").NodeAffinity
 	after := persistentVolumeSpecPart(planned, "node_affinity").NodeAffinity
@@ -100,8 +106,10 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 	case !fullyKnown(ctx, spec["node_affinity"]):
 		warnUnknownImmutable(&resp.Diagnostics, affinity, volumeObject)
 	case after == nil && before != nil:
-		resp.Diagnostics.AddAttributeWarning(affinity, "Node affinity is no longer managed",
-			"Kubernetes does not allow removing the node affinity of a persistent volume. The volume keeps its node affinity, and Terraform stops tracking it.")
+		if !replaced {
+			resp.Diagnostics.AddAttributeWarning(affinity, "Node affinity is no longer managed",
+				"Kubernetes does not allow removing the node affinity of a persistent volume. The volume keeps its node affinity, and Terraform stops tracking it.")
+		}
 	case after == nil:
 	case before == nil:
 		// The state holds none, but the volume may have one that the
@@ -115,6 +123,15 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 		}
 	case !nodeAffinityEqual(before, after):
 		resp.RequiresReplace = append(resp.RequiresReplace, affinity)
+		replaced = true
+	}
+
+	// Kubernetes takes a new claim reference without the bound claim's UID.
+	was := persistentVolumeSpecPart(prior, "claim_ref").ClaimRef
+	now := persistentVolumeSpecPart(planned, "claim_ref").ClaimRef
+	if !replaced && was != nil && now != nil && fullyKnown(ctx, spec["claim_ref"]) && !sameClaim(was, now) {
+		resp.Diagnostics.AddAttributeWarning(specPath.AtName("claim_ref"), "Changing the claim reference releases the current claim",
+			fmt.Sprintf("The volume is reserved for or bound to claim %s/%s. If that claim is bound to the volume, it loses the volume and Kubernetes marks the claim Lost.", was.Namespace, was.Name))
 	}
 }
 

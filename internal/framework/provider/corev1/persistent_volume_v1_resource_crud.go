@@ -190,8 +190,16 @@ func persistentVolumeSpecPatch(prior, planned, live *corev1.PersistentVolumeSpec
 	// change to it, even to the order of its values.
 	set(planned.NodeAffinity != nil && !nodeAffinityEqual(prior.NodeAffinity, planned.NodeAffinity) &&
 		!nodeAffinityEqual(live.NodeAffinity, planned.NodeAffinity), "nodeAffinity", planned.NodeAffinity)
-	set(planned.ClaimRef != nil && different(prior.ClaimRef, planned.ClaimRef), "claimRef", planned.ClaimRef)
+	// A claim reference is sent without the claim's UID, and Kubernetes then
+	// treats a bound claim as lost. A reference the volume already has, set by
+	// the claim that bound it, is therefore not sent again.
+	set(planned.ClaimRef != nil && different(prior.ClaimRef, planned.ClaimRef) &&
+		!sameClaim(live.ClaimRef, planned.ClaimRef), "claimRef", planned.ClaimRef)
 	return ops
+}
+
+func sameClaim(a, b *corev1.ObjectReference) bool {
+	return a != nil && b != nil && a.Namespace == b.Namespace && a.Name == b.Name
 }
 
 func (r *PersistentVolumeV1) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

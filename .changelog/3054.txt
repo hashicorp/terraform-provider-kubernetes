@@ -1,5 +1,5 @@
 ```release-note:feature
-New resource: `kubernetes_manifest_v2`, the successor of `kubernetes_manifest`. It applies a manifest written in HCL or YAML with server-side apply, without reading the kind's schema from the cluster, so a CustomResourceDefinition and its custom resources can be created in one apply. A `moved` block moves a resource from `kubernetes_manifest`, or from `kubectl_manifest` of another provider.
+New resource: `kubernetes_manifest_v2`, the successor of `kubernetes_manifest`. It uses server-side apply for HCL or YAML manifests. Planning a new object does not require its kind to exist: a CustomResourceDefinition and its custom resources can be created in one apply when the custom resources depend on the definition. Terraform 1.8+ supports `moved` blocks from `kubernetes_manifest` or from another provider's `kubectl_manifest`.
 ```
 
 ```release-note:feature

@@ -130,6 +130,11 @@ func (a *JobRunAction) Invoke(ctx context.Context, req action.InvokeRequest, res
 		resp.Diagnostics.AddError("Kubernetes client unavailable", err.Error())
 		return
 	}
+	timeout, err := common.ActionTimeout(config.Timeout, defaultJobTimeout)
+	if err != nil {
+		resp.Diagnostics.AddError("Job not created", err.Error())
+		return
+	}
 	job, err := jobToRun(ctx, conn, config)
 	if err != nil {
 		resp.Diagnostics.AddError("Job not created", err.Error())
@@ -154,9 +159,11 @@ func (a *JobRunAction) Invoke(ctx context.Context, req action.InvokeRequest, res
 	}
 
 	finished := await.Expectation{Description: "the Job to complete", Met: jobFinished}
-	waitCtx, cancel := context.WithTimeout(ctx, common.DurationOr(config.Timeout, defaultJobTimeout))
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if _, err := await.Until(waitCtx, client, job.GetName(), []await.Expectation{finished.Reported(func(status string) { report("%s", status) })}); err != nil {
+	// The wait follows the Job that was created, not whichever Job has its name.
+	expected := []await.Expectation{await.SameObject(job.GetUID()), finished.Reported(func(status string) { report("%s", status) })}
+	if _, err := await.Until(waitCtx, client, job.GetName(), expected); err != nil {
 		detail := fmt.Sprintf("%s was created, but did not complete: %s.", target, strings.TrimRight(err.Error(), "."))
 		if problems := common.PodProblems(ctx, conn, job); problems != "" {
 			detail += "\n\n" + problems
@@ -167,10 +174,21 @@ func (a *JobRunAction) Invoke(ctx context.Context, req action.InvokeRequest, res
 	report("%s completed", target)
 }
 
-// jobToRun builds the Job from the configured source.
+// jobToRun builds the Job from the configured source. It checks the arguments
+// again: schema validators only see values that are known at plan, and an
+// empty namespace must not fall back to the default one.
 func jobToRun(ctx context.Context, conn kubernetes.Interface, config jobRunModel) (*unstructured.Unstructured, error) {
 	namespace := config.Namespace.ValueString()
-	if !config.CronJob.IsNull() {
+	fromManifest := !config.Manifest.IsNull() && !config.Manifest.IsUnderlyingValueNull()
+	switch {
+	case config.CronJob.IsNull() != fromManifest:
+		return nil, errors.New("set exactly one of cron_job and manifest")
+	case !config.Namespace.IsNull() && namespace == "":
+		return nil, errors.New("namespace is empty")
+	case !fromManifest && config.CronJob.ValueString() == "":
+		return nil, errors.New("cron_job is empty")
+	}
+	if !fromManifest {
 		if namespace == "" {
 			namespace = metav1.NamespaceDefault
 		}

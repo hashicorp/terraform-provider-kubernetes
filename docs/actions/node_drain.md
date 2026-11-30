@@ -69,7 +69,7 @@ action "kubernetes_node_drain" "worker" {
 }
 ```
 
-### Drain nodes for maintenance, then return them to service
+### Drain a node for maintenance, then return it to service
 
 ```terraform
 resource "terraform_data" "kernel" {
@@ -77,24 +77,24 @@ resource "terraform_data" "kernel" {
   lifecycle {
     action_trigger {
       events  = [before_update]
-      actions = [action.kubernetes_node_drain.batch]
+      actions = [action.kubernetes_node_drain.worker_1]
     }
     action_trigger {
       events  = [after_update]
-      actions = [action.kubernetes_node_uncordon.batch]
+      actions = [action.kubernetes_node_uncordon.worker_1]
     }
   }
 }
 
-action "kubernetes_node_drain" "batch" {
+action "kubernetes_node_drain" "worker_1" {
   config {
-    label_selector = "node-group=batch"
+    name = "worker-1"
   }
 }
 
-action "kubernetes_node_uncordon" "batch" {
+action "kubernetes_node_uncordon" "worker_1" {
   config {
-    label_selector = "node-group=batch"
+    name = "worker-1"
   }
 }
 ```
@@ -102,7 +102,7 @@ action "kubernetes_node_uncordon" "batch" {
 ### Drain on demand
 
 ```shell
-terraform apply -invoke=action.kubernetes_node_drain.batch
+terraform apply -invoke=action.kubernetes_node_drain.worker_1
 ```
 
 ## Argument Reference
@@ -111,6 +111,9 @@ The following arguments are supported in the `config` block. Set exactly one of 
 
 * `name` - (Optional) Name of one node.
 * `label_selector` - (Optional) Label selector of the nodes, such as `node-group=blue` or `node-group in (blue, green)`, in the form `kubectl` takes with `--selector`. It must name at least one label.
+
+An empty `name` or `label_selector` is an error, also when the value is only known during the apply. The action never falls back to all nodes.
+
 * `ignore_daemonsets` - (Optional) Leave the pods of DaemonSets on the node, since their controller would create them again at once. When `false`, such a pod makes the action fail. Defaults to `true`.
 * `delete_emptydir_data` - (Optional) Evict pods that use `emptyDir` volumes, whose data is deleted with the pod. When `false`, such a pod makes the action fail. Defaults to `false`.
 * `force` - (Optional) Delete pods that no controller manages, which nothing creates again. When `false`, such a pod makes the action fail. Defaults to `false`.
@@ -120,10 +123,13 @@ The following arguments are supported in the `config` block. Set exactly one of 
 ## Behavior
 
 - **Several nodes are made unschedulable first, then emptied one at a time,** in the order of their names. An evicted pod therefore cannot move to a node whose turn comes later.
+- **A selector takes all its nodes out of scheduling together.** That suits a group that is being removed or replaced. Pods that can run only on those nodes stay pending until the nodes are uncordoned, so for maintenance that keeps a group in service, drain its nodes one at a time by `name`.
+- **An eviction that a disruption budget refuses is tried again every 5 seconds** until it is allowed or the timeout passes.
 - **A node that cannot be emptied stays unschedulable, and does not stop the others.** The action fails when a pod blocks the drain or the timeout passes, for example while a pod disruption budget does not allow an eviction. The error names each node that still has pods. Pods that already left a node are not brought back.
 - **Pods that block a drain are named before any pod of that node is evicted:** pods without a controller, pods with `emptyDir` volumes and, with `ignore_daemonsets = false`, pods of DaemonSets.
-- **A selector that matches no node is a warning,** and the action does nothing.
+- **A selector that matches no node fails the action,** as a `name` that no node has does. It is most often a misspelled label, and no node is changed. Where no match is acceptable, such as for a group that may be empty, `on_failure = continue` on the trigger turns a failed action into a warning. That applies to every failure of the action, not only to this one.
+- **The action ends when the pods have left the nodes.** It does not wait for their replacements to become ready on other nodes.
 - **Draining a node that is already drained changes nothing.**
 - **Invocations of several resources can run at the same time,** for example when Terraform destroys several machines at once. Pod disruption budgets are what limits how many pods of a workload are down together.
 
-The credentials of the provider need `get` and `patch` on nodes, `list` on nodes with `label_selector`, `list` on pods in all namespaces, `create` on `pods/eviction`, and `get` on DaemonSets.
+The credentials of the provider need `get` and `patch` on nodes, `list` on nodes with `label_selector`, `list` and `get` on pods in all namespaces, `create` on `pods/eviction`, and `get` on DaemonSets.

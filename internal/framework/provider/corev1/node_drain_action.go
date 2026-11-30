@@ -12,11 +12,9 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/action/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
@@ -37,6 +35,8 @@ var (
 
 const defaultDrainTimeout = 10 * time.Minute
 
+var evictRetryDelay = 5 * time.Second
+
 // NodeDrainAction makes one node, or the nodes a label selector matches,
 // unschedulable and evicts their pods, as kubectl drain does. A node that
 // cannot be emptied is left unschedulable. Draining a node that is already
@@ -46,8 +46,7 @@ type NodeDrainAction struct {
 }
 
 type nodeDrainModel struct {
-	Name               types.String `tfsdk:"name"`
-	LabelSelector      types.String `tfsdk:"label_selector"`
+	nodeTarget
 	IgnoreDaemonSets   types.Bool   `tfsdk:"ignore_daemonsets"`
 	DeleteEmptyDirData types.Bool   `tfsdk:"delete_emptydir_data"`
 	Force              types.Bool   `tfsdk:"force"`
@@ -73,9 +72,7 @@ func (a *NodeDrainAction) Schema(_ context.Context, _ action.SchemaRequest, resp
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Makes one node, or the nodes a label selector matches, unschedulable and evicts their pods, as `kubectl drain` does. " +
 			"Evictions honor pod disruption budgets. A node that cannot be emptied is left unschedulable.",
-		Attributes: map[string]schema.Attribute{
-			"name":           nodeNameAttribute(),
-			"label_selector": nodeSelectorAttribute(),
+		Attributes: nodeTargetAttributes(map[string]schema.Attribute{
 			"ignore_daemonsets": schema.BoolAttribute{
 				Optional: true,
 				MarkdownDescription: "Leave the pods of DaemonSets on the node, since their controller would create them again at once. " +
@@ -101,14 +98,14 @@ func (a *NodeDrainAction) Schema(_ context.Context, _ action.SchemaRequest, resp
 				MarkdownDescription: "How long to wait for the pods to leave the nodes, in total, as a duration such as `90s` or `10m`. Defaults to `10m`.",
 				Validators:          []validator.String{common.DurationValidator()},
 			},
-		},
+		}),
 	}
 }
 
 func (a *NodeDrainAction) ValidateConfig(ctx context.Context, req action.ValidateConfigRequest, resp *action.ValidateConfigResponse) {
 	var config nodeDrainModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	validateNodeTarget(config.Name, config.LabelSelector, &resp.Diagnostics)
+	config.validate(&resp.Diagnostics)
 }
 
 func (a *NodeDrainAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
@@ -118,17 +115,22 @@ func (a *NodeDrainAction) Invoke(ctx context.Context, req action.InvokeRequest, 
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	timeout, err := common.ActionTimeout(config.Timeout, defaultDrainTimeout)
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid timeout", err.Error())
+		return
+	}
 	options := drainOptions{
 		ignoreDaemonSets:   config.IgnoreDaemonSets.IsNull() || config.IgnoreDaemonSets.ValueBool(),
 		deleteEmptyDirData: config.DeleteEmptyDirData.ValueBool(),
 		force:              config.Force.ValueBool(),
 		gracePeriodSeconds: -1,
-		timeout:            common.DurationOr(config.Timeout, defaultDrainTimeout),
+		timeout:            timeout,
 	}
 	if !config.GracePeriodSeconds.IsNull() {
 		options.gracePeriodSeconds = int(config.GracePeriodSeconds.ValueInt64())
 	}
-	nodes, diags := selectNodes(ctx, conn, config.Name.ValueString(), config.LabelSelector.ValueString())
+	nodes, diags := selectNodes(ctx, conn, config.nodeTarget)
 	resp.Diagnostics.Append(diags...)
 	resp.Diagnostics.Append(drainNodes(ctx, conn, nodes, options, common.ActionProgress(resp))...)
 }
@@ -160,8 +162,11 @@ func drainNodes(ctx context.Context, conn kubernetes.Interface, nodes []corev1.N
 		GracePeriodSeconds:  options.gracePeriodSeconds,
 		IgnoreAllDaemonSets: options.ignoreDaemonSets,
 		DeleteEmptyDirData:  options.deleteEmptyDirData,
-		Out:                 output,
-		ErrOut:              output,
+		// As kubectl drain: an eviction that a disruption budget refuses is
+		// tried again after a pause, not at once.
+		EvictErrorRetryDelay: evictRetryDelay,
+		Out:                  output,
+		ErrOut:               output,
 		OnPodDeletionOrEvictionFinished: func(pod *corev1.Pod, _ bool, err error) {
 			if err == nil {
 				report("Pod %s/%s left node %s", pod.Namespace, pod.Name, pod.Spec.NodeName)
@@ -178,7 +183,8 @@ func drainNodes(ctx context.Context, conn kubernetes.Interface, nodes []corev1.N
 	deadline := time.Now().Add(options.timeout)
 	var failed []string
 	for _, node := range nodes {
-		if helper.Timeout = time.Until(deadline); helper.Timeout <= 0 {
+		// A timeout of zero means no timeout to the drain library.
+		if helper.Timeout = time.Until(deadline).Round(time.Second); helper.Timeout <= 0 {
 			failed = append(failed, fmt.Sprintf("Node %s: the timeout passed before its turn", node.Name))
 			continue
 		}
@@ -190,7 +196,7 @@ func drainNodes(ctx context.Context, conn kubernetes.Interface, nodes []corev1.N
 	}
 	if len(failed) > 0 {
 		diags.AddError("Node not drained",
-			fmt.Sprintf("The nodes are unschedulable, but the pods of %d of %d could not all be removed:\n%s", len(failed), len(nodes), strings.Join(failed, "\n")))
+			fmt.Sprintf("%d of %d nodes are unschedulable but still have pods:\n%s", len(failed), len(nodes), strings.Join(failed, "\n")))
 	}
 	return diags
 }
@@ -209,10 +215,25 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
+// nodeTarget selects the nodes an action works on: one by name, or those a
+// label selector matches.
+type nodeTarget struct {
+	Name          types.String `tfsdk:"name"`
+	LabelSelector types.String `tfsdk:"label_selector"`
+}
+
 // selectNodes returns the node that is named, or the nodes the label selector
-// matches, by name. A selector that matches no node is a warning: there is
-// nothing to do.
-func selectNodes(ctx context.Context, conn kubernetes.Interface, name, selector string) (nodes []corev1.Node, diags diag.Diagnostics) {
+// matches, by name. It refuses a target that names no node before it asks the
+// cluster anything: a value that was not known at plan may be empty, and a
+// list without a selector returns every node. A selector that matches no node
+// is an error, as a name that no node has: it is most often a misspelled
+// label, and an action that then does nothing must not look like success.
+func selectNodes(ctx context.Context, conn kubernetes.Interface, target nodeTarget) (nodes []corev1.Node, diags diag.Diagnostics) {
+	if problem := target.problem(); problem != "" {
+		diags.AddError("Invalid node selection", problem)
+		return nil, diags
+	}
+	name, selector := target.Name.ValueString(), target.LabelSelector.ValueString()
 	if name != "" {
 		node, err := conn.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
 		switch {
@@ -231,46 +252,56 @@ func selectNodes(ctx context.Context, conn kubernetes.Interface, name, selector 
 		return nil, diags
 	}
 	if len(list.Items) == 0 {
-		diags.AddWarning("No node selected", fmt.Sprintf("No node matches the label selector %q, so the action did nothing.", selector))
+		diags.AddError("No node selected", fmt.Sprintf("No node matches the label selector %q. No node was changed.", selector))
+		return nil, diags
 	}
 	slices.SortFunc(list.Items, func(a, b corev1.Node) int { return strings.Compare(a.Name, b.Name) })
 	return list.Items, diags
 }
 
-// validateNodeTarget requires either a name or a label selector that names at
-// least one label. An empty selector would match every node.
-func validateNodeTarget(name, selector types.String, diags *diag.Diagnostics) {
-	if diags.HasError() || name.IsUnknown() || selector.IsUnknown() {
+// problem says what is wrong with the selection, or nothing. Exactly one of
+// name and label selector must be given, and the selector must name at least
+// one label: an empty selector matches every node.
+func (t nodeTarget) problem() string {
+	name, selector := t.Name.ValueString(), t.LabelSelector.ValueString()
+	if (name == "") == (selector == "") {
+		return "Set exactly one of `name` and `label_selector`. Neither may be empty."
+	}
+	if name != "" {
+		return ""
+	}
+	parsed, err := labels.Parse(selector)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("The label selector %q is not valid: %s.", selector, err)
+	case parsed.Empty():
+		return "The label selector must name at least one label."
+	}
+	return ""
+}
+
+// validate checks the node selection once all of it is known at plan.
+func (t nodeTarget) validate(diags *diag.Diagnostics) {
+	if diags.HasError() || t.Name.IsUnknown() || t.LabelSelector.IsUnknown() {
 		return
 	}
-	if name.IsNull() == selector.IsNull() {
-		diags.AddError("Invalid node selection", "Set exactly one of `name` and `label_selector`.")
-		return
-	}
-	if selector.IsNull() {
-		return
-	}
-	if parsed, err := labels.Parse(selector.ValueString()); err != nil {
-		diags.AddAttributeError(path.Root("label_selector"), "Invalid label selector", err.Error())
-	} else if parsed.Empty() {
-		diags.AddAttributeError(path.Root("label_selector"), "Invalid label selector", "The selector must name at least one label.")
+	if problem := t.problem(); problem != "" {
+		diags.AddError("Invalid node selection", problem)
 	}
 }
 
-func nodeNameAttribute() schema.StringAttribute {
-	return schema.StringAttribute{
+// nodeTargetAttributes adds the arguments that select nodes to an action's own.
+func nodeTargetAttributes(attributes map[string]schema.Attribute) map[string]schema.Attribute {
+	attributes["name"] = schema.StringAttribute{
 		Optional:            true,
 		MarkdownDescription: "Name of one node. Set either `name` or `label_selector`.",
-		Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
 	}
-}
-
-func nodeSelectorAttribute() schema.StringAttribute {
-	return schema.StringAttribute{
+	attributes["label_selector"] = schema.StringAttribute{
 		Optional: true,
 		MarkdownDescription: "Label selector of the nodes, such as `node-group=blue` or `node-group in (blue, green)`, " +
 			"in the form `kubectl` takes with `--selector`. Set either `name` or `label_selector`.",
 	}
+	return attributes
 }
 
 func nodeClient(meta func() any, diags *diag.Diagnostics) kubernetes.Interface {

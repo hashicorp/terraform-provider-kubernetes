@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -29,6 +30,27 @@ func TestRestartable(t *testing.T) {
 	} {
 		if err := restartable(&unstructured.Unstructured{Object: map[string]any{"spec": tc.spec}}); (err == nil) != tc.want {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Values that were not known at plan are checked when the action runs. An
+// empty namespace is refused, not read as the default one.
+func TestRolloutRestartTarget(t *testing.T) {
+	text, null := types.StringValue, types.StringNull()
+	for name, tc := range map[string]struct {
+		config    rolloutRestartModel
+		namespace string
+	}{
+		"default namespace": {rolloutRestartModel{Kind: text("Deployment"), Name: text("web"), Namespace: null, Timeout: null}, "default"},
+		"named namespace":   {rolloutRestartModel{Kind: text("DaemonSet"), Name: text("web"), Namespace: text("prod"), Timeout: text("90s")}, "prod"},
+		"empty namespace":   {rolloutRestartModel{Kind: text("Deployment"), Name: text("web"), Namespace: text(""), Timeout: null}, ""},
+		"empty name":        {rolloutRestartModel{Kind: text("Deployment"), Name: text(""), Namespace: null, Timeout: null}, ""},
+		"other kind":        {rolloutRestartModel{Kind: text("Job"), Name: text("web"), Namespace: null, Timeout: null}, ""},
+		"bad timeout":       {rolloutRestartModel{Kind: text("Deployment"), Name: text("web"), Namespace: null, Timeout: text("soon")}, ""},
+	} {
+		if _, namespace, _, err := tc.config.target(); (err == nil) != (tc.namespace != "") || err == nil && namespace != tc.namespace {
+			t.Errorf("%s: namespace %q, %v", name, namespace, err)
 		}
 	}
 }

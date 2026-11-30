@@ -9,7 +9,6 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/action/schema"
-	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 
 	"k8s.io/kubectl/pkg/drain"
@@ -30,11 +29,6 @@ type NodeScheduleAction struct {
 
 	// cordon is true for kubernetes_node_cordon, false for kubernetes_node_uncordon.
 	cordon bool
-}
-
-type nodeScheduleModel struct {
-	Name          types.String `tfsdk:"name"`
-	LabelSelector types.String `tfsdk:"label_selector"`
 }
 
 func NewNodeCordonAction() action.Action {
@@ -67,24 +61,24 @@ func (a *NodeScheduleAction) Schema(_ context.Context, _ action.SchemaRequest, r
 	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: description,
-		Attributes:          map[string]schema.Attribute{"name": nodeNameAttribute(), "label_selector": nodeSelectorAttribute()},
+		Attributes:          nodeTargetAttributes(map[string]schema.Attribute{}),
 	}
 }
 
 func (a *NodeScheduleAction) ValidateConfig(ctx context.Context, req action.ValidateConfigRequest, resp *action.ValidateConfigResponse) {
-	var config nodeScheduleModel
+	var config nodeTarget
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	validateNodeTarget(config.Name, config.LabelSelector, &resp.Diagnostics)
+	config.validate(&resp.Diagnostics)
 }
 
 func (a *NodeScheduleAction) Invoke(ctx context.Context, req action.InvokeRequest, resp *action.InvokeResponse) {
-	var config nodeScheduleModel
+	var config nodeTarget
 	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
 	conn := nodeClient(a.SDKv2Meta, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	nodes, diags := selectNodes(ctx, conn, config.Name.ValueString(), config.LabelSelector.ValueString())
+	nodes, diags := selectNodes(ctx, conn, config)
 	resp.Diagnostics.Append(diags...)
 	state := "schedulable"
 	if a.cordon {

@@ -45,12 +45,19 @@ func (v durationValidator) ValidateString(ctx context.Context, req validator.Str
 	}
 }
 
-// DurationOr returns a validated duration argument, or fallback when it is not set.
-func DurationOr(v types.String, fallback time.Duration) time.Duration {
-	if d, err := time.ParseDuration(v.ValueString()); err == nil && d > 0 {
-		return d
+// ActionTimeout reads the timeout argument of an action: fallback when it is
+// not set, an error when it is not a positive duration. Schema validators
+// only see values that are known at plan, so an action checks the values it
+// acts on again when it is invoked.
+func ActionTimeout(v types.String, fallback time.Duration) (time.Duration, error) {
+	if v.IsNull() {
+		return fallback, nil
 	}
-	return fallback
+	d, err := time.ParseDuration(v.ValueString())
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf(`timeout %q must be a positive duration such as "90s" or "10m"`, v.ValueString())
+	}
+	return d, nil
 }
 
 // ActionProgress returns a function that reports a message to Terraform while

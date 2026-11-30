@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/kubectl/pkg/polymorphichelpers"
@@ -40,6 +41,18 @@ func (e Expectation) Reported(report func(string)) Expectation {
 		return done, seen, err
 	}
 	return e
+}
+
+// SameObject expects the object to still be the one with this UID. An object
+// that was deleted and created again under the same name is another object,
+// and its state says nothing about the one that is waited for.
+func SameObject(uid types.UID) Expectation {
+	return Expectation{Description: "the object to stay in place", Met: func(obj *unstructured.Unstructured) (bool, string, error) {
+		if obj.GetUID() != uid {
+			return false, "", errors.New("the object was deleted and another one was created under its name")
+		}
+		return true, "", nil
+	}}
 }
 
 // Rollout expects the rollout of a Deployment, StatefulSet or DaemonSet to be

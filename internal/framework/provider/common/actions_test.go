@@ -34,13 +34,13 @@ func TestPodProblem(t *testing.T) {
 	}
 }
 
-func TestDurationOr(t *testing.T) {
-	for value, want := range map[string]time.Duration{"90s": 90 * time.Second, "": time.Minute, "0s": time.Minute, "soon": time.Minute} {
-		if got := DurationOr(types.StringValue(value), time.Minute); got != want {
-			t.Errorf("%q: got %s", value, got)
+func TestActionTimeout(t *testing.T) {
+	for value, want := range map[string]time.Duration{"90s": 90 * time.Second, "": 0, "0s": 0, "soon": 0} {
+		if got, err := ActionTimeout(types.StringValue(value), time.Minute); got != want || (err == nil) != (want != 0) {
+			t.Errorf("%q: got %s, %v", value, got, err)
 		}
 	}
-	if got := DurationOr(types.StringNull(), time.Minute); got != time.Minute {
-		t.Errorf("null: got %s", got)
+	if got, err := ActionTimeout(types.StringNull(), time.Minute); got != time.Minute || err != nil {
+		t.Errorf("null: got %s, %v", got, err)
 	}
 }

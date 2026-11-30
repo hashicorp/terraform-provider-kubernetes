@@ -119,12 +119,14 @@ func (a *RolloutRestartAction) Invoke(ctx context.Context, req action.InvokeRequ
 		resp.Diagnostics.AddError("Kubernetes client unavailable", err.Error())
 		return
 	}
-	kind, name, namespace := config.Kind.ValueString(), config.Name.ValueString(), config.Namespace.ValueString()
-	if namespace == "" {
-		namespace = metav1.NamespaceDefault
+	resource, namespace, timeout, err := config.target()
+	if err != nil {
+		resp.Diagnostics.AddError("Invalid workload", err.Error())
+		return
 	}
+	kind, name := config.Kind.ValueString(), config.Name.ValueString()
 	target := fmt.Sprintf("%s %s/%s", kind, namespace, name)
-	client := dynamicClient.Resource(appsv1.SchemeGroupVersion.WithResource(rolloutResources[kind])).Namespace(namespace)
+	client := dynamicClient.Resource(appsv1.SchemeGroupVersion.WithResource(resource)).Namespace(namespace)
 	report := common.ActionProgress(resp)
 
 	live, err := client.Get(ctx, name, metav1.GetOptions{})
@@ -160,9 +162,10 @@ func (a *RolloutRestartAction) Invoke(ctx context.Context, req action.InvokeRequ
 		resp.Diagnostics.AddError("Rollout not followed", err.Error())
 		return
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, common.DurationOr(config.Timeout, defaultRolloutTimeout))
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if _, err := await.Until(waitCtx, client, name, []await.Expectation{rollout.Reported(func(status string) { report("%s", status) })}); err != nil {
+	expected := []await.Expectation{await.SameObject(live.GetUID()), rollout.Reported(func(status string) { report("%s", status) })}
+	if _, err := await.Until(waitCtx, client, name, expected); err != nil {
 		detail := fmt.Sprintf("The restart of %s was requested, but its rollout did not complete: %s.", target, strings.TrimRight(err.Error(), "."))
 		if conn, clientErr := clients.MainClientset(); clientErr == nil {
 			if problems := common.PodProblems(ctx, conn, live); problems != "" {
@@ -171,6 +174,27 @@ func (a *RolloutRestartAction) Invoke(ctx context.Context, req action.InvokeRequ
 		}
 		resp.Diagnostics.AddError("Rollout not complete", detail)
 	}
+}
+
+// target reads the workload to restart and checks the arguments again: schema
+// validators only see values that are known at plan, and an empty namespace
+// must not fall back to the default one.
+func (config rolloutRestartModel) target() (resource, namespace string, timeout time.Duration, err error) {
+	resource, known := rolloutResources[config.Kind.ValueString()]
+	namespace = metav1.NamespaceDefault
+	if !config.Namespace.IsNull() {
+		namespace = config.Namespace.ValueString()
+	}
+	switch {
+	case !known:
+		return "", "", 0, fmt.Errorf("kind must be Deployment, StatefulSet or DaemonSet, not %q", config.Kind.ValueString())
+	case config.Name.ValueString() == "":
+		return "", "", 0, errors.New("name is empty")
+	case namespace == "":
+		return "", "", 0, errors.New("namespace is empty")
+	}
+	timeout, err = common.ActionTimeout(config.Timeout, defaultRolloutTimeout)
+	return resource, namespace, timeout, err
 }
 
 // restartable refuses a paused Deployment, as kubectl does: its pods would not

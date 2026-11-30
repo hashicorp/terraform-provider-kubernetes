@@ -16,7 +16,7 @@ Use it for work that runs at a point of an apply or on demand, such as a schema 
 
 ~> **Note:** Actions need Terraform 1.14 or later.
 
-- **Every invocation creates a new Job.** Invoking the action twice runs the work twice.
+- **Every invocation creates a new Job.** Invoking the action twice runs the work twice, also when the first invocation failed or timed out and its Job is still running.
 - **The action does not delete the Job** and Terraform does not track it. Set `ttlSecondsAfterFinished` in the job template to have the cluster remove finished Jobs. A Job made from a CronJob is owned by that CronJob and is deleted with it.
 
 ## Example Usage
@@ -113,7 +113,7 @@ The following arguments are supported in the `config` block. Set exactly one of 
 
 * `cron_job` - (Optional) Name of an existing CronJob. The Job is made from its job template and named after it, with a generated suffix.
 * `manifest` - (Optional) The Job to create, as an object with `apiVersion = "batch/v1"` and `kind = "Job"`. Give it `metadata.generateName` rather than `metadata.name` when the action runs more than once, because a Job name can be used only once.
-* `namespace` - (Optional) Namespace of the CronJob and of the Job. Defaults to the namespace in `manifest`, or to `default`.
+* `namespace` - (Optional) Namespace of the CronJob and of the Job. Defaults to the namespace in `manifest`, or to `default`, when it is not set; an empty value is an error.
 * `wait` - (Optional) Wait for the Job to complete, and fail when it fails. Defaults to `true`.
 * `timeout` - (Optional) How long to wait for the Job, as a duration such as `90s` or `10m`. Defaults to `10m`.
 
@@ -122,5 +122,7 @@ The following arguments are supported in the `config` block. Set exactly one of 
 - **A Job that fails or runs past the timeout fails the action, and stays in the cluster.** A Job that is still running keeps running. The error names the reason the Job gives and, where the pods give one, why they did not succeed, such as the exit code of a container.
 - **A Job counts as failed when Kubernetes gives up on it.** With the default `backoffLimit` of 6 that takes several retries; set it lower to fail sooner.
 - **The cluster validates the manifest.** A field the Job API does not know is an error.
+- **A fixed `metadata.name` makes the work run at most once.** A second invocation fails because the name is taken, where `metadata.generateName` starts the work again.
+- **The wait follows the Job the action created.** If that Job is deleted and another one is created under its name, the action fails.
 
 The credentials of the provider need `create` and `get` on Jobs, and `get` on the CronJob when `cron_job` is set. `watch` on Jobs and `list` on pods are optional: without them the action polls the Job, and reports a Job that did not complete without the reason its pods give.

@@ -13,7 +13,7 @@ Use it to restart a workload when something it reads at startup changes, such as
 
 ~> **Note:** Actions need Terraform 1.14 or later.
 
-- **Every invocation starts a new rollout.** Invoking the action twice restarts the pods twice.
+- **Every invocation starts a new rollout.** Invoking the action twice restarts the pods twice. The restart is recorded to the second, as `kubectl` records it, so two invocations within the same second are one restart.
 - **The action runs only when Terraform invokes it:** from the `action_trigger` of a resource, or with `terraform apply -invoke`. A change made outside Terraform restarts nothing.
 - **The workload can be managed by anything:** a resource of this provider, another tool, or the cluster itself.
 
@@ -92,7 +92,7 @@ The following arguments are supported in the `config` block:
 
 * `kind` - (Required) Kind of the workload: `Deployment`, `StatefulSet` or `DaemonSet`.
 * `name` - (Required) Name of the workload.
-* `namespace` - (Optional) Namespace of the workload. Defaults to `default`.
+* `namespace` - (Optional) Namespace of the workload. Defaults to `default` when it is not set; an empty value is an error.
 * `wait` - (Optional) Wait for the rollout to complete, and fail when it does not. Defaults to `true`.
 * `timeout` - (Optional) How long to wait for the rollout, as a duration such as `90s` or `10m`. Defaults to `10m`.
 

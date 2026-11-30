@@ -59,3 +59,16 @@ func TestStopped(t *testing.T) {
 		t.Errorf("message %q", got)
 	}
 }
+
+func TestSameObject(t *testing.T) {
+	same := SameObject("uid-a")
+	obj := object("Deployment", nil, nil)
+	obj.SetUID("uid-a")
+	if done, _, err := same.Met(obj); !done || err != nil {
+		t.Errorf("the same object: done %t, %v", done, err)
+	}
+	obj.SetUID("uid-b")
+	if _, _, err := same.Met(obj); err == nil {
+		t.Error("another object under the same name was accepted")
+	}
+}

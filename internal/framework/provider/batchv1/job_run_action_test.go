@@ -4,11 +4,15 @@
 package batchv1
 
 import (
+	"context"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestJobFromCronJob(t *testing.T) {
@@ -51,6 +55,24 @@ func TestJobFinished(t *testing.T) {
 		}
 		if done != tc.done || seen != tc.seen || failed != tc.failed {
 			t.Errorf("%s: done %t, status %q, error %q", name, done, seen, failed)
+		}
+	}
+}
+
+// Values that were not known at plan are checked when the action runs, before
+// any request.
+func TestJobToRunChecksArguments(t *testing.T) {
+	text, null := types.StringValue, types.StringNull()
+	job := types.DynamicValue(types.ObjectValueMust(map[string]attr.Type{"kind": types.StringType}, map[string]attr.Value{"kind": text("Job")}))
+	for name, config := range map[string]jobRunModel{
+		"no source":       {Namespace: null, CronJob: null, Manifest: types.DynamicNull()},
+		"two sources":     {Namespace: null, CronJob: text("nightly"), Manifest: job},
+		"empty cron job":  {Namespace: null, CronJob: text(""), Manifest: types.DynamicNull()},
+		"empty namespace": {Namespace: text(""), CronJob: text("nightly"), Manifest: types.DynamicNull()},
+	} {
+		conn := fake.NewSimpleClientset()
+		if _, err := jobToRun(context.Background(), conn, config); err == nil || len(conn.Actions()) != 0 {
+			t.Errorf("%s: %v after %d requests", name, err, len(conn.Actions()))
 		}
 	}
 }

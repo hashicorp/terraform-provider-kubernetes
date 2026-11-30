@@ -21,7 +21,7 @@ func TestAccKubernetesDataSourcePersistentVolumeV1_basic(t *testing.T) {
 			testAccPreCheck(t)
 			skipIfRunningInGke(t)
 		},
-		ProviderFactories: testAccProviderFactories,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesDataSourcePersistentVolumeV1_basic(name),

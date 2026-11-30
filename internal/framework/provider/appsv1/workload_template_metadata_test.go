@@ -9,6 +9,8 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestWorkloadTemplateMetadataMap(t *testing.T) {
@@ -34,5 +36,34 @@ func TestWorkloadTemplateMetadataMap(t *testing.T) {
 				t.Fatalf("got %s (%v), want %s", got, diags, tc.want)
 			}
 		})
+	}
+}
+
+func TestFlattenWorkloadTemplateMetadataRestartAnnotation(t *testing.T) {
+	live := metav1.ObjectMeta{Annotations: map[string]string{"app": "x", restartedAtAnnotation: "now"}}
+	annotations := func(keys ...string) []common.NamespacedMetadataModel {
+		elements := map[string]attr.Value{}
+		for _, key := range keys {
+			elements[key] = types.StringValue("old")
+		}
+		prior := common.NamespacedMetadataModel{}
+		prior.Annotations = types.MapValueMust(types.StringType, elements)
+		return []common.NamespacedMetadataModel{prior}
+	}
+	for name, tc := range map[string]struct {
+		prior []common.NamespacedMetadataModel
+		want  int
+	}{
+		"not configured": {annotations("app"), 1},
+		"configured":     {annotations("app", restartedAtAnnotation), 2},
+		"imported":       {nil, 1},
+	} {
+		got, diags := flattenWorkloadTemplateMetadata(context.Background(), live, tc.prior)
+		if diags.HasError() || len(got[0].Annotations.Elements()) != tc.want {
+			t.Errorf("%s: got %s (%v)", name, got[0].Annotations, diags)
+		}
+	}
+	if len(live.Annotations) != 2 {
+		t.Error("the live object was changed")
 	}
 }

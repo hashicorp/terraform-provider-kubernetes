@@ -5,6 +5,7 @@ package appsv1
 
 import (
 	"context"
+	"maps"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -42,7 +43,9 @@ func workloadTemplateMetadataBlock() schema.ListNestedBlock {
 
 // flattenWorkloadTemplateMetadata builds the template metadata state. It records
 // every live template annotation and label, since ignore_annotations and
-// ignore_labels do not apply to templates.
+// ignore_labels do not apply to templates. The exception is the annotation of
+// a rollout restart, which is recorded only where the configuration sets it:
+// reporting it as drift would restart the pods again to remove it.
 func flattenWorkloadTemplateMetadata(ctx context.Context, meta metav1.ObjectMeta, prior []common.NamespacedMetadataModel) ([]common.NamespacedMetadataModel, diag.Diagnostics) {
 	var previous common.NamespacedMetadataModel
 	if len(prior) > 0 {
@@ -68,7 +71,12 @@ func flattenWorkloadTemplateMetadata(ctx context.Context, meta metav1.ObjectMeta
 	}
 
 	var diags, d diag.Diagnostics
-	result.Annotations, d = workloadTemplateMetadataMap(ctx, meta.Annotations, previous.Annotations)
+	annotations := meta.Annotations
+	if _, configured := previous.Annotations.Elements()[restartedAtAnnotation]; !configured {
+		annotations = maps.Clone(annotations)
+		delete(annotations, restartedAtAnnotation)
+	}
+	result.Annotations, d = workloadTemplateMetadataMap(ctx, annotations, previous.Annotations)
 	diags.Append(d...)
 	result.Labels, d = workloadTemplateMetadataMap(ctx, meta.Labels, previous.Labels)
 	diags.Append(d...)

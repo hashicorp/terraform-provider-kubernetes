@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common/await"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,7 +78,7 @@ func appliedManager(ctx context.Context, private privateState) string {
 }
 
 // prepareApply reads what an apply needs from the planned values.
-func prepareApply(ctx context.Context, plan model) (map[string]any, identity, []expectation, error) {
+func prepareApply(ctx context.Context, plan model) (map[string]any, identity, []await.Expectation, error) {
 	manifest, declared, known, err := plan.declared()
 	if err == nil && (!known || manifest == nil) {
 		err = fmt.Errorf("the manifest is not fully known")
@@ -160,12 +161,12 @@ func observe(ctx context.Context, state *model, live *unstructured.Unstructured)
 
 // waitForReadiness waits for the object and, when the plan left the object
 // value open, records it as it was when it was ready.
-func waitForReadiness(ctx context.Context, client dynamic.ResourceInterface, id identity, expected []expectation, plan *model, open bool, state *tfsdk.State) diag.Diagnostics {
+func waitForReadiness(ctx context.Context, client dynamic.ResourceInterface, id identity, expected []await.Expectation, plan *model, open bool, state *tfsdk.State) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if len(expected) == 0 {
 		return diags
 	}
-	live, err := await(ctx, client, id.Name, expected)
+	live, err := await.Until(ctx, client, id.Name, expected)
 	if err != nil {
 		diags.AddError("Object applied but not ready", fmt.Sprintf("%s: %s", id, err))
 		return diags
@@ -640,7 +641,7 @@ func (r *ManifestV2) Delete(ctx context.Context, req resource.DeleteRequest, res
 		switch {
 		case apierrors.IsNotFound(err):
 			return true, nil
-		case err != nil && transient(err):
+		case err != nil && await.Transient(err):
 			last = err
 			return false, nil
 		case err != nil:

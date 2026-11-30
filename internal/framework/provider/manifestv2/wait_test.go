@@ -10,6 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common/await"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -30,7 +31,7 @@ func TestWaitFields(t *testing.T) {
 			pattern += "$"
 		}
 		expected := waitFor(t, waitModel{Fields: fieldsWait(path, pattern)}, identity{})
-		if met, _, _ := expected[0].met(obj); met != (pattern != "*") {
+		if met, _, _ := expected[0].Met(obj); met != (pattern != "*") {
 			t.Errorf("%s: met %t", path, met)
 		}
 	}
@@ -64,15 +65,9 @@ func TestWaitStatus(t *testing.T) {
 		"field not set":        {waitModel{Fields: fieldsWait("status.capacity", "*")}, identity{}, pvc, "status.capacity is not set"},
 		"field of a secret":    {waitModel{Fields: fieldsWait("data.token", "x")}, identity{}, secret, "data.token does not match"},
 	} {
-		if met, seen, _ := waitFor(t, tc.wait, tc.id)[0].met(tc.obj); met || seen != tc.want {
+		if met, seen, _ := waitFor(t, tc.wait, tc.id)[0].Met(tc.obj); met || seen != tc.want {
 			t.Errorf("%s: met %t, status %q", name, met, seen)
 		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 0)
-	defer cancel()
-	<-ctx.Done()
-	if got := stopped(ctx, "the object to be ready", "PVC is not Bound. phase: Pending", nil).Error(); got != "timed out waiting for the object to be ready; last status: PVC is not Bound. phase: Pending" {
-		t.Errorf("message %q", got)
 	}
 }
 
@@ -82,7 +77,7 @@ func fieldsWait(path, pattern string) types.Map {
 }
 
 // waitFor builds the expectations of a wait block; unset arguments are null.
-func waitFor(t *testing.T, w waitModel, id identity) []expectation {
+func waitFor(t *testing.T, w waitModel, id identity) []await.Expectation {
 	t.Helper()
 	if w.Rollout == (types.Bool{}) {
 		w.Rollout = types.BoolNull()

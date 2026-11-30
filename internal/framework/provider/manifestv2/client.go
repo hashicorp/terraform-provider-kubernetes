@@ -387,14 +387,3 @@ func uncertain(err error) bool {
 	var status apierrors.APIStatus
 	return err != nil && (!errors.As(err, &status) || status.Status().Code >= http.StatusInternalServerError)
 }
-
-// transient reports an error that waiting may resolve: the connection, the API
-// server being busy or restarting, or a watch that started too late.
-func transient(err error) bool {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
-		return true
-	}
-	code := status.Status().Code
-	return code == http.StatusGone || code == http.StatusTooManyRequests || code >= http.StatusInternalServerError
-}

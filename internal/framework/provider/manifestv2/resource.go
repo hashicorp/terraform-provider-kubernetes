@@ -277,7 +277,7 @@ func (m model) declared() (map[string]any, identity, bool, error) {
 		if err != nil || !known {
 			return nil, id, known, err
 		}
-		value, err := toJSON(m.Manifest)
+		value, err := common.ValueToJSON(m.Manifest)
 		if err != nil {
 			// Something outside the identity is not known yet.
 			return nil, id, true, nil

@@ -1,0 +1,61 @@
+// Copyright IBM Corp. 2017, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package await
+
+import (
+	"context"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+func object(kind string, spec, status map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": kind,
+		"metadata": map[string]any{"name": "web", "generation": int64(2)},
+		"spec":     spec, "status": status,
+	}}
+}
+
+func TestRollout(t *testing.T) {
+	onDelete := map[string]any{"replicas": int64(2), "updateStrategy": map[string]any{"type": "OnDelete"}}
+	for name, tc := range map[string]struct {
+		obj  *unstructured.Unstructured
+		done bool
+		seen string
+	}{
+		"deployment in progress": {object("Deployment", map[string]any{"replicas": int64(2)},
+			map[string]any{"observedGeneration": int64(2), "replicas": int64(2), "updatedReplicas": int64(1)}),
+			false, `Waiting for deployment "web" rollout to finish: 1 out of 2 new replicas have been updated...`},
+		"deployment complete": {object("Deployment", map[string]any{"replicas": int64(2)},
+			map[string]any{"observedGeneration": int64(2), "replicas": int64(2), "updatedReplicas": int64(2), "availableReplicas": int64(2)}),
+			true, `deployment "web" successfully rolled out`},
+		"OnDelete, pods ready": {object("StatefulSet", onDelete,
+			map[string]any{"observedGeneration": int64(2), "readyReplicas": int64(2)}), true, ""},
+		"OnDelete, spec not seen": {object("StatefulSet", onDelete,
+			map[string]any{"observedGeneration": int64(1), "readyReplicas": int64(2)}), false, ""},
+	} {
+		rollout, err := Rollout(schema.GroupKind{Group: "apps", Kind: tc.obj.GetKind()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done, seen, err := rollout.Met(tc.obj); err != nil || done != tc.done || seen != tc.seen {
+			t.Errorf("%s: done %t, status %q, error %v", name, done, seen, err)
+		}
+	}
+	if _, err := Rollout(schema.GroupKind{Group: "batch", Kind: "Job"}); err == nil {
+		t.Error("a Job has no rollout")
+	}
+}
+
+// A wait that ends first says where the object stood.
+func TestStopped(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	<-ctx.Done()
+	if got := stopped(ctx, "the object to be ready", "PVC is not Bound. phase: Pending", nil).Error(); got != "timed out waiting for the object to be ready; last status: PVC is not Bound. phase: Pending" {
+		t.Errorf("message %q", got)
+	}
+}

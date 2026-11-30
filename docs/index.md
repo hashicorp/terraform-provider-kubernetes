@@ -139,18 +139,20 @@ Please keep in mind that all data sources remain unaffected, and the provider al
 
 ### Examples
 
-The following example demonstrates how to ignore changes related to the `kubectl.kubernetes.io/restartedAt` annotation that were made in the upstream Kubernetes object:
+The following example demonstrates how to ignore changes to a pod template annotation that another client sets on the Kubernetes object:
 
 ```terraform
 resource "kubernetes_deployment_v1" "this" {
   // omit the resource config
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],
+      spec[0].template[0].metadata[0].annotations["example.com/injected-at"],
     ]
   }
 }
 ```
+
+The `kubectl.kubernetes.io/restartedAt` annotation, which `kubectl rollout restart` and the [`kubernetes_rollout_restart`](actions/rollout_restart.md) action set on the pod template of a Deployment, StatefulSet or DaemonSet, needs no such rule on `kubernetes_deployment_v1`, `kubernetes_stateful_set_v1` and `kubernetes_daemon_set_v1`: they do not report it as a change unless the configuration sets it. The deprecated unversioned types do report it, and need the rule with that annotation key.
 
 The following example demonstrates how to ignore particular annotation keys:
 

@@ -13,9 +13,9 @@ import (
 )
 
 // TestGatewayClassMuxRegistration needs no cluster. It checks that the muxed
-// provider, not only the Framework server, serves both types, and that
-// GetProviderSchema reports no errors, such as a type name defined by more
-// than one of the muxed servers.
+// provider, not only the Framework server, serves every type in this package,
+// and that GetProviderSchema reports no errors, such as a type name defined by
+// more than one of the muxed servers.
 func TestGatewayClassMuxRegistration(t *testing.T) {
 	ctx := context.Background()
 	server, err := mux.MuxServer(ctx, "test")
@@ -27,4 +27,6 @@ func TestGatewayClassMuxRegistration(t *testing.T) {
 	}
 	require.Contains(t, response.ResourceSchemas, "kubernetes_gateway_class_v1")
 	require.Contains(t, response.DataSourceSchemas, "kubernetes_gateway_class_v1")
+	require.Contains(t, response.ResourceSchemas, "kubernetes_gateway_v1")
+	require.Contains(t, response.DataSourceSchemas, "kubernetes_gateway_v1")
 }

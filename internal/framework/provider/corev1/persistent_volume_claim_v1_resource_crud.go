@@ -48,9 +48,6 @@ func (r *PersistentVolumeClaimV1) Create(ctx context.Context, req resource.Creat
 		resp.Diagnostics.AddError("Invalid persistent volume claim", err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	claims := conn.CoreV1().PersistentVolumeClaims(metadata.Namespace)
 	claim, err := claims.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metadata, Spec: *spec}, metav1.CreateOptions{})
 	if err != nil {
@@ -87,8 +84,7 @@ func (r *PersistentVolumeClaimV1) Create(ctx context.Context, req resource.Creat
 // persistentVolumeClaimWarnings returns the latest warning events of the
 // claim or, without any, of its volume.
 func persistentVolumeClaimWarnings(ctx context.Context, conn *k8sclient.Clientset, claim *corev1.PersistentVolumeClaim) string {
-	// The create deadline may have expired; the lookup is best effort.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	warnings, err := kubernetes.GetLastWarningsForObject(ctx, conn, claim.ObjectMeta, "PersistentVolumeClaim", 3)
 	if err == nil && len(warnings) == 0 {

@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -14,7 +15,10 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 func (r *PersistentVolumeClaimV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -28,7 +32,7 @@ func (r *PersistentVolumeClaimV1) ModifyPlan(ctx context.Context, req resource.M
 		return
 	}
 	if !planned.Equal(prior) {
-		r.planSpecReplacement(ctx, prior, planned, resp)
+		r.planSpecReplacement(ctx, req, prior, planned, resp)
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -43,12 +47,15 @@ func (r *PersistentVolumeClaimV1) ModifyPlan(ctx context.Context, req resource.M
 	}
 }
 
-// planSpecReplacement replaces the claim when the selector or the limits
-// change, or the storage request shrinks: Kubernetes only lets requests grow.
-// The API values are compared, so that a different spelling of an unset or
-// equal value does not replace the claim. Each argument is judged on its own,
-// so that a value still unknown in one does not hide a change to another.
-func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, prior, planned types.List, resp *resource.ModifyPlanResponse) {
+const claimObject = "persistent volume claim"
+
+// planSpecReplacement replaces the claim when an argument other than the
+// requests changes, or the storage request shrinks: Kubernetes only lets
+// requests grow. The API values are compared, so that a different spelling of
+// an unset or equal value does not replace the claim. Each argument is judged
+// on its own, so that a value still unknown in one does not hide a change to
+// another, and an unknown value never replaces the claim.
+func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, req resource.ModifyPlanRequest, prior, planned types.List, resp *resource.ModifyPlanResponse) {
 	if len(planned.Elements()) != 1 || len(prior.Elements()) != 1 {
 		return
 	}
@@ -81,9 +88,19 @@ func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, prior
 		limits, requests = attributes["limits"], attributes["requests"]
 	}
 
-	// An unknown selector or limit may differ from the claim's.
+	r.planAssignedReplacement(ctx, req, prior.Elements()[0].(types.Object).Attributes(), spec, resp)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if now := spec["access_modes"]; !fullyKnown(ctx, now) {
+		warnUnknownImmutable(&resp.Diagnostics, specPath.AtName("access_modes"), claimObject)
+	} else if !now.Equal(prior.Elements()[0].(types.Object).Attributes()["access_modes"]) {
+		resp.RequiresReplace = append(resp.RequiresReplace, specPath.AtName("access_modes"))
+	}
+
 	if !fullyKnown(ctx, spec["selector"]) {
-		resp.RequiresReplace = append(resp.RequiresReplace, specPath.AtName("selector"))
+		warnUnknownImmutable(&resp.Diagnostics, specPath.AtName("selector"), claimObject)
 	} else if after, err := with(func(spec, plan map[string]interface{}) { spec["selector"] = plan["selector"] }); err == nil &&
 		!apiequality.Semantic.DeepEqual(before.Selector, after.Selector) {
 		resp.RequiresReplace = append(resp.RequiresReplace, specPath.AtName("selector"))
@@ -91,7 +108,7 @@ func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, prior
 
 	if limits != nil {
 		if !fullyKnown(ctx, limits) {
-			resp.RequiresReplace = append(resp.RequiresReplace, resourcesPath.AtName("limits"))
+			warnUnknownImmutable(&resp.Diagnostics, resourcesPath.AtName("limits"), claimObject)
 		} else if after, err := with(resources("limits")); err != nil {
 			resp.Diagnostics.AddAttributeError(resourcesPath.AtName("limits"), "Invalid resource quantity", err.Error())
 		} else if !apiequality.Semantic.DeepEqual(before.Resources.Limits, after.Resources.Limits) {
@@ -102,9 +119,7 @@ func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, prior
 	// The storage request is judged on its own, so that a request for another
 	// resource that is still unknown does not hide a missing, invalid or
 	// smaller one. Kubernetes rejects a claim without a positive storage
-	// request, so replacing the claim for one would only destroy it. An unknown
-	// storage request is no reason to replace the claim either: Kubernetes
-	// rejects a smaller one when it is applied.
+	// request, so replacing the claim for one would only destroy it.
 	requested, ok := requests.(types.Map)
 	if !ok || requested.IsUnknown() {
 		return
@@ -114,6 +129,8 @@ func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, prior
 	storage, _ := requested.Elements()[string(corev1.ResourceStorage)].(types.String)
 	switch {
 	case storage.IsUnknown():
+		resp.Diagnostics.AddAttributeWarning(requestsPath, "Storage request is not known until apply",
+			"Kubernetes does not allow shrinking the storage request of a persistent volume claim. If the request turns out smaller, the apply fails without changing the persistent volume claim, and the next plan replaces it.")
 	case storage.IsNull():
 		if had {
 			resp.Diagnostics.AddAttributeError(requestsPath, "Missing storage request",
@@ -131,6 +148,71 @@ func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, prior
 			resp.RequiresReplace = append(resp.RequiresReplace, requestsPath)
 		}
 	}
+}
+
+// planAssignedReplacement replaces the claim when volume_name,
+// storage_class_name or volume_mode changes. State can hold "" where
+// Kubernetes has since assigned a value, so a value set over "" is compared
+// with the claim in Kubernetes: writing down the assigned value is no change.
+func (r *PersistentVolumeClaimV1) planAssignedReplacement(ctx context.Context, req resource.ModifyPlanRequest, prior, planned map[string]attr.Value, resp *resource.ModifyPlanResponse) {
+	assigned := map[string]func(*corev1.PersistentVolumeClaimSpec) string{
+		"volume_name":        func(spec *corev1.PersistentVolumeClaimSpec) string { return spec.VolumeName },
+		"storage_class_name": func(spec *corev1.PersistentVolumeClaimSpec) string { return ptr.Deref(spec.StorageClassName, "") },
+		"volume_mode":        func(spec *corev1.PersistentVolumeClaimSpec) string { return string(ptr.Deref(spec.VolumeMode, "")) },
+	}
+	var live *corev1.PersistentVolumeClaimSpec
+	read := false
+	for name, value := range assigned {
+		was, _ := prior[name].(types.String)
+		now, _ := planned[name].(types.String)
+		if now.IsUnknown() {
+			warnUnknownImmutable(&resp.Diagnostics, path.Root("spec").AtListIndex(0).AtName(name), claimObject)
+			continue
+		}
+		replace := now.ValueString() != was.ValueString()
+		if replace && was.ValueString() == "" {
+			if !read {
+				var id types.String
+				resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
+				var diags diag.Diagnostics
+				live, diags = r.liveSpec(ctx, id.ValueString())
+				resp.Diagnostics.Append(diags...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+				read = true
+			}
+			replace = live == nil || value(live) != now.ValueString()
+		}
+		if replace {
+			resp.RequiresReplace = append(resp.RequiresReplace, path.Root("spec").AtListIndex(0).AtName(name))
+		}
+	}
+}
+
+// liveSpec reads the spec of the claim in Kubernetes, nil when the claim no
+// longer exists.
+func (r *PersistentVolumeClaimV1) liveSpec(ctx context.Context, id string) (*corev1.PersistentVolumeClaimSpec, diag.Diagnostics) {
+	conn, _, diags := mainClientset(r.SDKv2Meta)
+	if diags.HasError() {
+		return nil, diags
+	}
+	namespace, name, err := kubernetes.IdParts(id)
+	if err != nil {
+		diags.AddError("Invalid persistent volume claim ID", err.Error())
+		return nil, diags
+	}
+	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
+	defer cancel()
+	claim, err := conn.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, diags
+	}
+	if err != nil {
+		diags.AddError("Error reading persistent volume claim", "Setting volume_name, storage_class_name or volume_mode on a claim that has none in state reads the claim to decide whether it must be replaced: "+err.Error())
+		return nil, diags
+	}
+	return &claim.Spec, diags
 }
 
 // claimResources returns the resources block of an SDKv2-shaped claim spec.

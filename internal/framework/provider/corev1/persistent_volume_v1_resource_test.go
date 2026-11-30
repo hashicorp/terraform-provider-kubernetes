@@ -6,6 +6,7 @@ package corev1_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -169,6 +170,82 @@ func TestAccKubernetesPersistentVolumeV1_nodeAffinityNotConfigured(t *testing.T)
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccPersistentVolumeUID(name, &replaced),
 					testAccUIDsEqual(&created, &replaced, false),
+				),
+			},
+		},
+	})
+}
+
+// A value that is not known while planning never replaces the volume: the
+// plan is an update, an apply that would need the replacement fails without
+// changing the volume, and the next plan, which knows the value, replaces it.
+func TestAccKubernetesPersistentVolumeV1_unknownNeverReplaces(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	resourceName := "kubernetes_persistent_volume_v1.test"
+	var created, kept, replaced k8stypes.UID
+	config := func(path, label string) string {
+		return fmt.Sprintf(`resource "terraform_data" "path" {
+  input = %[2]q
+}
+
+resource "kubernetes_persistent_volume_v1" "test" {
+  metadata {
+    name = %[1]q
+    labels = {
+      revision = %[3]q
+    }
+  }
+  spec {
+    capacity = {
+      storage = "1Gi"
+    }
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = %[1]q
+    persistent_volume_source {
+      host_path {
+        path = terraform_data.path.output
+      }
+    }
+  }
+}
+`, name, path, label)
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: config("/tmp/first", "one"),
+				Check:  testAccPersistentVolumeUID(name, &created),
+			},
+			{
+				Config:      config("/tmp/second", "one"),
+				ExpectError: regexp.MustCompile(`inconsistent final plan`),
+			},
+			{
+				// The path is now known, and differs from the volume's.
+				Config: config("/tmp/second", "one"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionReplace)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccPersistentVolumeUID(name, &replaced),
+					testAccUIDsEqual(&created, &replaced, false),
+				),
+			},
+			{
+				// An unknown path that turns out unchanged keeps the volume.
+				Config: config("/tmp/second", "two"),
+				Taint:  []string{"terraform_data.path"},
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccPersistentVolumeUID(name, &kept),
+					testAccUIDsEqual(&replaced, &kept, true),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.revision", "two"),
 				),
 			},
 		},

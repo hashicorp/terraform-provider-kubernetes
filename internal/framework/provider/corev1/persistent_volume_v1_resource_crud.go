@@ -46,9 +46,6 @@ func (r *PersistentVolumeV1) Create(ctx context.Context, req resource.CreateRequ
 		resp.Diagnostics.AddError("Invalid persistent volume", err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	volumes := conn.CoreV1().PersistentVolumes()
 	volume, err := volumes.Create(ctx, &corev1.PersistentVolume{ObjectMeta: metadata, Spec: *spec}, metav1.CreateOptions{})
 	if err != nil {

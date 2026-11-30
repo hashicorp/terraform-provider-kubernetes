@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -202,6 +203,101 @@ resource "kubernetes_persistent_volume_claim_v1" "test" {
         "example.com/units" = terraform_data.size.output
       }`),
 				ExpectError: regexp.MustCompile(`Missing storage request`),
+			},
+		},
+	})
+}
+
+// State holds "" for volume_name until a refresh records the volume that
+// bound the claim. Writing that volume down without a refresh is no reason to
+// replace the claim; naming another volume is.
+func TestAccKubernetesPersistentVolumeClaimV1_assignedAfterCreate(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	resourceName := "kubernetes_persistent_volume_claim_v1.test"
+	var created, kept k8stypes.UID
+	config := func(volumeName string) string {
+		return fmt.Sprintf(`resource "kubernetes_persistent_volume_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec {
+    capacity = {
+      storage = "1Gi"
+    }
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = %[1]q
+    persistent_volume_source {
+      host_path {
+        path = "/tmp/%[1]s"
+      }
+    }
+  }
+}
+
+resource "kubernetes_persistent_volume_claim_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  wait_until_bound = false
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = kubernetes_persistent_volume_v1.test.spec[0].storage_class_name
+    volume_name        = %[2]q
+    resources {
+      requests = {
+        storage = "1Gi"
+      }
+    }
+  }
+}
+`, name, volumeName)
+	}
+	waitUntilBound := func() {
+		conn, err := kubetest.Clientset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 30 {
+			claim, err := conn.CoreV1().PersistentVolumeClaims("default").Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claim.Spec.VolumeName == name {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+		t.Fatal("the claim was not bound to the volume")
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: config(""),
+				Check:  testAccPersistentVolumeClaimUID(name, &created),
+			},
+			{
+				PreConfig:          waitUntilBound,
+				Config:             config("another-volume"),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionReplace)},
+				},
+			},
+			{
+				Config: config(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccPersistentVolumeClaimUID(name, &kept),
+					testAccUIDsEqual(&created, &kept, true),
+				),
 			},
 		},
 	})

@@ -6,6 +6,7 @@ package corev1_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"testing"
 
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -34,7 +35,8 @@ func TestPersistentVolumeSchemasMatchSDKv2(t *testing.T) {
 				fields[name] = field
 			}
 		}
-		attributes, blocks := resp.Schema.Attributes, resp.Schema.Blocks
+		// The schema is shared, so its maps are copied before trimming.
+		attributes, blocks := maps.Clone(resp.Schema.Attributes), maps.Clone(resp.Schema.Blocks)
 		delete(attributes, "id")
 		delete(blocks, "metadata")
 		delete(blocks, "timeouts")

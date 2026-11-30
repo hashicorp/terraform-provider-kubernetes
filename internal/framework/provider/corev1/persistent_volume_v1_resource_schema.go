@@ -25,7 +25,15 @@ var persistentVolumeSpecAdapter = sync.OnceValue(func() *common.SDKv2BlockAdapte
 	return common.NewSDKv2BlockAdapter("spec", persistentVolumeSpecBlock(), "spec.capacity")
 })
 
-func (r *PersistentVolumeV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+// The schema is built once: the framework otherwise derives the types of the
+// volume source blocks again for every value it visits.
+var persistentVolumeV1Schema = common.FrozenSchema(buildPersistentVolumeV1Schema)
+
+func (r *PersistentVolumeV1) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+	persistentVolumeV1Schema(ctx, req, resp)
+}
+
+func buildPersistentVolumeV1Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Version:     1,
 		Description: "The resource provides a piece of networked storage in the cluster provisioned by an administrator. It is a resource in the cluster just like a node is a cluster resource. Persistent Volumes have a lifecycle independent of any individual pod that uses the PV. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes/.",
@@ -46,7 +54,7 @@ func (r *PersistentVolumeV1) Schema(ctx context.Context, _ resource.SchemaReques
 func persistentVolumeSpecBlock() schema.ListNestedBlock {
 	// Kubernetes does not allow changing the volume mode.
 	volumeMode := pvReplaceOnChange(pvString("Defines if a volume is intended to be used with a formatted filesystem. or to remain in raw block state.", "Filesystem",
-		stringvalidator.OneOf("Block", "Filesystem")))
+		stringvalidator.OneOf("Block", "Filesystem")), "persistent volume")
 
 	nodeSelectorRequirements := func(description string) schema.ListNestedBlock {
 		return pvBlock(description, false, 0, schema.NestedBlockObject{

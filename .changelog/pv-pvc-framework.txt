@@ -33,3 +33,11 @@
 ```release-note:bug
 `resource/kubernetes_persistent_volume_claim_v1`: Setting `resources.requests.storage` of an existing claim to zero or less fails at plan time, instead of planning a replacement that deletes the claim before Kubernetes rejects the new one.
 ```
+
+```release-note:note
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: A value that is not known while planning never replaces a volume or claim. The plan shows an in-place update with a warning; an apply that would need the replacement fails without changing the object, and the next plan replaces it.
+```
+
+```release-note:note
+`resource/kubernetes_persistent_volume_claim_v1`: An invalid quantity in `resources.limits` or `resources.requests` is reported during validation. A plan that sets `storage_class_name`, `volume_name` or `volume_mode` on a claim whose state holds none reads the claim from Kubernetes, even with `-refresh=false`.
+```

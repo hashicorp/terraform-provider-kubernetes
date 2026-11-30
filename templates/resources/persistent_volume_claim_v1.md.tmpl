@@ -25,6 +25,10 @@ As before, only `resources.requests` can change on an existing claim: a larger s
 
 Entries of `labels` and `annotations` must be non-null strings, as for the other resources on the Plugin Framework. Remove entries such as `owner = null`.
 
+A value that is not known while planning never replaces the claim. When an argument of `spec` depends on a value that is known only after apply, the plan shows an in-place update with a warning. If the value turns out unchanged, or is a larger storage request, the claim is kept. If it turns out to need a replacement, the apply fails with `Provider produced inconsistent final plan` without changing the claim, and the next plan replaces it.
+
+When `storage_class_name`, `volume_name` or `volume_mode` is set on a claim whose state holds no value for it, the plan reads the claim from Kubernetes, even with `-refresh=false`: writing down the value Kubernetes assigned is no change, and another value replaces the claim.
+
 ### Moving from `kubernetes_persistent_volume_claim`
 
 To adopt this resource from the deprecated `kubernetes_persistent_volume_claim`, rename the resource block, update references to the new address and add a `moved` block. Moving between resource types requires Terraform 1.8 or later.

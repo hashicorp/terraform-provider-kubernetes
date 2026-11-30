@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
@@ -54,13 +56,26 @@ func pvAssignedString(description string, validators ...validator.String) schema
 
 // pvReplaceOnChange replaces the object when the string changes. Null and ""
 // both mean unset, as in SDKv2, so one never replaces the other.
-func pvReplaceOnChange(a schema.StringAttribute) schema.StringAttribute {
+func pvReplaceOnChange(a schema.StringAttribute, object string) schema.StringAttribute {
 	const description = "Replaces the object when the value changes. An empty string and null both mean unset."
 	a.PlanModifiers = append(a.PlanModifiers, stringplanmodifier.RequiresReplaceIf(
 		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-			resp.RequiresReplace = req.PlanValue.IsUnknown() || req.PlanValue.ValueString() != req.StateValue.ValueString()
+			if req.PlanValue.IsUnknown() {
+				warnUnknownImmutable(&resp.Diagnostics, req.Path, object)
+				return
+			}
+			resp.RequiresReplace = req.PlanValue.ValueString() != req.StateValue.ValueString()
 		}, description, description))
 	return a
+}
+
+// warnUnknownImmutable reports an argument Kubernetes does not let change
+// whose planned value is not known yet. A volume or claim is never replaced
+// for a value that may turn out unchanged: Terraform then refuses an apply
+// that would need the replacement, and the next plan shows it.
+func warnUnknownImmutable(diags *diag.Diagnostics, at path.Path, object string) {
+	diags.AddAttributeWarning(at, "Value is not known until apply",
+		"Kubernetes does not allow changing this argument of an existing "+object+". If the value turns out different, the apply fails without changing the "+object+", and the next plan replaces it.")
 }
 
 func pvBool(description string, fallback bool) schema.BoolAttribute {

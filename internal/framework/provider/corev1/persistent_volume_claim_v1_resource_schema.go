@@ -14,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
@@ -30,7 +29,13 @@ var persistentVolumeClaimSpecAdapter = sync.OnceValue(func() *common.SDKv2BlockA
 	return common.NewSDKv2BlockAdapter("spec", persistentVolumeClaimSpecBlock(), "spec.resources.limits", "spec.resources.requests")
 })
 
-func (r *PersistentVolumeClaimV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+var persistentVolumeClaimV1Schema = common.FrozenSchema(buildPersistentVolumeClaimV1Schema)
+
+func (r *PersistentVolumeClaimV1) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
+	persistentVolumeClaimV1Schema(ctx, req, resp)
+}
+
+func buildPersistentVolumeClaimV1Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Version:     1,
 		Description: "This resource allows the user to request for and claim to a persistent volume.",
@@ -55,7 +60,8 @@ func (r *PersistentVolumeClaimV1) Schema(ctx context.Context, _ resource.SchemaR
 }
 
 func persistentVolumeClaimSpecBlock() schema.ListNestedBlock {
-	// Every argument except resources.requests is immutable in Kubernetes.
+	// Every argument except resources.requests is immutable in Kubernetes;
+	// ModifyPlan plans the replacement.
 	// An invalid quantity is refused when it is known, before a plan that
 	// replaces the claim can delete it.
 	quantities := func(description string) schema.MapAttribute {
@@ -63,26 +69,22 @@ func persistentVolumeClaimSpecBlock() schema.ListNestedBlock {
 		a.Validators = []validator.Map{common.QuantityMapValidator()}
 		return a
 	}
-	accessModes := pvRequiredSet("A set of the desired access modes the volume should have. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#access-modes", persistentVolumeAccessModes)
-	accessModes.PlanModifiers = []planmodifier.Set{setplanmodifier.RequiresReplace()}
 
 	return pvBlock("Spec defines the desired characteristics of a volume requested by a pod author. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes/#persistentvolumeclaims", true, 1, schema.NestedBlockObject{
 		Attributes: map[string]schema.Attribute{
-			"access_modes":       accessModes,
-			"volume_name":        pvReplaceOnChange(pvAssignedString("The binding reference to the PersistentVolume backing this claim.")),
-			"storage_class_name": pvReplaceOnChange(pvAssignedString("Name of the storage class requested by the claim")),
-			"volume_mode": pvReplaceOnChange(pvAssignedString("Defines what type of volume is required by the claim.",
-				stringvalidator.OneOf(string(corev1.PersistentVolumeBlock), string(corev1.PersistentVolumeFilesystem)))),
+			"access_modes":       pvRequiredSet("A set of the desired access modes the volume should have. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#access-modes", persistentVolumeAccessModes),
+			"volume_name":        pvAssignedString("The binding reference to the PersistentVolume backing this claim."),
+			"storage_class_name": pvAssignedString("Name of the storage class requested by the claim"),
+			"volume_mode": pvAssignedString("Defines what type of volume is required by the claim.",
+				stringvalidator.OneOf(string(corev1.PersistentVolumeBlock), string(corev1.PersistentVolumeFilesystem))),
 		},
 		Blocks: map[string]schema.Block{
-			// Replacement on a limits change or a smaller request is planned in ModifyPlan.
 			"resources": pvBlock("A list of the minimum resources the volume should have. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#resources", true, 1, schema.NestedBlockObject{
 				Attributes: map[string]schema.Attribute{
 					"limits":   quantities("Map describing the maximum amount of compute resources allowed. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/"),
 					"requests": quantities("Map describing the minimum amount of compute resources required. If this is omitted for a container, it defaults to `limits` if that is explicitly specified, otherwise to an implementation-defined value. More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/"),
 				},
 			}),
-			// Replacement on any selector change is planned in ModifyPlan.
 			"selector": pvBlock("A label query over volumes to consider for binding.", false, 1, schema.NestedBlockObject{
 				Attributes: map[string]schema.Attribute{
 					"match_labels": pvMap("A map of {key,value} pairs. A single {key,value} in the matchLabels map is equivalent to an element of `match_expressions`, whose key field is \"key\", the operator is \"In\", and the values array contains only \"value\". The requirements are ANDed."),

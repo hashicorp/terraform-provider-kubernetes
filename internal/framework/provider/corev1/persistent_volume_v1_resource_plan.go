@@ -76,29 +76,33 @@ func (r *PersistentVolumeV1) ModifyPlan(ctx context.Context, req resource.Modify
 	}
 }
 
+const volumeObject = "persistent volume"
+
 // planSpecReplacement replaces the volume when the volume source or a node
 // affinity that is set changes, which Kubernetes does not allow. The API
 // values are compared, so that a different spelling of an unset value does not
-// replace the volume.
+// replace the volume, and an unknown value never replaces it.
 func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resource.ModifyPlanRequest, prior, planned types.List, resp *resource.ModifyPlanResponse) {
 	specPath := path.Root("spec").AtListIndex(0)
 	spec := planned.Elements()[0].(types.Object).Attributes()
 
 	source := specPath.AtName("persistent_volume_source")
-	if !fullyKnown(ctx, spec["persistent_volume_source"]) ||
-		!apiequality.Semantic.DeepEqual(persistentVolumeSpecPart(prior, "persistent_volume_source"), persistentVolumeSpecPart(planned, "persistent_volume_source")) {
+	if !fullyKnown(ctx, spec["persistent_volume_source"]) {
+		warnUnknownImmutable(&resp.Diagnostics, source, volumeObject)
+	} else if !apiequality.Semantic.DeepEqual(persistentVolumeSpecPart(prior, "persistent_volume_source"), persistentVolumeSpecPart(planned, "persistent_volume_source")) {
 		resp.RequiresReplace = append(resp.RequiresReplace, source)
 	}
 
 	affinity := specPath.AtName("node_affinity")
-	known := fullyKnown(ctx, spec["node_affinity"])
 	before := persistentVolumeSpecPart(prior, "node_affinity").NodeAffinity
 	after := persistentVolumeSpecPart(planned, "node_affinity").NodeAffinity
 	switch {
-	case known && after == nil && before != nil:
+	case !fullyKnown(ctx, spec["node_affinity"]):
+		warnUnknownImmutable(&resp.Diagnostics, affinity, volumeObject)
+	case after == nil && before != nil:
 		resp.Diagnostics.AddAttributeWarning(affinity, "Node affinity is no longer managed",
 			"Kubernetes does not allow removing the node affinity of a persistent volume. The volume keeps its node affinity, and Terraform stops tracking it.")
-	case known && after == nil:
+	case after == nil:
 	case before == nil:
 		// The state holds none, but the volume may have one that the
 		// configuration did not manage. Kubernetes sets a first one in place.
@@ -106,10 +110,10 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
 		live, diags := r.liveNodeAffinity(ctx, id.ValueString())
 		resp.Diagnostics.Append(diags...)
-		if live != nil && (!known || !nodeAffinityEqual(live, after)) {
+		if live != nil && !nodeAffinityEqual(live, after) {
 			resp.RequiresReplace = append(resp.RequiresReplace, affinity)
 		}
-	case !known || !nodeAffinityEqual(before, after):
+	case !nodeAffinityEqual(before, after):
 		resp.RequiresReplace = append(resp.RequiresReplace, affinity)
 	}
 }

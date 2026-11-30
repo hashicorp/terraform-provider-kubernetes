@@ -216,7 +216,9 @@ As for the other migrated resources, entries of `labels` and `annotations` must 
 non-null strings: remove entries such as `owner = null`.
 
 State schema versions increase from 0 to 1. Provider 3.x cannot read the upgraded
-state. Back up state and recreate saved plans when upgrading.
+state. Back up state and recreate saved plans when upgrading. Until an apply or
+`terraform apply -refresh-only` has rewritten the state, `terraform show` and
+`terraform state show` fail with a schema version error; plans are not affected.
 
 ## Version 4: PodDisruptionBudget
 

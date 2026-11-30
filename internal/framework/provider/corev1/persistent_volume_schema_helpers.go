@@ -1,0 +1,122 @@
+// Copyright IBM Corp. 2017, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package corev1
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+)
+
+// The persistent volume and claim schemas keep the SDKv2 state values: an
+// optional scalar holds its SDKv2 default or zero value when omitted, and an
+// omitted map or set keeps the empty value SDKv2 may have stored.
+
+func pvRequiredString(description string, validators ...validator.String) schema.StringAttribute {
+	return schema.StringAttribute{Description: description, Required: true, Validators: validators}
+}
+
+func pvString(description, fallback string, validators ...validator.String) schema.StringAttribute {
+	return schema.StringAttribute{
+		Description: description,
+		Optional:    true,
+		Computed:    true,
+		Default:     stringdefault.StaticString(fallback),
+		Validators:  validators,
+	}
+}
+
+// pvAssignedString is an optional string that Kubernetes fills in when it is
+// omitted or empty.
+func pvAssignedString(description string, validators ...validator.String) schema.StringAttribute {
+	return schema.StringAttribute{
+		Description:   description,
+		Optional:      true,
+		Computed:      true,
+		PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown(), common.EmptyStringKeepsState{}},
+		Validators:    validators,
+	}
+}
+
+// pvReplaceOnChange replaces the object when the string changes. Null and ""
+// both mean unset, as in SDKv2, so one never replaces the other.
+func pvReplaceOnChange(a schema.StringAttribute) schema.StringAttribute {
+	const description = "Replaces the object when the value changes. An empty string and null both mean unset."
+	a.PlanModifiers = append(a.PlanModifiers, stringplanmodifier.RequiresReplaceIf(
+		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+			resp.RequiresReplace = req.PlanValue.IsUnknown() || req.PlanValue.ValueString() != req.StateValue.ValueString()
+		}, description, description))
+	return a
+}
+
+func pvBool(description string, fallback bool) schema.BoolAttribute {
+	return schema.BoolAttribute{Description: description, Optional: true, Computed: true, Default: booldefault.StaticBool(fallback)}
+}
+
+func pvRequiredInt(description string) schema.Int64Attribute {
+	return schema.Int64Attribute{Description: description, Required: true}
+}
+
+func pvInt(description string, fallback int64) schema.Int64Attribute {
+	return schema.Int64Attribute{Description: description, Optional: true, Computed: true, Default: int64default.StaticInt64(fallback)}
+}
+
+func pvMap(description string, modifiers ...planmodifier.Map) schema.MapAttribute {
+	return schema.MapAttribute{
+		Description:   description,
+		Optional:      true,
+		Computed:      true,
+		ElementType:   types.StringType,
+		Default:       mapdefault.StaticValue(types.MapNull(types.StringType)),
+		PlanModifiers: append(modifiers, common.EmptyMapCompatibility{}),
+	}
+}
+
+func pvRequiredSet(description string, validators ...validator.Set) schema.SetAttribute {
+	return schema.SetAttribute{Description: description, Required: true, ElementType: types.StringType, Validators: validators}
+}
+
+func pvSet(description string) schema.SetAttribute {
+	return schema.SetAttribute{
+		Description:   description,
+		Optional:      true,
+		Computed:      true,
+		ElementType:   types.StringType,
+		Default:       setdefault.StaticValue(types.SetNull(types.StringType)),
+		PlanModifiers: []planmodifier.Set{common.EmptySetCompatibility{}},
+	}
+}
+
+// pvBlock mirrors an SDKv2 list block; maximum 0 means unbounded. The
+// description states the cardinality, which a Framework block schema cannot.
+func pvBlock(description string, required bool, maximum int, object schema.NestedBlockObject) schema.ListNestedBlock {
+	block := schema.ListNestedBlock{NestedObject: object}
+	hint := ""
+	if required {
+		block.Validators = append(block.Validators, listvalidator.IsRequired(), listvalidator.SizeAtLeast(1))
+		hint = "At least 1 item(s) are required."
+	}
+	if maximum > 0 {
+		block.Validators = append(block.Validators, listvalidator.SizeAtMost(maximum))
+		hint = fmt.Sprintf("At most %d item(s) are allowed.", maximum)
+		if required && maximum == 1 {
+			hint = "Exactly 1 item(s) are allowed."
+		}
+	}
+	block.Description = strings.TrimSpace(description + " " + hint)
+	return block
+}

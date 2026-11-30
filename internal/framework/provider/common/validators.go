@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	apiValidation "k8s.io/apimachinery/pkg/api/validation"
 	utilValidation "k8s.io/apimachinery/pkg/util/validation"
@@ -30,6 +31,7 @@ var (
 	_ validator.Map    = annotationsValidator{}
 	_ validator.Map    = labelsValidator{}
 	_ validator.List   = emptyListValidator{}
+	_ validator.Map    = quantityMapValidator{}
 )
 
 // DNSSubdomainNameValidator returns a validator that checks a string is a valid DNS
@@ -252,4 +254,36 @@ func (v emptyListValidator) ValidateList(_ context.Context, req validator.ListRe
 	resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(req.Path,
 		"must be omitted or null to leave it unset, not an empty list. When it is built from a value that can be absent or empty, use a conditional expression that yields null in that case instead of a dynamic block",
 		"[]"))
+}
+
+// QuantityMapValidator returns a validator that checks every value of a map is
+// a Kubernetes quantity. Ports validateResourceList from kubernetes/validators.go.
+func QuantityMapValidator() validator.Map {
+	return quantityMapValidator{}
+}
+
+type quantityMapValidator struct{}
+
+func (quantityMapValidator) Description(context.Context) string {
+	return "every value must be a Kubernetes quantity"
+}
+
+func (v quantityMapValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v quantityMapValidator) ValidateMap(ctx context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for key, element := range req.ConfigValue.Elements() {
+		value, ok := element.(types.String)
+		if !ok || value.IsNull() || value.IsUnknown() {
+			continue
+		}
+		if _, err := k8sresource.ParseQuantity(value.ValueString()); err != nil {
+			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
+				req.Path.AtMapKey(key), "must be a Kubernetes quantity: "+err.Error(), value.String()))
+		}
+	}
 }

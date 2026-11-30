@@ -49,6 +49,8 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_pod_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_cron_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_persistent_volume_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
+| Resource | `kubernetes_persistent_volume_claim_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
 
 ## Resource: kubernetes_namespace_v1
 
@@ -190,6 +192,31 @@ Moved state shows the same one-time updates for empty metadata maps and `api_gro
 ## Data source: kubernetes_all_namespaces
 
 Behavior is unchanged; no configuration updates are required.
+
+## Version 4: Persistent volumes and claims
+
+`kubernetes_persistent_volume_claim_v1` keeps its configuration syntax. In
+`kubernetes_persistent_volume_v1`, `spec.claim_ref` changes from a block to an object
+argument (`claim_ref = { ... }`), because Kubernetes sets it when a claim binds the
+volume. Remove the `[0]` after `claim_ref` in references and `ignore_changes` paths.
+Every other block, including `node_affinity` and `persistent_volume_source`, keeps
+its syntax. Follow the [persistent volume instructions](../resources/persistent_volume_v1.md#upgrading-from-provider-3x)
+and the [claim instructions](../resources/persistent_volume_claim_v1.md#upgrading-from-provider-3x).
+
+Existing versioned resources upgrade at the same address without a moved block or
+re-import, and an unchanged configuration normally plans no change. Moving from
+`kubernetes_persistent_volume` and `kubernetes_persistent_volume_claim` requires
+Terraform 1.8 or later and the documented `moved` block.
+
+A persistent volume records `node_affinity` only when the configuration has it. A
+volume whose node affinity something else set in Kubernetes, and whose configuration
+leaves it out, can plan a one-time update that only changes state.
+
+As for the other migrated resources, entries of `labels` and `annotations` must be
+non-null strings: remove entries such as `owner = null`.
+
+State schema versions increase from 0 to 1. Provider 3.x cannot read the upgraded
+state. Back up state and recreate saved plans when upgrading.
 
 ## Version 4: PodDisruptionBudget
 

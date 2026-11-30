@@ -15,6 +15,29 @@ description: |-
 
 {{tffile "examples/resources/persistent_volume_claim_v1/example_1.tf"}}
 
+## Upgrading from provider 3.x
+
+In version 4 this resource uses the Terraform Plugin Framework. The configuration syntax, the resource type, the import ID and the claim in Kubernetes do not change, and existing state is upgraded without re-importing. The state schema version increases from 0 to 1; once version 4 has written the state, provider 3.x cannot read it, so back up state before upgrading.
+
+An unchanged configuration normally plans no change. An explicitly empty value that earlier versions stored as null, such as `labels = {}`, `annotations = {}`, `limits = {}` or a selector's `match_labels = {}`, can plan a one-time in-place update that changes only Terraform state.
+
+As before, only `resources.requests` can change on an existing claim: a larger storage request is applied in place, and a smaller one, or a change to any other argument of `spec`, replaces the claim. An empty string on `storage_class_name` or `volume_name` means unset, as in 3.x, and keeps the value Kubernetes assigned. Removing `resources.requests.storage` from an existing claim, or setting it to zero or less, is an error.
+
+Entries of `labels` and `annotations` must be non-null strings, as for the other resources on the Plugin Framework. Remove entries such as `owner = null`.
+
+### Moving from `kubernetes_persistent_volume_claim`
+
+To adopt this resource from the deprecated `kubernetes_persistent_volume_claim`, rename the resource block, update references to the new address and add a `moved` block. Moving between resource types requires Terraform 1.8 or later.
+
+```terraform
+moved {
+  from = kubernetes_persistent_volume_claim.example
+  to   = kubernetes_persistent_volume_claim_v1.example
+}
+```
+
+The move keeps the claim in Kubernetes. Review the plan and investigate any replacement before applying.
+
 ## Import
 
 Persistent Volume Claim can be imported using its namespace and name, e.g.

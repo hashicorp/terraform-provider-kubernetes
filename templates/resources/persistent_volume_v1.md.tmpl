@@ -19,6 +19,62 @@ description: |-
 
 {{tffile "examples/resources/persistent_volume_v1/example_2.tf"}}
 
+## Upgrading from provider 3.x
+
+In version 4 this resource uses the Terraform Plugin Framework. The resource type, the import ID and the volume in Kubernetes do not change, and existing state is upgraded without re-importing. The state schema version increases from 0 to 1; once version 4 has written the state, provider 3.x cannot read it, so back up state before upgrading.
+
+`claim_ref` changes from a block to an object argument, because Kubernetes sets it when a claim binds the volume. Change `claim_ref {` to `claim_ref = {` without changing its values:
+
+```terraform
+resource "kubernetes_persistent_volume_v1" "example" {
+  metadata {
+    name = "terraform-example"
+  }
+  spec {
+    capacity = {
+      storage = "2Gi"
+    }
+    access_modes = ["ReadWriteMany"]
+    claim_ref = {
+      name      = "example-claim"
+      namespace = "default"
+    }
+    persistent_volume_source {
+      nfs {
+        server = "nfs.example.com"
+        path   = "/exports/example"
+      }
+    }
+  }
+}
+```
+
+In references and `ignore_changes` paths, remove the `[0]` after `claim_ref`: `spec[0].claim_ref[0].name` becomes `spec[0].claim_ref.name`. For a volume that no claim has bound, `claim_ref` is `null`, so use `try(...)` where the reference may be unset. An output that used a splat such as `spec[0].claim_ref[*].name` changes from a list to a tuple; the first plan can report that output change with no resource changes. A `dynamic "claim_ref"` block becomes a conditional expression, such as `claim_ref = var.claim == null ? null : { name = var.claim }`. As in 3.x, leaving `claim_ref` out keeps the reference Kubernetes holds.
+
+Every other block keeps its syntax, including `metadata`, `spec`, `node_affinity` and `persistent_volume_source`.
+
+Other changes:
+
+- `spec` accepts exactly one block. Earlier versions accepted more and ignored them.
+- `node_affinity` is recorded only when the configuration has it. A volume whose node affinity was set in Kubernetes by something else, such as a CSI driver, and whose configuration leaves it out, can plan a one-time in-place update after the upgrade or after an import. That update changes only Terraform state. Kubernetes does not allow removing node affinity from a volume, so removing the block from the configuration stops Terraform from tracking it and leaves the volume unchanged; the plan says so in a warning.
+- Adding `node_affinity` to a volume that has none is applied in place; earlier versions replaced the volume. Changing an existing one replaces the volume, as before. A plan that adds `node_affinity` reads the volume from Kubernetes, even with `-refresh=false`, because a node affinity the configuration did not manage cannot be changed either: a different one replaces the volume.
+- Entries of `labels` and `annotations` must be non-null strings, as for the other resources on the Plugin Framework. Remove entries such as `owner = null`.
+- An explicitly empty value that earlier versions stored as null, such as `labels = {}`, `annotations = {}` or `mount_options = []`, can plan a one-time in-place update that changes only Terraform state.
+- When the volume does not become available within the create timeout, it is now recorded in state as tainted instead of being left in Kubernetes without state.
+
+### Moving from `kubernetes_persistent_volume`
+
+The deprecated `kubernetes_persistent_volume` still uses the earlier block syntax. To adopt this resource, rename the resource block, change `claim_ref` as described above, update references to the new address and add a `moved` block. Moving between resource types requires Terraform 1.8 or later.
+
+```terraform
+moved {
+  from = kubernetes_persistent_volume.example
+  to   = kubernetes_persistent_volume_v1.example
+}
+```
+
+The move keeps the volume in Kubernetes. Review the plan and investigate any replacement before applying.
+
 ## Import
 
 Persistent Volume can be imported using its name, e.g.

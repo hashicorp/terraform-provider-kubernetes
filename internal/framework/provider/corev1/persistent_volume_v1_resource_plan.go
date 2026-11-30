@@ -165,12 +165,17 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 // replacementRejection reads the outcome of a dry run that creates the object
 // a plan would put in place of the current one. Terraform deletes the current
 // object first, so a create that Kubernetes refuses would only destroy it.
-// Only a validation failure counts: it is certain to repeat at apply. Anything
-// else says nothing about the create (credentials that may only read, a
-// namespace or quota that the same apply changes, an admission webhook
-// without dry-run support, an unreachable cluster) and never refuses a plan.
-func replacementRejection(err error) string {
-	if apierrors.IsInvalid(err) {
+// A validation failure counts: it is certain to repeat at apply. So does a
+// name that another object holds: the current object keeps the name taken
+// only when the new one has the same name, and deleting it frees no other.
+// Anything else says nothing about the create (credentials that may only
+// read, a namespace or quota that the same apply changes, an admission
+// webhook without dry-run support, an unreachable cluster) and never refuses
+// a plan. currentID and newID are the resource IDs of the two objects; newID
+// is empty when Kubernetes generates the name.
+func replacementRejection(err error, currentID, newID string) string {
+	taken := apierrors.IsAlreadyExists(err) && currentID != "" && newID != "" && newID != currentID
+	if apierrors.IsInvalid(err) || taken {
 		return err.Error()
 	}
 	return ""
@@ -212,7 +217,7 @@ func (r *PersistentVolumeV1) planReplacementPreflight(ctx context.Context, req r
 	defer cancel()
 	_, err = conn.CoreV1().PersistentVolumes().Create(ctx, &corev1.PersistentVolume{ObjectMeta: metadata, Spec: *spec},
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
-	if reason := replacementRejection(err); reason != "" {
+	if reason := replacementRejection(err, state.ID.ValueString(), metadata.Name); reason != "" {
 		resp.Diagnostics.AddError("Kubernetes rejects the replacement of the persistent volume",
 			"This plan replaces the persistent volume, and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the volume is kept: "+reason)
 		return

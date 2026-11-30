@@ -5,6 +5,7 @@ package corev1
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // State as provider 3.5.0 wrote it, with the unset volume sources left out.
@@ -127,5 +130,29 @@ func TestPersistentVolumeClaimV1LegacyState(t *testing.T) {
 	raw = &tfprotov6.RawState{JSON: []byte(fmt.Sprintf(legacyPersistentVolumeClaimState, "other"))}
 	if _, diags := (&PersistentVolumeClaimV1{}).decodeLegacyState(ctx, raw, "upgrade"); !diags.HasError() {
 		t.Error("expected an error for a namespace that does not match the ID")
+	}
+}
+
+// Which outcomes of the dry run refuse a plan that replaces a volume or claim.
+func TestPersistentVolumeReplacementRejection(t *testing.T) {
+	claims := schema.GroupResource{Resource: "persistentvolumeclaims"}
+	taken := apierrors.NewAlreadyExists(claims, "b")
+	for name, tc := range map[string]struct {
+		err           error
+		current, next string
+		refused       bool
+	}{
+		"accepted":                       {nil, "ns/a", "ns/b", false},
+		"invalid":                        {apierrors.NewInvalid(schema.GroupKind{Kind: "PersistentVolumeClaim"}, "a", nil), "ns/a", "ns/a", true},
+		"name held by the current one":   {taken, "ns/a", "ns/a", false},
+		"name held by another object":    {taken, "ns/a", "ns/b", true},
+		"same name in another namespace": {taken, "ns/a", "other/a", true},
+		"generated name":                 {taken, "ns/a", "", false},
+		"may not create":                 {apierrors.NewForbidden(claims, "b", errors.New("read only")), "ns/a", "ns/b", false},
+		"namespace created by the apply": {apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "other"), "ns/a", "other/a", false},
+	} {
+		if got := replacementRejection(tc.err, tc.current, tc.next) != ""; got != tc.refused {
+			t.Errorf("%s: refused = %t, want %t", name, got, tc.refused)
+		}
 	}
 }

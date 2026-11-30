@@ -130,10 +130,10 @@ moved {
 func TestAccKubernetesPersistentVolumeV1_replacementKubernetesRejects(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-test")
 	var before, after persistentVolumeUIDs
-	config := func(path, storageClass string) string {
+	config := func(volume, path, storageClass string) string {
 		return fmt.Sprintf(`resource "kubernetes_persistent_volume_v1" "test" {
   metadata {
-    name = %[1]q
+    name = %[4]q
   }
   spec {
     capacity = {
@@ -187,7 +187,7 @@ resource "kubernetes_persistent_volume_claim_v1" "test" {
     }
   }
 }
-`, name, path, storageClass)
+`, name, path, storageClass, volume)
 	}
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -196,16 +196,21 @@ resource "kubernetes_persistent_volume_claim_v1" "test" {
 		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
 		Steps: []resource.TestStep{
 			{
-				Config: config("/tmp/first", name),
+				Config: config(name, "/tmp/first", name),
 				Check:  testAccPersistentVolumeUIDs(name, &before),
 			},
 			{
 				// The path and the class replace the volume and the claim; the class is not a valid name.
-				Config:      config("/tmp/second", "Not_A_Valid_Class"),
+				Config:      config(name, "/tmp/second", "Not_A_Valid_Class"),
 				ExpectError: regexp.MustCompile(`Kubernetes rejects the replacement`),
 			},
 			{
-				Config:           config("/tmp/first", name),
+				// The new name is held by the other volume; deleting this one does not free it.
+				Config:      config(name+"-reserved", "/tmp/first", name),
+				ExpectError: regexp.MustCompile(`Kubernetes rejects the replacement of the persistent volume[\s\S]*already\s+exists`),
+			},
+			{
+				Config:           config(name, "/tmp/first", name),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccPersistentVolumeUIDs(name, &after),

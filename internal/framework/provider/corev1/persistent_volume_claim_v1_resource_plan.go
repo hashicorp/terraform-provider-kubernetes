@@ -256,7 +256,11 @@ func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, 
 	defer cancel()
 	_, err = conn.CoreV1().PersistentVolumeClaims(metadata.Namespace).Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metadata, Spec: *spec},
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
-	if reason := replacementRejection(err); reason != "" {
+	newID := ""
+	if metadata.Name != "" {
+		newID = metadata.Namespace + "/" + metadata.Name
+	}
+	if reason := replacementRejection(err, state.ID.ValueString(), newID); reason != "" {
 		resp.Diagnostics.AddError("Kubernetes rejects the replacement of the persistent volume claim",
 			"This plan replaces the persistent volume claim, and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the claim is kept: "+reason)
 		return

@@ -211,6 +211,8 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		batchv1.NewJobV1,
 		batchv1.NewCronJobV1,
 		corev1.NewNamespaceV1,
+		corev1.NewPersistentVolumeClaimV1,
+		corev1.NewPersistentVolumeV1,
 		corev1.NewPodV1,
 		corev1.NewServiceV1,
 		manifestv2.NewManifestPatch,

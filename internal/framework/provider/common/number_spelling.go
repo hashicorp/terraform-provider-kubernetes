@@ -4,9 +4,12 @@
 package common
 
 import (
+	"context"
 	"strconv"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
@@ -48,4 +51,54 @@ func keepSpelling(prior, current types.String, same func(a, b string) bool) type
 		return prior
 	}
 	return current
+}
+
+// QuantityStringsEqual reports whether two strings are the same Kubernetes
+// quantity, such as "1024Mi" and "1Gi".
+func QuantityStringsEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+	left, err := k8sresource.ParseQuantity(a)
+	if err != nil {
+		return false
+	}
+	right, err := k8sresource.ParseQuantity(b)
+	return err == nil && left.Cmp(right) == 0
+}
+
+// QuantityMapsEqual reports whether two known maps hold the same quantities
+// under the same keys.
+func QuantityMapsEqual(a, b types.Map) bool {
+	left, right := a.Elements(), b.Elements()
+	if len(left) != len(right) {
+		return false
+	}
+	for key, value := range left {
+		other, ok := right[key]
+		if !ok || !quantitiesEqual(value, other) {
+			return false
+		}
+	}
+	return true
+}
+
+// QuantityMapKeepsState plans the state's map when the configured quantities
+// equal it, so that "1024Mi" configured and "1Gi" stored plan no change.
+type QuantityMapKeepsState struct{}
+
+func (QuantityMapKeepsState) Description(context.Context) string {
+	return "Keeps the stored spelling of equal Kubernetes quantities."
+}
+func (m QuantityMapKeepsState) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+func (QuantityMapKeepsState) PlanModifyMap(_ context.Context, req planmodifier.MapRequest, resp *planmodifier.MapResponse) {
+	if req.PlanValue.IsNull() || req.PlanValue.IsUnknown() || req.StateValue.IsNull() || req.StateValue.IsUnknown() {
+		return
+	}
+	// Core accepts the whole prior map, not a mixture of prior and configured entries.
+	if QuantityMapsEqual(req.PlanValue, req.StateValue) {
+		resp.PlanValue = req.StateValue
+	}
 }

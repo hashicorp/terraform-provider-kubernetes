@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -415,6 +417,129 @@ func TestServiceTrafficDistributionExpandFlatten(t *testing.T) {
 			}
 			if !model.TrafficDistribution.Equal(tc.want) {
 				t.Errorf("flattened %s, want %s", model.TrafficDistribution, tc.want)
+			}
+		})
+	}
+}
+
+// A configured value that is unknown during planning must stay unknown, along
+// with the outputs it decides. An omitted value keeps the prior API value.
+func TestServicePlanUnknownConfiguredInputs(t *testing.T) {
+	ctx := context.Background()
+	var schemaResponse resource.SchemaResponse
+	NewServiceV1().Schema(ctx, resource.SchemaRequest{}, &schemaResponse)
+	if schemaResponse.Diagnostics.HasError() {
+		t.Fatal(schemaResponse.Diagnostics)
+	}
+	s := schemaResponse.Schema
+	unknown := tftypes.UnknownValue
+	prior := func() map[string]any {
+		return map[string]any{
+			"type": "LoadBalancer", "cluster_ip": "10.96.0.10", "cluster_ips": []any{"10.96.0.10"},
+			"ip_family_policy": "SingleStack", "ip_families": []any{"IPv4"},
+			"internal_traffic_policy": "Cluster", "external_traffic_policy": "Cluster",
+			"health_check_node_port": 0, "traffic_distribution": "PreferClose",
+			"session_affinity": "None", "allocate_load_balancer_node_ports": true,
+			"publish_not_ready_addresses": false, "load_balancer_ip": "", "load_balancer_class": "",
+			"external_name": "",
+			"port": []any{map[string]any{
+				"name": "", "port": 80, "protocol": "TCP", "app_protocol": "",
+				"node_port": 31000, "target_port": "80",
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// config sets spec attributes, and configPort sets attributes of the
+		// first port. Each planned value listed in unknowns is unknown.
+		config, configPort map[string]any
+		unknowns           []string
+		want               map[string]any
+	}{
+		{name: "unknown traffic_distribution", config: map[string]any{"traffic_distribution": unknown}, unknowns: []string{"traffic_distribution"}, want: map[string]any{"traffic_distribution": unknown}},
+		{name: "omitted traffic_distribution", unknowns: []string{"traffic_distribution"}, want: map[string]any{"traffic_distribution": "PreferClose"}},
+		{name: "unknown internal_traffic_policy", config: map[string]any{"internal_traffic_policy": unknown}, unknowns: []string{"internal_traffic_policy"}, want: map[string]any{"internal_traffic_policy": unknown}},
+		{name: "omitted internal_traffic_policy", unknowns: []string{"internal_traffic_policy"}, want: map[string]any{"internal_traffic_policy": "Cluster"}},
+		{name: "unknown cluster_ip", config: map[string]any{"cluster_ip": unknown}, unknowns: []string{"cluster_ip"}, want: map[string]any{"cluster_ip": unknown}},
+		{
+			name: "unknown ip_family_policy", config: map[string]any{"ip_family_policy": unknown},
+			unknowns: []string{"ip_family_policy", "ip_families", "cluster_ips"},
+			want:     map[string]any{"ip_family_policy": unknown, "ip_families": unknown, "cluster_ips": unknown},
+		},
+		{
+			name:     "omitted ip_family_policy",
+			unknowns: []string{"ip_family_policy", "ip_families", "cluster_ips"},
+			want:     map[string]any{"ip_family_policy": "SingleStack", "ip_families": []any{"IPv4"}, "cluster_ips": []any{"10.96.0.10"}},
+		},
+		{
+			name: "unknown external_traffic_policy", config: map[string]any{"external_traffic_policy": unknown},
+			unknowns: []string{"external_traffic_policy", "health_check_node_port"},
+			want:     map[string]any{"external_traffic_policy": unknown, "health_check_node_port": unknown},
+		},
+		{
+			name: "unknown session_affinity", config: map[string]any{"session_affinity": unknown},
+			unknowns: []string{"session_affinity", "session_affinity_config"},
+			want:     map[string]any{"session_affinity_config": unknown},
+		},
+		{
+			name: "unknown node_port", configPort: map[string]any{"node_port": unknown},
+			want: map[string]any{"port.node_port": unknown, "port.target_port": "80"},
+		},
+		{
+			name: "unknown target_port", configPort: map[string]any{"target_port": unknown},
+			want: map[string]any{"port.node_port": 31000, "port.target_port": unknown},
+		},
+		{name: "omitted port allocations", want: map[string]any{"port.node_port": 31000, "port.target_port": "80"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metadata := []any{map[string]any{"name": "svc", "namespace": "default", "generate_name": ""}}
+			configPort := map[string]any{"port": 80}
+			maps.Copy(configPort, tc.configPort)
+			configSpec := map[string]any{"type": "LoadBalancer", "port": []any{configPort}}
+			maps.Copy(configSpec, tc.config)
+			planSpec := prior()
+			for _, name := range tc.unknowns {
+				planSpec[name] = unknown
+			}
+			planPort := planSpec["port"].([]any)[0].(map[string]any)
+			for name := range tc.configPort {
+				planPort[name] = unknown
+			}
+			// Framework marks an omitted Computed node_port/target_port unknown
+			// once the plan differs from state.
+			planPort["node_port"], planPort["target_port"] = unknown, unknown
+			value := func(spec map[string]any) tftypes.Value {
+				return serviceAffinityValidationValue(t, s.Type().TerraformType(ctx), map[string]any{
+					"id": "default/svc", "metadata": metadata, "spec": []any{spec},
+				})
+			}
+			plan := tfsdk.Plan{Schema: s, Raw: value(planSpec)}
+			response := resource.ModifyPlanResponse{Plan: plan}
+			(&ServiceV1{}).ModifyPlan(ctx, resource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: s, Raw: value(configSpec)},
+				State:  tfsdk.State{Schema: s, Raw: value(prior())},
+				Plan:   plan,
+			}, &response)
+			if response.Diagnostics.HasError() {
+				t.Fatal(response.Diagnostics)
+			}
+			specPath := tftypes.NewAttributePath().WithAttributeName("spec").WithElementKeyInt(0)
+			for key, want := range tc.want {
+				at := specPath.WithAttributeName(key)
+				wantType := s.Type().TerraformType(ctx).(tftypes.Object).AttributeTypes["spec"].(tftypes.List).ElementType.(tftypes.Object).AttributeTypes
+				if name, ok := strings.CutPrefix(key, "port."); ok {
+					at = specPath.WithAttributeName("port").WithElementKeyInt(0).WithAttributeName(name)
+					wantType = wantType["port"].(tftypes.List).ElementType.(tftypes.Object).AttributeTypes
+					key = name
+				}
+				got, _, err := tftypes.WalkAttributePath(response.Plan.Raw, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := serviceAffinityValidationValue(t, wantType[key], want)
+				if !got.(tftypes.Value).Equal(expected) {
+					t.Errorf("planned %s = %s, want %s", at, got, expected)
+				}
 			}
 		})
 	}

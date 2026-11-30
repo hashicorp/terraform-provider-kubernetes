@@ -1860,6 +1860,157 @@ func TestAccKubernetesServiceV1_mutableTrafficPolicies(t *testing.T) {
 	}
 }
 
+// A configured value that is unknown during planning is a pending change. The
+// plan must not substitute the prior API value for it.
+func TestAccKubernetesServiceV1_unknownConfiguredInputs(t *testing.T) {
+	nodePort := acctest.RandIntRange(30000, 32000)
+	for _, tc := range []struct {
+		name, serviceType, attribute, from, to, minVersion string
+		inPort                                             bool
+		check                                              func(*coreapi.Service) error
+	}{
+		{
+			name: "traffic_distribution", serviceType: "ClusterIP", attribute: "traffic_distribution",
+			from: `"PreferClose"`, to: `"PreferSameNode"`, minVersion: "1.34.0",
+			check: func(s *coreapi.Service) error {
+				if got := ptr.Deref(s.Spec.TrafficDistribution, ""); got != "PreferSameNode" {
+					return fmt.Errorf("spec.trafficDistribution is %q, want PreferSameNode", got)
+				}
+				return nil
+			},
+		},
+		{
+			name: "internal_traffic_policy", serviceType: "ClusterIP", attribute: "internal_traffic_policy",
+			from: `"Cluster"`, to: `"Local"`,
+			check: func(s *coreapi.Service) error {
+				if got := ptr.Deref(s.Spec.InternalTrafficPolicy, ""); got != coreapi.ServiceInternalTrafficPolicyLocal {
+					return fmt.Errorf("spec.internalTrafficPolicy is %q, want Local", got)
+				}
+				return nil
+			},
+		},
+		{
+			name: "ip_family_policy", serviceType: "ClusterIP", attribute: "ip_family_policy",
+			from: `"SingleStack"`, to: `"PreferDualStack"`,
+			check: func(s *coreapi.Service) error {
+				if got := ptr.Deref(s.Spec.IPFamilyPolicy, ""); got != coreapi.IPFamilyPolicyPreferDualStack {
+					return fmt.Errorf("spec.ipFamilyPolicy is %q, want PreferDualStack", got)
+				}
+				return nil
+			},
+		},
+		{
+			name: "external_traffic_policy", serviceType: "LoadBalancer", attribute: "external_traffic_policy",
+			from: `"Cluster"`, to: `"Local"`,
+			check: func(s *coreapi.Service) error {
+				if s.Spec.ExternalTrafficPolicy != coreapi.ServiceExternalTrafficPolicyLocal || s.Spec.HealthCheckNodePort == 0 {
+					return fmt.Errorf("want Local policy with an allocated health check node port, got %q/%d",
+						s.Spec.ExternalTrafficPolicy, s.Spec.HealthCheckNodePort)
+				}
+				return nil
+			},
+		},
+		{
+			name: "session_affinity", serviceType: "ClusterIP", attribute: "session_affinity",
+			from: `"None"`, to: `"ClientIP"`,
+			check: func(s *coreapi.Service) error {
+				if s.Spec.SessionAffinity != coreapi.ServiceAffinityClientIP || s.Spec.SessionAffinityConfig == nil ||
+					s.Spec.SessionAffinityConfig.ClientIP == nil || s.Spec.SessionAffinityConfig.ClientIP.TimeoutSeconds == nil {
+					return fmt.Errorf("want ClientIP affinity with a defaulted timeout, got %#v", s.Spec)
+				}
+				return nil
+			},
+		},
+		{
+			name: "node_port", serviceType: "NodePort", attribute: "node_port", inPort: true,
+			from: strconv.Itoa(nodePort), to: strconv.Itoa(nodePort + 1),
+			check: func(s *coreapi.Service) error {
+				if got := s.Spec.Ports[0].NodePort; got != int32(nodePort+1) {
+					return fmt.Errorf("spec.ports[0].nodePort is %d, want %d", got, nodePort+1)
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := acctest.RandomWithPrefix("tf-service-unknown")
+			address := "kubernetes_service_v1.test"
+			at := tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey(tc.attribute)
+			stateKey := "spec.0." + tc.attribute
+			if tc.inPort {
+				at = tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("port").AtSliceIndex(0).AtMapKey(tc.attribute)
+				stateKey = "spec.0.port.0." + tc.attribute
+			}
+			var baseline *coreapi.Service
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck: func() {
+					testAccPreCheck(t)
+					if tc.minVersion != "" {
+						skipIfClusterVersionLessThan(t, tc.minVersion)
+					}
+				},
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+					// terraform_data supplies a value that is unknown until apply.
+					tfversion.SkipBelow(tfversion.Version1_4_0),
+				},
+				ProtoV6ProviderFactories: serviceAccProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckKubernetesServiceV1Destroy,
+				Steps: []resource.TestStep{
+					{
+						Config:           serviceUnknownInputConfig(name, tc.serviceType, tc.attribute, tc.from, tc.inPort, false),
+						ConfigPlanChecks: serviceSettledPlanChecks(),
+						Check: resource.ComposeAggregateTestCheckFunc(
+							serviceCheckStableAPI(address, &baseline, func(*coreapi.Service) error { return nil }),
+							resource.TestCheckResourceAttr(address, stateKey, strings.Trim(tc.from, `"`)),
+						),
+					},
+					{
+						Config: serviceUnknownInputConfig(name, tc.serviceType, tc.attribute, tc.to, tc.inPort, true),
+						ConfigPlanChecks: serviceSettledPlanChecks(
+							plancheck.ExpectResourceAction(address, plancheck.ResourceActionUpdate),
+							plancheck.ExpectUnknownValue(address, at),
+						),
+						Check: resource.ComposeAggregateTestCheckFunc(
+							serviceCheckStableAPI(address, &baseline, tc.check),
+							resource.TestCheckResourceAttr(address, stateKey, strings.Trim(tc.to, `"`)),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+func serviceUnknownInputConfig(name, serviceType, attribute, value string, inPort, unknown bool) string {
+	data := ""
+	if unknown {
+		data = fmt.Sprintf("resource \"terraform_data\" \"next\" {\n  input = %s\n}\n\n", value)
+		value = "terraform_data.next.output"
+	}
+	spec, port, class := fmt.Sprintf("    %s = %s\n", attribute, value), "", ""
+	if inPort {
+		spec, port = "", fmt.Sprintf("      %s = %s\n", attribute, value)
+	}
+	if serviceType == "LoadBalancer" {
+		class = "    load_balancer_class = \"terraform-acceptance.invalid/no-controller\"\n"
+	}
+	return fmt.Sprintf(`%sresource "kubernetes_service_v1" "test" {
+  metadata {
+    name = %q
+  }
+  spec {
+    type = %q
+%s%s
+    port {
+      port        = 80
+      target_port = 8080
+%s    }
+  }
+  wait_for_load_balancer = false
+}
+`, data, name, serviceType, spec, class, port)
+}
+
 // ClientIP defaults come from the API. This does not claim that traffic routing or
 // session stickiness works on a cluster without client pods and a network probe.
 func TestAccKubernetesServiceV1_clientIPDefault(t *testing.T) {

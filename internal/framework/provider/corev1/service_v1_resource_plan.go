@@ -277,8 +277,9 @@ func servicePreserveTypeOutputs(ctx context.Context, req resource.ModifyPlanRequ
 	if len(resp.RequiresReplace) > 0 || !serviceUpdatesInPlace(ctx, req, resp) {
 		return
 	}
-	var priorSpec, plannedSpec, priorStatus, plannedStatus types.List
+	var priorSpec, plannedSpec, configSpec, priorStatus, plannedStatus types.List
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("spec"), &priorSpec)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("spec"), &configSpec)...)
 	resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("spec"), &plannedSpec)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("status"), &priorStatus)...)
 	resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("status"), &plannedStatus)...)
@@ -287,11 +288,19 @@ func servicePreserveTypeOutputs(ctx context.Context, req resource.ModifyPlanRequ
 	if resp.Diagnostics.HasError() || !priorKnown || !plannedKnown || planned["type"].IsUnknown() || !planned["type"].Equal(prior["type"]) {
 		return
 	}
+	configured, _ := servicePlanningObject(configSpec)
 	spec := path.Root("spec").AtListIndex(0)
+	// An unknown planned value is either an omitted Computed output or a
+	// configured expression not known until apply. Only the former can keep
+	// the prior value; the latter is a pending change.
+	pending := func(name string) bool {
+		value, ok := configured[name]
+		return ok && value.IsUnknown()
+	}
 	// same reports whether none of the inputs is planned to change.
 	same := func(inputs ...string) bool {
 		for _, name := range inputs {
-			if !planned[name].IsUnknown() && !planned[name].Equal(prior[name]) {
+			if pending(name) || (!planned[name].IsUnknown() && !planned[name].Equal(prior[name])) {
 				return false
 			}
 		}
@@ -299,7 +308,7 @@ func servicePreserveTypeOutputs(ctx context.Context, req resource.ModifyPlanRequ
 	}
 	keep := func(names ...string) {
 		for _, name := range names {
-			if planned[name].IsUnknown() && !prior[name].IsUnknown() {
+			if planned[name].IsUnknown() && !prior[name].IsUnknown() && !pending(name) {
 				resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, spec.AtName(name), prior[name])...)
 			}
 		}
@@ -315,7 +324,7 @@ func servicePreserveTypeOutputs(ctx context.Context, req resource.ModifyPlanRequ
 		keep("session_affinity_config")
 	}
 	if same("allocate_load_balancer_node_ports") {
-		servicePreservePorts(ctx, prior["port"], planned["port"], spec.AtName("port"), resp)
+		servicePreservePorts(ctx, prior["port"], planned["port"], configured["port"], spec.AtName("port"), resp)
 	}
 	if plannedStatus.IsUnknown() && !priorStatus.IsUnknown() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), priorStatus)...)
@@ -323,11 +332,16 @@ func servicePreserveTypeOutputs(ctx context.Context, req resource.ModifyPlanRequ
 }
 
 // Kubernetes matches the ports of an update to the existing ones by name.
-func servicePreservePorts(ctx context.Context, prior, planned attr.Value, at path.Path, resp *resource.ModifyPlanResponse) {
+func servicePreservePorts(ctx context.Context, prior, planned, configured attr.Value, at path.Path, resp *resource.ModifyPlanResponse) {
 	priorPorts, ok := prior.(types.List)
 	plannedPorts, plannedOK := planned.(types.List)
 	if !ok || !plannedOK || priorPorts.IsUnknown() || plannedPorts.IsUnknown() {
 		return
+	}
+	// Planned port blocks line up with the configured ones by index.
+	var configuredPorts []attr.Value
+	if list, ok := configured.(types.List); ok && len(list.Elements()) == len(plannedPorts.Elements()) {
+		configuredPorts = list.Elements()
 	}
 	previous := map[string]map[string]attr.Value{}
 	for _, element := range priorPorts.Elements() {
@@ -340,16 +354,24 @@ func servicePreservePorts(ctx context.Context, prior, planned attr.Value, at pat
 		if !ok || port.IsNull() || port.IsUnknown() {
 			continue
 		}
+		// A configured port value that is unknown until apply is a change.
+		pending := func(name string) bool {
+			if configuredPorts == nil {
+				return false
+			}
+			config, ok := configuredPorts[i].(types.Object)
+			return ok && (config.IsUnknown() || (!config.IsNull() && config.Attributes()[name].IsUnknown()))
+		}
 		next := port.Attributes()
 		old, found := previous[next["name"].String()]
 		if !found || next["name"].IsUnknown() {
 			continue
 		}
-		if next["node_port"].IsUnknown() && !old["node_port"].IsUnknown() {
+		if next["node_port"].IsUnknown() && !old["node_port"].IsUnknown() && !pending("node_port") {
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, at.AtListIndex(i).AtName("node_port"), old["node_port"])...)
 		}
 		// An omitted target port follows the port number.
-		if next["target_port"].IsUnknown() && !old["target_port"].IsUnknown() && next["port"].Equal(old["port"]) {
+		if next["target_port"].IsUnknown() && !old["target_port"].IsUnknown() && !pending("target_port") && next["port"].Equal(old["port"]) {
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, at.AtListIndex(i).AtName("target_port"), old["target_port"])...)
 		}
 	}

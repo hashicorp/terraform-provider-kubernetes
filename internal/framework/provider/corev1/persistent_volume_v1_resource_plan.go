@@ -166,19 +166,32 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 // a plan would put in place of the current one. Terraform deletes the current
 // object first, so a create that Kubernetes refuses would only destroy it.
 // A validation failure counts: it is certain to repeat at apply. So does a
-// name that another object holds: the current object keeps the name taken
-// only when the new one has the same name, and deleting it frees no other.
+// name that is taken when the new object is renamed: see takesAnotherName.
 // Anything else says nothing about the create (credentials that may only
 // read, a namespace or quota that the same apply changes, an admission
 // webhook without dry-run support, an unreachable cluster) and never refuses
-// a plan. currentID and newID are the resource IDs of the two objects; newID
-// is empty when Kubernetes generates the name.
-func replacementRejection(err error, currentID, newID string) string {
-	taken := apierrors.IsAlreadyExists(err) && currentID != "" && newID != "" && newID != currentID
-	if apierrors.IsInvalid(err) || taken {
+// a plan.
+func replacementRejection(err error, renamed bool) string {
+	if apierrors.IsInvalid(err) || renamed && apierrors.IsAlreadyExists(err) {
 		return err.Error()
 	}
 	return ""
+}
+
+// takesAnotherName reports whether a replacement gets a name the current
+// object does not hold. Deleting the current object does not free that name,
+// so it must be free already: the plan reads it, also when the rest of the
+// new object cannot be checked, and the dry run reports it when that read is
+// refused. newID is empty when the name is not known yet or Kubernetes
+// generates it.
+func takesAnotherName(currentID, newID string) bool {
+	return currentID != "" && newID != "" && newID != currentID
+}
+
+// refuseReplacement fails a plan whose replacement Kubernetes does not accept.
+func refuseReplacement(diags *diag.Diagnostics, object, reason string) {
+	diags.AddError("Kubernetes rejects the replacement of the "+object,
+		"This plan replaces the "+object+", and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the current "+object+" is kept: "+reason)
 }
 
 // warnUncheckedReplacement reports a replacement whose new object holds
@@ -189,7 +202,7 @@ func warnUncheckedReplacement(diags *diag.Diagnostics, object string) {
 }
 
 // planReplacementPreflight refuses a plan that replaces the volume with one
-// Kubernetes does not accept.
+// Kubernetes does not accept, or with one whose name another volume holds.
 func (r *PersistentVolumeV1) planReplacementPreflight(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	var plan, state PersistentVolumeV1Model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -197,7 +210,27 @@ func (r *PersistentVolumeV1) planReplacementPreflight(ctx context.Context, req r
 	if resp.Diagnostics.HasError() || len(plan.Metadata) != 1 || len(state.Metadata) != 1 {
 		return
 	}
-	if !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, plan.Metadata[0].Labels) || !fullyKnown(ctx, plan.Metadata[0].Annotations) || plan.Metadata[0].Name.IsUnknown() {
+	name := plan.Metadata[0].Name
+	unknown := !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, plan.Metadata[0].Labels) || !fullyKnown(ctx, plan.Metadata[0].Annotations) || name.IsUnknown()
+	renamed := !name.IsUnknown() && takesAnotherName(state.ID.ValueString(), name.ValueString())
+	if unknown && !renamed {
+		warnUncheckedReplacement(&resp.Diagnostics, volumeObject)
+		return
+	}
+	conn, _, diags := mainClientset(r.SDKv2Meta)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
+	defer cancel()
+	if renamed {
+		if _, err := conn.CoreV1().PersistentVolumes().Get(ctx, name.ValueString(), metav1.GetOptions{}); err == nil {
+			refuseReplacement(&resp.Diagnostics, volumeObject, fmt.Sprintf("a persistent volume named %q already exists.", name.ValueString()))
+			return
+		}
+	}
+	if unknown {
 		warnUncheckedReplacement(&resp.Diagnostics, volumeObject)
 		return
 	}
@@ -208,18 +241,10 @@ func (r *PersistentVolumeV1) planReplacementPreflight(ctx context.Context, req r
 		resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid persistent volume", err.Error())
 		return
 	}
-	conn, _, diags := mainClientset(r.SDKv2Meta)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
-	defer cancel()
 	_, err = conn.CoreV1().PersistentVolumes().Create(ctx, &corev1.PersistentVolume{ObjectMeta: metadata, Spec: *spec},
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
-	if reason := replacementRejection(err, state.ID.ValueString(), metadata.Name); reason != "" {
-		resp.Diagnostics.AddError("Kubernetes rejects the replacement of the persistent volume",
-			"This plan replaces the persistent volume, and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the volume is kept: "+reason)
+	if reason := replacementRejection(err, renamed); reason != "" {
+		refuseReplacement(&resp.Diagnostics, volumeObject, reason)
 		return
 	}
 	// The plan is the user's to approve; say what it costs for storage.

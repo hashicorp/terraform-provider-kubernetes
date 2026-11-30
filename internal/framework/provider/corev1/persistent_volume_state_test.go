@@ -133,26 +133,38 @@ func TestPersistentVolumeClaimV1LegacyState(t *testing.T) {
 	}
 }
 
-// Which outcomes of the dry run refuse a plan that replaces a volume or claim.
+// What refuses a plan that replaces a volume or claim: a dry run that fails
+// validation, and a new name that another object holds.
 func TestPersistentVolumeReplacementRejection(t *testing.T) {
 	claims := schema.GroupResource{Resource: "persistentvolumeclaims"}
-	taken := apierrors.NewAlreadyExists(claims, "b")
+	taken := apierrors.NewAlreadyExists(claims, "a")
 	for name, tc := range map[string]struct {
-		err           error
-		current, next string
-		refused       bool
+		err     error
+		renamed bool
+		refused bool
 	}{
-		"accepted":                       {nil, "ns/a", "ns/b", false},
-		"invalid":                        {apierrors.NewInvalid(schema.GroupKind{Kind: "PersistentVolumeClaim"}, "a", nil), "ns/a", "ns/a", true},
-		"name held by the current one":   {taken, "ns/a", "ns/a", false},
-		"name held by another object":    {taken, "ns/a", "ns/b", true},
-		"same name in another namespace": {taken, "ns/a", "other/a", true},
-		"generated name":                 {taken, "ns/a", "", false},
-		"may not create":                 {apierrors.NewForbidden(claims, "b", errors.New("read only")), "ns/a", "ns/b", false},
-		"namespace created by the apply": {apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "other"), "ns/a", "other/a", false},
+		"accepted":                       {nil, true, false},
+		"invalid":                        {apierrors.NewInvalid(schema.GroupKind{Kind: "PersistentVolumeClaim"}, "a", nil), false, true},
+		"name held by the current one":   {taken, false, false},
+		"name held by another object":    {taken, true, true},
+		"may not create":                 {apierrors.NewForbidden(claims, "a", errors.New("read only")), true, false},
+		"namespace created by the apply": {apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, "other"), true, false},
 	} {
-		if got := replacementRejection(tc.err, tc.current, tc.next) != ""; got != tc.refused {
+		if got := replacementRejection(tc.err, tc.renamed) != ""; got != tc.refused {
 			t.Errorf("%s: refused = %t, want %t", name, got, tc.refused)
+		}
+	}
+	for name, tc := range map[string]struct {
+		current, next string
+		renamed       bool
+	}{
+		"same name":                      {"ns/a", "ns/a", false},
+		"another name":                   {"ns/a", "ns/b", true},
+		"same name in another namespace": {"ns/a", "other/a", true},
+		"name generated or unknown":      {"ns/a", "", false},
+	} {
+		if got := takesAnotherName(tc.current, tc.next); got != tc.renamed {
+			t.Errorf("%s: renamed = %t, want %t", name, got, tc.renamed)
 		}
 	}
 }

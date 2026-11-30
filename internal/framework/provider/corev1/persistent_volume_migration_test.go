@@ -125,15 +125,24 @@ moved {
 }
 
 // Terraform deletes an object before creating its replacement. A plan that
-// replaces a volume or claim with one Kubernetes does not accept is refused,
-// and both objects are kept.
+// replaces a volume or claim with one Kubernetes does not accept, or with a
+// name another object holds, is refused, and both objects are kept.
 func TestAccKubernetesPersistentVolumeV1_replacementKubernetesRejects(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-test")
 	var before, after persistentVolumeUIDs
-	config := func(volume, path, storageClass string) string {
-		return fmt.Sprintf(`resource "kubernetes_persistent_volume_v1" "test" {
+	// object names the volume and the claim under test; a change of revision
+	// leaves their labels unknown while planning.
+	config := func(object, path, storageClass, revision string) string {
+		return fmt.Sprintf(`resource "terraform_data" "revision" {
+  input = %[5]q
+}
+
+resource "kubernetes_persistent_volume_v1" "test" {
   metadata {
     name = %[4]q
+    labels = {
+      revision = terraform_data.revision.output
+    }
   }
   spec {
     capacity = {
@@ -169,7 +178,10 @@ resource "kubernetes_persistent_volume_v1" "reserved" {
 
 resource "kubernetes_persistent_volume_claim_v1" "test" {
   metadata {
-    name = %[1]q
+    name = %[4]q
+    labels = {
+      revision = terraform_data.revision.output
+    }
   }
   wait_until_bound = false
   spec {
@@ -187,8 +199,31 @@ resource "kubernetes_persistent_volume_claim_v1" "test" {
     }
   }
 }
-`, name, path, storageClass, volume)
+
+resource "kubernetes_persistent_volume_claim_v1" "reserved" {
+  metadata {
+    name = "%[1]s-reserved"
+  }
+  wait_until_bound = false
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = "%[1]s-reserved"
+    resources {
+      requests = {
+        storage = "1Gi"
+      }
+    }
+    selector {
+      match_labels = {
+        path = "none"
+      }
+    }
+  }
+}
+`, name, path, storageClass, object, revision)
 	}
+	// Both the volume and the claim are refused for the name that is taken.
+	bothTaken := regexp.MustCompile(`(?s)volume\s+named.*claim\s+named|claim\s+named.*volume\s+named`)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { kubetest.PreCheck(t) },
@@ -196,21 +231,26 @@ resource "kubernetes_persistent_volume_claim_v1" "test" {
 		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
 		Steps: []resource.TestStep{
 			{
-				Config: config(name, "/tmp/first", name),
+				Config: config(name, "/tmp/first", name, "one"),
 				Check:  testAccPersistentVolumeUIDs(name, &before),
 			},
 			{
 				// The path and the class replace the volume and the claim; the class is not a valid name.
-				Config:      config(name, "/tmp/second", "Not_A_Valid_Class"),
+				Config:      config(name, "/tmp/second", "Not_A_Valid_Class", "one"),
 				ExpectError: regexp.MustCompile(`Kubernetes rejects the replacement`),
 			},
 			{
-				// The new name is held by the other volume; deleting this one does not free it.
-				Config:      config(name+"-reserved", "/tmp/first", name),
-				ExpectError: regexp.MustCompile(`Kubernetes rejects the replacement of the persistent volume[\s\S]*already\s+exists`),
+				// The new names are held by the other volume and claim; deleting these does not free them.
+				Config:      config(name+"-reserved", "/tmp/first", name, "one"),
+				ExpectError: bothTaken,
 			},
 			{
-				Config:           config(name, "/tmp/first", name),
+				// The same with part of the new objects not known until apply.
+				Config:      config(name+"-reserved", "/tmp/first", name, "two"),
+				ExpectError: bothTaken,
+			},
+			{
+				Config:           config(name, "/tmp/first", name, "one"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccPersistentVolumeUIDs(name, &after),

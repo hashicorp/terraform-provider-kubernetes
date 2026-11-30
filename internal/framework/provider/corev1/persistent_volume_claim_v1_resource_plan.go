@@ -226,7 +226,7 @@ func (r *PersistentVolumeClaimV1) liveSpec(ctx context.Context, id string) (*cor
 }
 
 // planReplacementPreflight refuses a plan that replaces the claim with one
-// Kubernetes does not accept; see replacementRejection.
+// Kubernetes does not accept, or with one whose name another claim holds.
 func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	var plan, state PersistentVolumeClaimV1Model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -235,8 +235,31 @@ func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, 
 		return
 	}
 	planned := plan.Metadata[0]
-	if !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, planned.Labels) || !fullyKnown(ctx, planned.Annotations) ||
-		planned.Name.IsUnknown() || planned.Namespace.IsUnknown() || planned.GenerateName.IsUnknown() {
+	unknown := !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, planned.Labels) || !fullyKnown(ctx, planned.Annotations) ||
+		planned.Name.IsUnknown() || planned.Namespace.IsUnknown() || planned.GenerateName.IsUnknown()
+	newID := ""
+	if !planned.Name.IsUnknown() && !planned.Namespace.IsUnknown() && planned.Name.ValueString() != "" {
+		newID = planned.Namespace.ValueString() + "/" + planned.Name.ValueString()
+	}
+	renamed := takesAnotherName(state.ID.ValueString(), newID)
+	if unknown && !renamed {
+		warnUncheckedReplacement(&resp.Diagnostics, claimObject)
+		return
+	}
+	conn, _, diags := mainClientset(r.SDKv2Meta)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
+	defer cancel()
+	if renamed {
+		if _, err := conn.CoreV1().PersistentVolumeClaims(planned.Namespace.ValueString()).Get(ctx, planned.Name.ValueString(), metav1.GetOptions{}); err == nil {
+			refuseReplacement(&resp.Diagnostics, claimObject, fmt.Sprintf("a persistent volume claim named %q already exists.", newID))
+			return
+		}
+	}
+	if unknown {
 		warnUncheckedReplacement(&resp.Diagnostics, claimObject)
 		return
 	}
@@ -247,22 +270,10 @@ func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, 
 		resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid persistent volume claim", err.Error())
 		return
 	}
-	conn, _, diags := mainClientset(r.SDKv2Meta)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
-	defer cancel()
 	_, err = conn.CoreV1().PersistentVolumeClaims(metadata.Namespace).Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metadata, Spec: *spec},
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
-	newID := ""
-	if metadata.Name != "" {
-		newID = metadata.Namespace + "/" + metadata.Name
-	}
-	if reason := replacementRejection(err, state.ID.ValueString(), newID); reason != "" {
-		resp.Diagnostics.AddError("Kubernetes rejects the replacement of the persistent volume claim",
-			"This plan replaces the persistent volume claim, and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the claim is kept: "+reason)
+	if reason := replacementRejection(err, renamed); reason != "" {
+		refuseReplacement(&resp.Diagnostics, claimObject, reason)
 		return
 	}
 	// The plan is the user's to approve; say what it costs for storage.

@@ -7,31 +7,30 @@ description: |-
 
 # Upgrading to v4.0.0 of the Kubernetes provider
 
-Version 4.0.0 moves six workload resources from the Terraform Plugin SDKv2 to the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework):
-
-- `kubernetes_deployment_v1`
-- `kubernetes_daemon_set_v1`
-- `kubernetes_stateful_set_v1`
-- `kubernetes_pod_v1`
-- `kubernetes_job_v1`
-- `kubernetes_cron_job_v1`
-
-All six share one pod spec implementation. Their resource type names, `namespace/name` import IDs, import identities and Kubernetes API versions do not change, and existing state is upgraded without re-importing anything. Selected nested blocks become object arguments or lists of objects, which changes their configuration syntax.
-
-All other resources, including the deprecated unversioned types such as `kubernetes_deployment`, are unchanged.
+Version 4.0.0 migrates 14 managed resources to the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) and removes `kubernetes_horizontal_pod_autoscaler_v2beta2`.
 
 ## Who is affected
 
-- Configurations that use any of the six resources above. If they use one of the arguments listed in [Configuration syntax changes](#configuration-syntax-changes), they must be updated before upgrading.
-- Workspaces whose state contains any of the six resources: the provider upgrades their state, and 3.x cannot read it afterwards.
+**Back up every workspace whose state contains any resource in the table below**, even if its configuration needs no edits. All 14 keep their resource addresses and upgrade existing state in place: no `moved` block or re-import is needed if you already use the listed type.
+
+| Migrated resources | What to check in your configuration |
+| --- | --- |
+| `kubernetes_deployment_v1`, `kubernetes_daemon_set_v1`, `kubernetes_stateful_set_v1`, `kubernetes_pod_v1`, `kubernetes_job_v1`, `kubernetes_cron_job_v1` | These six workloads share a Pod spec. See [Configuration syntax changes](#configuration-syntax-changes) for the affected blocks, references, and `ignore_changes` paths. |
+| [`kubernetes_service_v1`](../resources/service_v1.md#framework-migration-session-affinity-syntax) | `session_affinity_config` and `client_ip` become objects. Omit arguments that use empty or zero values to request API allocation. |
+| [`kubernetes_horizontal_pod_autoscaler_v2`](../resources/horizontal_pod_autoscaler_v2.md#upgrading-from-version-3x) | `metric` becomes a list of objects and `behavior` becomes an object. |
+| [`kubernetes_ingress_v1`](../resources/ingress_v1.md#migration-to-plugin-framework), [`kubernetes_ingress_class_v1`](../resources/ingress_class_v1.md#migration-to-plugin-framework), [`kubernetes_network_policy_v1`](../resources/network_policy_v1.md#migration-to-plugin-framework) | Review the resource-specific changes to backends, paths, parameters, and selectors. |
+| [`kubernetes_pod_disruption_budget_v1`](../resources/pod_disruption_budget_v1.md#upgrading-the-provider) | Use `selector = { ... }` and a list of objects for `match_expressions`. |
+| [`kubernetes_persistent_volume_v1`](../resources/persistent_volume_v1.md#upgrading-from-provider-3x), [`kubernetes_persistent_volume_claim_v1`](../resources/persistent_volume_claim_v1.md#upgrading-from-provider-3x) | On a PV, `claim_ref` becomes an object. PVC block syntax stays the same, but the newer state format also applies to PVCs. |
+
+If your configuration or state uses the removed `kubernetes_horizontal_pod_autoscaler_v2beta2` type, also back up that workspace and follow [Moving from HPA v2beta2](#moving-from-hpa-v2beta2).
 
 When upgrading from 2.x, also follow the [v3 upgrade guide](v3-upgrade-guide.md).
 
 ## Upgrade checklist
 
 1. **Start from an empty plan.** With your current 3.x provider, run `terraform plan` and confirm that it shows no changes. Resolve any drift or pending changes first.
-2. **Back up state.** Version 4.0.0 increases the state schema version of the six resources. Once it has written state, provider 3.x can no longer read that state, so rolling back requires restoring the backup.
-3. **Update the configuration.** Change the version constraint and make the [syntax changes](#configuration-syntax-changes) below, without changing any values:
+2. **Back up state before upgrading.** Once 4.0 writes an instance of any of the 14 migrated types to state, provider 3.x cannot read that instance's state. To roll back, restore the pre-upgrade backup as well as the previous configuration and provider version. Pinning 3.x alone is not enough.
+3. **Update the configuration.** Follow the guidance for your resource types [above](#who-is-affected), keeping the intended values unchanged, and update the provider version constraint:
 
     ```terraform
     terraform {
@@ -45,14 +44,29 @@ When upgrading from 2.x, also follow the [v3 upgrade guide](v3-upgrade-guide.md)
     ```
 
 4. **Install the provider.** Run `terraform init -upgrade`. Recreate saved plans after upgrading the provider and configuration.
-5. **Review the plan.** Run `terraform validate` and `terraform plan`. A syntax-only change must not replace or update a workload in Kubernetes. A one-time in-place update that changes only Terraform state is expected in some cases (see [Behavior changes](#behavior-changes)). Investigate any replacement before applying. Run this first plan without `-target`: until a resource's state has been upgraded, a targeted plan warns `Failed to decode resource from state` for the resources it skips.
+5. **Review the plan.** Run `terraform validate` and `terraform plan`. A syntax-only change should not modify a Kubernetes object. Some resources can show a one-time in-place update that changes only Terraform state. Investigate any replacement before applying, especially for bound volumes and claims. Run this first plan without `-target`: until a resource's state has been upgraded, a targeted plan warns `Failed to decode resource from state` for the resources it skips.
 6. **Apply and confirm.** Apply the reviewed plan, then run `terraform plan` again and confirm that it is empty.
 
 Test the upgrade in a non-production workspace first, and repeat these steps for each workspace.
 
+## Moving from HPA v2beta2
+
+If you already use `kubernetes_horizontal_pod_autoscaler_v2`, skip this move. If you use `kubernetes_horizontal_pod_autoscaler_v2beta2`, change the resource type to `kubernetes_horizontal_pod_autoscaler_v2`, update its [configuration syntax](../resources/horizontal_pod_autoscaler_v2.md#upgrading-from-version-3x) and any references to the old address. With Terraform 1.8 or later, include a `moved` block in the same change so Terraform keeps the existing autoscaler:
+
+```terraform
+moved {
+  from = kubernetes_horizontal_pod_autoscaler_v2beta2.example
+  to   = kubernetes_horizontal_pod_autoscaler_v2.example
+}
+```
+
+Use your resource's actual addresses. Confirm the plan reports a move, not a destroy and create.
+
 ## Configuration syntax changes
 
-The following arguments change from 3.x nested blocks to attributes assigned with `=`:
+The following changes apply to the **six workload resources** in the first row of the table above. For the other migrated types, use the linked resource guides.
+
+These workload arguments change from 3.x nested blocks to attributes assigned with `=`:
 
 | Argument | Resources | v4 value |
 | --- | --- | --- |
@@ -544,7 +558,7 @@ Changing a standalone Job's `success_policy` or `managed_by` replaces the Job. C
 
 ## Moving from the deprecated resource types
 
-The deprecated unversioned resource types still use the Plugin SDKv2 and the earlier block syntax. To adopt the versioned type, rename the resource, convert its syntax as described above, update references to the new address, and add a `moved` block. Moving between resource types requires Terraform 1.8 or later.
+The six deprecated unversioned workload types below still use the Plugin SDKv2 and the earlier block syntax. To adopt the versioned type, rename the resource, convert its syntax as described above, update references to the new address, and add a `moved` block. Moving between resource types requires Terraform 1.8 or later.
 
 | Deprecated type | Versioned type |
 | --- | --- |
@@ -579,7 +593,7 @@ Keep all other values unchanged, and do not keep both resource blocks for the sa
 - **Planning Pod and Job changes reads the object.** A plan that changes a Pod spec or a Job pod template reads the object from Kubernetes to decide whether it must be replaced, even with `-refresh=false`; 3.x made no API call there. If that read fails or takes longer than 30 seconds, planning fails; plans that change neither still work without the API.
 - **Job replacement.** Any change to a Job's pod template or `pod_failure_policy` replaces the Job, since Kubernetes does not allow updating them. Labels the Job controller adds to the pod template, such as `job-name`, are ignored.
 - **Admission-added Job template metadata.** Pod template labels and annotations that an admission webhook adds to a Job are not recorded in state. In state from 3.x or an import, the first apply removes such keys from state with an in-place update that leaves the Job unchanged. Until that apply has run, removing a configured pod template label or annotation from such a Job is not applied, as in 3.x; use `terraform apply -replace=<address>` to apply it.
-- **Spec updates.** Deployment, DaemonSet, StatefulSet and CronJob updates change only what the plan changes, where 3.x replaced the whole spec (Deployment, DaemonSet, CronJob) or the whole pod template (StatefulSet). Spec fields that the configuration does not manage keep their live values. A change made outside Terraform to a managed field after the plan, for example with `-refresh=false` or a saved plan, is kept by that apply when the plan does not change that field; the next refreshed plan shows it as drift and its apply reverts it.
+- **Spec updates.** Deployment, DaemonSet, StatefulSet and CronJob updates use patches rather than rebuilding the whole spec or Pod template from the Terraform configuration. A patch does not guarantee that a change made by another controller between plan and apply is preserved.
 - **StatefulSet volume claim templates.** Kubernetes does not allow changing the claim templates of an existing StatefulSet. As in 3.x, a change to the `requests`, labels or annotations of a `volume_claim_template` is planned in place but not applied, and the next plan shows it again; the plan now warns about it. To apply such a change, replace the StatefulSet, for example with `terraform apply -replace=<address>`. Adding or removing a claim template, or changing its `access_modes` or `limits`, replaces the StatefulSet.
 - **Zero-valued pod security context.** A pod-level `security_context` block that sets only empty values, such as `supplemental_groups = []`, no longer plans a change on every run, and is sent as an empty security context as in 3.x. An explicit `run_as_non_root = false` is sent as `runAsNonRoot: false`, as in 3.x, which Pod Security admission rejects in a `restricted` namespace; adding or removing it in a block that sets nothing else plans no change, while removing the whole block from a Pod or Job that holds `runAsNonRoot: false` replaces it.
 - **`name` with `generate_name`.** Setting both is accepted as in 3.x but now gives a warning, since Kubernetes ignores `generate_name` when `name` is set.

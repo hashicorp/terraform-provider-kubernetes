@@ -1,9 +1,9 @@
 ```release-note:breaking-change
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Migrate to the Terraform Plugin Framework. Container and init container `resources`, Deployment and DaemonSet `strategy` and its `rolling_update`, StatefulSet `persistent_volume_claim_retention_policy` and Job and CronJob `selector` change from blocks to object arguments, for example `resources = { ... }`, so references and `ignore_changes` paths drop their `[0]`. Pod spec `image_pull_secrets` and `readiness_gate` and Job and CronJob `selector.match_expressions` become lists of objects. See the v4 upgrade guide.
+**Back up state before upgrading to 4.0.** All 14 managed resources listed in the [v4 upgrade guide](docs/guides/v4-upgrade-guide.md#who-is-affected) write a newer state schema, including Services, PersistentVolumes, and PersistentVolumeClaims. Once 4.0 saves any of those instances, rolling back to 3.x requires restoring the pre-upgrade state backup; pinning 3.x alone is not enough.
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: The state schema version increases. Once this version has written the state, provider 3.x cannot read it, so back up state before upgrading.
+`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Migrate to the Terraform Plugin Framework. Container and init container `resources`, Deployment and DaemonSet `strategy` and its `rolling_update`, StatefulSet `persistent_volume_claim_retention_policy` and Job and CronJob `selector` change from blocks to object arguments, for example `resources = { ... }`, so references and `ignore_changes` paths drop their `[0]`. Pod spec `image_pull_secrets` and `readiness_gate` and Job and CronJob `selector.match_expressions` become lists of objects. See the v4 upgrade guide.
 ```
 
 ```release-note:note
@@ -19,7 +19,7 @@
 ```
 
 ```release-note:note
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_cron_job_v1`: Updates change only what the plan changes instead of replacing the whole spec (Deployment, DaemonSet, CronJob) or the whole pod template (StatefulSet). Spec fields that the configuration does not manage keep their live values. A change made outside Terraform to a managed field after the plan, such as with `-refresh=false` or a saved plan, is kept by that apply when the plan does not change that field, and reverted by the next refreshed apply.
+`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_cron_job_v1`: Updates now use patches rather than rebuilding the whole spec or Pod template from the Terraform configuration.
 ```
 
 ```release-note:note
@@ -42,8 +42,8 @@
 `resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Keep the configured spelling of numeric strings, such as `run_as_user = "01000"` or `replicas = "01"`, to avoid repeated planned changes or Pod and Job replacements for equivalent values.
 ```
 
-```release-note:bug
-`resource/kubernetes_pod_v1`: Replace the Pod when `active_deadline_seconds` is increased or removed, instead of attempting an update that Kubernetes rejects.
+```release-note:breaking-change
+`resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`: Review replacement plans before applying. Changing a Pod spec replaces the Pod, except when setting or lowering `active_deadline_seconds`, which updates it in place. Changing a Job's Pod template or `pod_failure_policy` replaces the Job.
 ```
 
 ```release-note:bug
@@ -63,31 +63,23 @@
 ```
 
 ```release-note:enhancement
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Add `host_users` to the Pod spec for Linux user namespace isolation on supported clusters.
+Workload Pod specs: Add Linux user namespaces (`host_users`), `proc_mount`, AppArmor profiles, Windows security options, and supplemental group and SELinux policies. `proc_mount = "Unmasked"` requires `host_users = false` and a cluster that supports it.
 ```
 
 ```release-note:enhancement
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Add `proc_mount` to container and init container security contexts. `Unmasked` requires `host_users = false` and cluster support for the feature.
+Workload Pod specs: Mount OCI images with `volume.image`, project `cluster_trust_bundle` and `pod_certificate` sources, and set recursive read-only mounts or `volume_attributes_class_name` in ephemeral volume claim templates. Availability depends on cluster and node support.
 ```
 
 ```release-note:enhancement
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Add the `volume.image` object argument for mounting OCI images or artifacts as read-only volumes on supported clusters.
+Workload Pod specs: Add Pod-level `resources`, Dynamic Resource Allocation claims (`resource_claims` and container `resources.claims`), container `resize_policy`, `restart_policy_rules`, and `OnFailure` and `Never` restart policies on supported clusters.
 ```
 
 ```release-note:enhancement
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Add Pod `set_hostname_as_fqdn`, affinity label keys, AppArmor profiles, container Windows options, supplemental group and SELinux policies, probe termination grace periods, lifecycle sleep, TCP probe host, and recursive read-only mounts. Availability depends on Kubernetes version and node support.
+Workload Pod specs: Add `set_hostname_as_fqdn`, `hostname_override`, affinity label keys, probe termination grace periods, lifecycle sleep, TCP probe host, and `env.value_from.file_key_ref`. See the [Pod feature guide](docs/guides/v4-upgrade-guide.md#additional-pod-spec-features) for Kubernetes version requirements.
 ```
 
 ```release-note:enhancement
-`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Add Pod `hostname_override`, pod-level `resources`, Dynamic Resource Allocation `resource_claims` and container `resources.claims`, container `resize_policy` and `restart_policy_rules`, the `OnFailure` and `Never` container restart policies, `env.value_from.file_key_ref`, the `cluster_trust_bundle` and `pod_certificate` projected volume sources, and `volume_attributes_class_name` in ephemeral volume claim templates. Availability depends on the Kubernetes version.
-```
-
-```release-note:enhancement
-`resource/kubernetes_stateful_set_v1`: Add the `ordinals` object argument to configure the starting Pod ordinal.
-```
-
-```release-note:enhancement
-`resource/kubernetes_stateful_set_v1`: Add `update_strategy.rolling_update.max_unavailable` and `volume_claim_template.spec.volume_attributes_class_name`, on clusters that support the features.
+`resource/kubernetes_stateful_set_v1`: Set the starting Pod ordinal with `ordinals`, limit unavailable Pods with `update_strategy.rolling_update.max_unavailable`, and select a volume attributes class with `volume_claim_template.spec.volume_attributes_class_name` on supported clusters.
 ```
 
 ```release-note:enhancement

@@ -3,7 +3,7 @@
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: The state schema version increases from 0 to 1. Once this version has written the state, provider 3.x cannot read it, so back up state before upgrading.
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: Null entries in `metadata.labels` or `metadata.annotations` are now rejected. Remove those entries or supply a string value.
 ```
 
 ```release-note:enhancement
@@ -11,11 +11,11 @@
 ```
 
 ```release-note:note
-`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: A value that is not known while planning never replaces a volume or claim: the plan shows an in-place update with a warning, and an apply that would need the replacement fails without changing the object. Adding `node_affinity` to a volume that has none is applied in place instead of replacing the volume. Entries of `metadata.labels` and `metadata.annotations` must be non-null strings.
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: An unknown value alone does not trigger replacement. If it resolves to an immutable change during apply, Terraform fails the apply without changing the object. Adding `node_affinity` to a volume that has none is an in-place update.
 ```
 
 ```release-note:bug
-`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: A replacement that Kubernetes would reject is refused during planning, for example after setting a claim's `resources.requests.storage` to zero. Provider 3.x deleted the volume or claim and then failed to create the new one.
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: Planning rejects a known-invalid PVC storage request or a replacement whose destination name is confirmed occupied. These checks do not guarantee that Kubernetes will accept the replacement at apply.
 ```
 
 ```release-note:bug

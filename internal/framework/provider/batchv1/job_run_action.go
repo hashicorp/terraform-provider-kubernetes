@@ -140,14 +140,19 @@ func (a *JobRunAction) Invoke(ctx context.Context, req action.InvokeRequest, res
 		resp.Diagnostics.AddError("Job not created", err.Error())
 		return
 	}
-	client := dynamicClient.Resource(batchv1.SchemeGroupVersion.WithResource("jobs")).Namespace(job.GetNamespace())
-	job, err = client.Create(ctx, job, metav1.CreateOptions{FieldManager: "terraform-job-run", FieldValidation: metav1.FieldValidationStrict})
-	if apierrors.IsAlreadyExists(err) {
+	jobs := batchv1.SchemeGroupVersion.WithResource("jobs")
+	client := dynamicClient.Resource(jobs).Namespace(job.GetNamespace())
+	job, err = common.CreateOnce(ctx, conn.CoreV1().RESTClient(), jobs, job, "terraform-job-run")
+	switch {
+	case apierrors.IsAlreadyExists(err):
 		resp.Diagnostics.AddError("Job not created",
 			fmt.Sprintf("%s. A Job name can be used only once: set `metadata.generateName` in place of `metadata.name` to run the Job again.", err))
 		return
-	}
-	if err != nil {
+	case common.Uncertain(err):
+		resp.Diagnostics.AddError("Creation outcome unknown",
+			fmt.Sprintf("%s. The request may have reached the cluster, and it was not sent again. Check whether the Job exists before invoking the action again.", strings.TrimRight(err.Error(), ".")))
+		return
+	case err != nil:
 		resp.Diagnostics.AddError("Job not created", err.Error())
 		return
 	}
@@ -163,7 +168,7 @@ func (a *JobRunAction) Invoke(ctx context.Context, req action.InvokeRequest, res
 	defer cancel()
 	// The wait follows the Job that was created, not whichever Job has its name.
 	expected := []await.Expectation{await.SameObject(job.GetUID()), finished.Reported(func(status string) { report("%s", status) })}
-	if _, err := await.Until(waitCtx, client, job.GetName(), expected); err != nil {
+	if _, err := await.UntilFrom(waitCtx, client, job, expected); err != nil {
 		detail := fmt.Sprintf("%s was created, but did not complete: %s.", target, strings.TrimRight(err.Error(), "."))
 		if problems := common.PodProblems(ctx, conn, job); problems != "" {
 			detail += "\n\n" + problems

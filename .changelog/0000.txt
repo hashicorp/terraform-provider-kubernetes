@@ -10,6 +10,6 @@ New action: `kubernetes_job_run`. Runs a Job once, from the job template of a Cr
 New actions: `kubernetes_node_cordon`, `kubernetes_node_drain` and `kubernetes_node_uncordon`, for one node or the nodes a label selector matches. Cordon makes the nodes unschedulable, drain also evicts their pods as `kubectl drain` does, and uncordon makes them schedulable again.
 ```
 
-```release-note:enhancement
-`kubernetes_deployment_v1`, `kubernetes_stateful_set_v1` and `kubernetes_daemon_set_v1`: the `kubectl.kubernetes.io/restartedAt` pod template annotation that a rollout restart sets is no longer reported as a change, unless the configuration sets it.
+```release-note:feature
+New action: `kubernetes_manifest_create`. Creates one object of any kind from its manifest, such as the request object an operator acts on, and can wait for the outcome the object reports.
 ```

@@ -149,6 +149,18 @@ const watchSeconds = 30
 // Where the credentials do not allow a watch, it polls. Errors that waiting
 // may resolve, such as an API server restart, do not end the wait.
 func Until(ctx context.Context, client dynamic.ResourceInterface, name string, expected []Expectation) (*unstructured.Unstructured, error) {
+	return until(ctx, client, name, nil, expected)
+}
+
+// UntilFrom is Until for an object as a request just returned it, such as
+// the answer to its creation. That state is looked at first and the object is
+// followed from there, so that nothing between the request and the wait is
+// missed: an object that reached the state and was removed at once still met it.
+func UntilFrom(ctx context.Context, client dynamic.ResourceInterface, obj *unstructured.Unstructured, expected []Expectation) (*unstructured.Unstructured, error) {
+	return until(ctx, client, obj.GetName(), obj, expected)
+}
+
+func until(ctx context.Context, client dynamic.ResourceInterface, name string, start *unstructured.Unstructured, expected []Expectation) (*unstructured.Unstructured, error) {
 	if len(expected) == 0 {
 		return nil, nil
 	}
@@ -175,6 +187,17 @@ func Until(ctx context.Context, client dynamic.ResourceInterface, name string, e
 	// error the object is read again.
 	resourceVersion := ""
 	var latest *unstructured.Unstructured
+	if start != nil {
+		done, err := met(start)
+		var failed unmet
+		switch {
+		case done:
+			return ready, nil
+		case errors.As(err, &failed):
+			return nil, failed.error
+		}
+		latest, resourceVersion = start, start.GetResourceVersion()
+	}
 	for {
 		var done bool
 		var err error

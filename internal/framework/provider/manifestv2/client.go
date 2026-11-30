@@ -129,24 +129,35 @@ func servedVersion(disco discovery.DiscoveryInterface, id identity) (identity, m
 // With anyVersion, an object whose API version is no longer served is reached
 // through a version that is, and the identity names that version.
 func (r *ManifestV2) client(id identity, anyVersion bool) (dynamic.ResourceInterface, identity, error) {
-	clients, _, diags := common.ResolveSDKv2Meta(r.SDKv2Meta)
+	return objectClient(r.SDKv2Meta, id, anyVersion)
+}
+
+func objectClient(meta func() any, id identity, anyVersion bool) (dynamic.ResourceInterface, identity, error) {
+	client, _, id, err := objectResource(meta, id, anyVersion)
+	return client, id, err
+}
+
+// objectResource is objectClient that also names the API resource of the kind.
+func objectResource(meta func() any, id identity, anyVersion bool) (dynamic.ResourceInterface, schema.GroupVersionResource, identity, error) {
+	var none schema.GroupVersionResource
+	clients, _, diags := common.ResolveSDKv2Meta(meta)
 	if diags.HasError() {
-		return nil, id, fmt.Errorf("%s", diags[0].Detail())
+		return nil, none, id, fmt.Errorf("%s", diags[0].Detail())
 	}
 	disco, err := clients.DiscoveryClient()
 	if err != nil {
-		return nil, id, err
+		return nil, none, id, err
 	}
 	dyn, err := clients.DynamicClient()
 	if err != nil {
-		return nil, id, err
+		return nil, none, id, err
 	}
 	if disco == nil || dyn == nil {
-		return nil, id, fmt.Errorf("the provider has no cluster configuration")
+		return nil, none, id, fmt.Errorf("the provider has no cluster configuration")
 	}
 	gv, err := schema.ParseGroupVersion(id.APIVersion)
 	if err != nil {
-		return nil, id, err
+		return nil, none, id, err
 	}
 	api, err := lookupKind(disco, id.APIVersion, id.Kind)
 	if _, unknown := err.(unknownKindError); unknown && anyVersion {
@@ -155,16 +166,17 @@ func (r *ManifestV2) client(id identity, anyVersion bool) (dynamic.ResourceInter
 		}
 	}
 	if err != nil {
-		return nil, id, err
+		return nil, none, id, err
 	}
+	resource := gv.WithResource(api.Name)
 	if !api.Namespaced {
 		id.Namespace = ""
-		return dyn.Resource(gv.WithResource(api.Name)), id, nil
+		return dyn.Resource(resource), resource, id, nil
 	}
 	if id.Namespace == "" {
 		id.Namespace = metav1.NamespaceDefault
 	}
-	return dyn.Resource(gv.WithResource(api.Name)).Namespace(id.Namespace), id, nil
+	return dyn.Resource(resource).Namespace(id.Namespace), resource, id, nil
 }
 
 // readOnlyMetadata is set by the API server and never applied.
@@ -379,11 +391,4 @@ func awaitsDependency(err error) (string, bool) {
 		return "namespace " + details.Name, true
 	}
 	return "", false
-}
-
-// uncertain reports an error after which a request may have taken effect: its
-// response was lost or cut off.
-func uncertain(err error) bool {
-	var status apierrors.APIStatus
-	return err != nil && (!errors.As(err, &status) || status.Status().Code >= http.StatusInternalServerError)
 }

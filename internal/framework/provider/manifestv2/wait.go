@@ -44,6 +44,12 @@ func expectations(ctx context.Context, config types.Object, id identity) ([]awai
 	if diags := config.As(ctx, &w, basetypes.ObjectAsOptions{UnhandledUnknownAsEmpty: true}); diags.HasError() {
 		return nil, fmt.Errorf("%s", diags[0].Detail())
 	}
+	return w.expectations(id)
+}
+
+// expectations returns what the object must show for each condition of the
+// wait block.
+func (w waitModel) expectations(id identity) ([]await.Expectation, error) {
 	var expected []await.Expectation
 	if w.Rollout.ValueBool() {
 		rollout, err := await.Rollout(schema.GroupKind{Group: id.group(), Kind: id.Kind})
@@ -66,7 +72,7 @@ func expectations(ctx context.Context, config types.Object, id identity) ([]awai
 				return false, "", nil
 			case result.Status == status.FailedStatus:
 				return false, result.Message, fmt.Errorf("the object failed: %s", result.Message)
-			case result.Status != status.CurrentStatus:
+			case result.Status != status.CurrentStatus, running(obj):
 				return false, result.Message, nil
 			case status.GetLegacyConditionsFn(obj) != nil, currentStatus(obj, time.Since(first)):
 				return true, result.Message, nil
@@ -88,7 +94,12 @@ func expectations(ctx context.Context, config types.Object, id identity) ([]awai
 		}})
 	}
 	for _, field := range sortedKeys(w.Fields) {
-		pattern := w.Fields.Elements()[field].(types.String).ValueString()
+		value := w.Fields.Elements()[field].(types.String)
+		if value.IsNull() {
+			// Leaving the field out would end the wait without it.
+			return nil, fmt.Errorf("the pattern for field %q is null", field)
+		}
+		pattern := value.ValueString()
 		// kubernetes_manifest writes a map key in a path as ["key"]. JSONPath
 		// takes it as a field name with its dots escaped.
 		expression := mapKeys.ReplaceAllStringFunc(field, func(key string) string {
@@ -127,6 +138,16 @@ func expectations(ctx context.Context, config types.Object, id identity) ([]awai
 	return expected, nil
 }
 
+// running reports a Job that has not completed. kstatus counts a Job as
+// current from the moment it starts.
+func running(obj *unstructured.Unstructured) bool {
+	if obj.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "batch", Kind: "Job"}) {
+		return false
+	}
+	complete := await.FindCondition(obj, "Complete")
+	return complete == nil || complete["status"] != string(metav1.ConditionTrue)
+}
+
 var mapKeys = regexp.MustCompile(`\["([^"]*)"\]`)
 
 // settle is how long a status that does not tell which generation it describes
@@ -158,7 +179,7 @@ func currentStatus(obj *unstructured.Unstructured, waited time.Duration) bool {
 func sortedKeys(m types.Map) []string {
 	keys := make([]string, 0, len(m.Elements()))
 	for key, value := range m.Elements() {
-		if !value.IsNull() && !value.IsUnknown() {
+		if !value.IsUnknown() {
 			keys = append(keys, key)
 		}
 	}

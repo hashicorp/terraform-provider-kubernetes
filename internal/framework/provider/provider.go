@@ -253,6 +253,7 @@ func (p *KubernetesProvider) Actions(ctx context.Context) []func() action.Action
 		corev1.NewNodeCordonAction,
 		corev1.NewNodeDrainAction,
 		corev1.NewNodeUncordonAction,
+		manifestv2.NewManifestCreateAction,
 	}
 }
 

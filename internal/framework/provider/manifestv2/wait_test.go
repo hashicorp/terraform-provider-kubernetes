@@ -47,6 +47,8 @@ func TestWaitStatus(t *testing.T) {
 	widget := &unstructured.Unstructured{Object: decodeJSON(t, `{"apiVersion":"example.com/v1","kind":"Widget",
 		"metadata":{"name":"w","generation":1},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Pending","message":"no endpoint"}]}}`)}
 	secret := &unstructured.Unstructured{Object: decodeJSON(t, `{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"token":"c2VjcmV0"}}`)}
+	job := &unstructured.Unstructured{Object: decodeJSON(t, `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"j"},
+		"spec":{"completions":2},"status":{"startTime":"2026-01-01T00:00:00Z","active":1,"succeeded":1}}`)}
 	ready := func(kind string) []conditionModel {
 		return []conditionModel{{Type: types.StringValue(kind), Status: types.StringNull()}}
 	}
@@ -58,6 +60,7 @@ func TestWaitStatus(t *testing.T) {
 	}{
 		"ready":                {waitModel{Ready: types.BoolValue(true)}, identity{}, pvc, "PVC is not Bound. phase: Pending"},
 		"ready, custom kind":   {waitModel{Ready: types.BoolValue(true)}, identity{}, widget, "no endpoint"},
+		"ready, running Job":   {waitModel{Ready: types.BoolValue(true)}, identity{}, job, "Job in progress. success:1, active: 1, failed: 0"},
 		"rollout":              {waitModel{Rollout: types.BoolValue(true)}, identity{APIVersion: "apps/v1", Kind: "Deployment"}, deployment, `Waiting for deployment "web" rollout to finish: 1 out of 2 new replicas have been updated...`},
 		"condition":            {waitModel{Conditions: ready("Resizing")}, identity{}, pvc, "no Resizing condition"},
 		"condition with state": {waitModel{Conditions: ready("Ready")}, identity{}, widget, "Ready is False (Pending: no endpoint)"},

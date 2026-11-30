@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic/fake"
 )
 
 func object(kind string, spec, status map[string]any) *unstructured.Unstructured {
@@ -70,5 +72,23 @@ func TestSameObject(t *testing.T) {
 	obj.SetUID("uid-b")
 	if _, _, err := same.Met(obj); err == nil {
 		t.Error("another object under the same name was accepted")
+	}
+}
+
+// The answer to a request counts: an object that had reached the state by
+// then, and is gone at the first read, met the wait.
+func TestUntilFrom(t *testing.T) {
+	resource := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	client := fake.NewSimpleDynamicClient(runtime.NewScheme()).Resource(resource)
+	created := object("Deployment", nil, map[string]any{"phase": "completed"})
+	completed := []Expectation{{Description: "the phase to be completed", Met: func(obj *unstructured.Unstructured) (bool, string, error) {
+		phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+		return phase == "completed", phase, nil
+	}}}
+	if _, err := Until(context.Background(), client, "web", completed); err == nil {
+		t.Error("a wait that starts with a read found an object that does not exist")
+	}
+	if obj, err := UntilFrom(context.Background(), client, created, completed); err != nil || obj != created {
+		t.Errorf("the state in the answer was not used: %v", err)
 	}
 }

@@ -124,5 +124,6 @@ The following arguments are supported in the `config` block. Set exactly one of 
 - **The cluster validates the manifest.** A field the Job API does not know is an error.
 - **A fixed `metadata.name` makes the work run at most once.** A second invocation fails because the name is taken, where `metadata.generateName` starts the work again.
 - **The wait follows the Job the action created.** If that Job is deleted and another one is created under its name, the action fails.
+- **The request to create the Job is sent once.** When its outcome is not known, for example because the connection broke or the server failed while handling it, the action fails with `Creation outcome unknown` and does not send it again. Check whether the Job exists before invoking the action again.
 
 The credentials of the provider need `create` and `get` on Jobs, and `get` on the CronJob when `cron_job` is set. `watch` on Jobs and `list` on pods are optional: without them the action polls the Job, and reports a Job that did not complete without the reason its pods give.

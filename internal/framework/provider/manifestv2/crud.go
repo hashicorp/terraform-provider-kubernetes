@@ -274,7 +274,7 @@ func (r *ManifestV2) Create(ctx context.Context, req resource.CreateRequest, res
 		applied, err = r.apply(ctx, client, desired, manager, force)
 		return err
 	})
-	if uncertain(err) {
+	if common.Uncertain(err) {
 		if found := readBack(ctx, client, id.Name, manager, sent); found != nil {
 			resp.Diagnostics.AddWarning("Apply response lost", fmt.Sprintf("%s: %s\n\n"+
 				"The object was created by this apply, so the apply took effect.", id, err))

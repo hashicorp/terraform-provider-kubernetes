@@ -52,7 +52,7 @@ func buildPersistentVolumeClaimV1Schema(ctx context.Context, _ resource.SchemaRe
 			},
 		},
 		Blocks: map[string]schema.Block{
-			"metadata": common.WithEmptyMetadataCompatibility(common.NamespacedMetadataSchema("persistent volume claim", true)),
+			"metadata": pvMetadata(common.WithEmptyMetadataCompatibility(common.NamespacedMetadataSchema("persistent volume claim", true)), claimObject),
 			"spec":     persistentVolumeClaimSpecBlock(),
 			"timeouts": timeouts.Block(ctx, timeouts.Opts{Create: true}),
 		},

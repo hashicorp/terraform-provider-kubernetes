@@ -44,7 +44,7 @@ func buildPersistentVolumeV1Schema(ctx context.Context, _ resource.SchemaRequest
 			},
 		},
 		Blocks: map[string]schema.Block{
-			"metadata": common.WithEmptyMetadataCompatibility(common.MetadataSchema("persistent volume", false)),
+			"metadata": pvMetadata(common.WithEmptyMetadataCompatibility(common.MetadataSchema("persistent volume", false)), volumeObject),
 			"spec":     persistentVolumeSpecBlock(),
 			"timeouts": timeouts.Block(ctx, timeouts.Opts{Create: true}),
 		},

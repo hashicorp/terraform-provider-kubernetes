@@ -6,6 +6,7 @@ package corev1_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
@@ -117,6 +118,98 @@ moved {
 					resource.TestCheckResourceAttr("kubernetes_persistent_volume_v1.test", "spec.0.claim_ref.name", name),
 					resource.TestCheckResourceAttr("kubernetes_persistent_volume_v1.reserved", "spec.0.claim_ref.name", name+"-reserved"),
 					resource.TestCheckResourceAttr("kubernetes_persistent_volume_claim_v1.test", "wait_until_bound", "true"),
+				),
+			},
+		},
+	})
+}
+
+// Terraform deletes an object before creating its replacement. A plan that
+// replaces a volume or claim with one Kubernetes does not accept is refused,
+// and both objects are kept.
+func TestAccKubernetesPersistentVolumeV1_replacementKubernetesRejects(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	var before, after persistentVolumeUIDs
+	config := func(path, storageClass string) string {
+		return fmt.Sprintf(`resource "kubernetes_persistent_volume_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec {
+    capacity = {
+      storage = "1Gi"
+    }
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = %[3]q
+    persistent_volume_source {
+      host_path {
+        path = %[2]q
+      }
+    }
+  }
+}
+
+resource "kubernetes_persistent_volume_v1" "reserved" {
+  metadata {
+    name = "%[1]s-reserved"
+  }
+  spec {
+    capacity = {
+      storage = "1Gi"
+    }
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = "%[1]s-reserved"
+    persistent_volume_source {
+      host_path {
+        path = "/tmp/reserved"
+      }
+    }
+  }
+}
+
+resource "kubernetes_persistent_volume_claim_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  wait_until_bound = false
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = %[3]q
+    resources {
+      requests = {
+        storage = "1Gi"
+      }
+    }
+    selector {
+      match_labels = {
+        path = "none"
+      }
+    }
+  }
+}
+`, name, path, storageClass)
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
+		Steps: []resource.TestStep{
+			{
+				Config: config("/tmp/first", name),
+				Check:  testAccPersistentVolumeUIDs(name, &before),
+			},
+			{
+				// The path and the class replace the volume and the claim; the class is not a valid name.
+				Config:      config("/tmp/second", "Not_A_Valid_Class"),
+				ExpectError: regexp.MustCompile(`Kubernetes rejects the replacement`),
+			},
+			{
+				Config:           config("/tmp/first", name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccPersistentVolumeUIDs(name, &after),
+					testAccPersistentVolumeUIDsEqual(&before, &after),
 				),
 			},
 		},

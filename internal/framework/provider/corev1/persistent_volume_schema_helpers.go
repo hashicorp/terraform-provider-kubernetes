@@ -69,6 +69,23 @@ func pvReplaceOnChange(a schema.StringAttribute, object string) schema.StringAtt
 	return a
 }
 
+// pvMetadata applies the rule for unknown values to the name, the namespace
+// and generate_name of a metadata block, which replace the object as well.
+func pvMetadata(block schema.ListNestedBlock, object string) schema.ListNestedBlock {
+	for _, name := range []string{"name", "namespace", "generate_name"} {
+		a, ok := block.NestedObject.Attributes[name].(schema.StringAttribute)
+		if !ok {
+			continue
+		}
+		a.PlanModifiers = nil
+		if a.Computed {
+			a.PlanModifiers = []planmodifier.String{stringplanmodifier.UseStateForUnknown()}
+		}
+		block.NestedObject.Attributes[name] = pvReplaceOnChange(a, object)
+	}
+	return block
+}
+
 // warnUnknownImmutable reports an argument Kubernetes does not let change
 // whose planned value is not known yet. A volume or claim is never replaced
 // for a value that may turn out unchanged: Terraform then refuses an apply

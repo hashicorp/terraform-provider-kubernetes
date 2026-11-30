@@ -67,6 +67,14 @@ func (r *PersistentVolumeV1) ModifyPlan(ctx context.Context, req resource.Modify
 			return
 		}
 	}
+	// The name and the volume mode replace the volume through their own plan modifiers.
+	if len(resp.RequiresReplace) > 0 || attributeChanges(ctx, req, path.Root("metadata").AtListIndex(0).AtName("name")) ||
+		attributeChanges(ctx, req, path.Root("spec").AtListIndex(0).AtName("volume_mode")) {
+		r.planReplacementPreflight(ctx, req, resp)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
 	plan, unchanged, err := common.NoOpPlan(req.Config.Raw, req.Plan.Raw, req.State.Raw)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to normalize persistent volume plan", err.Error())
@@ -94,6 +102,22 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 		resp.RequiresReplace = append(resp.RequiresReplace, source)
 	}
 
+	// The state may predate what Kubernetes holds, so an argument that is set
+	// where the state has none is compared with the volume itself, read once.
+	var current *corev1.PersistentVolumeSpec
+	read := false
+	live := func() *corev1.PersistentVolumeSpec {
+		if !read {
+			var id types.String
+			resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
+			var diags diag.Diagnostics
+			current, diags = r.liveSpec(ctx, id.ValueString())
+			resp.Diagnostics.Append(diags...)
+			read = true
+		}
+		return current
+	}
+
 	// The warnings below describe the volume, so they do not apply when the
 	// plan replaces it.
 	priorSpec := prior.Elements()[0].(types.Object).Attributes()
@@ -114,12 +138,10 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 	case before == nil:
 		// The state holds none, but the volume may have one that the
 		// configuration did not manage. Kubernetes sets a first one in place.
-		var id types.String
-		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("id"), &id)...)
-		live, diags := r.liveNodeAffinity(ctx, id.ValueString())
-		resp.Diagnostics.Append(diags...)
-		if live != nil && !nodeAffinityEqual(live, after) {
+		if current := live(); current != nil && current.NodeAffinity != nil && current.NodeAffinity.Required != nil &&
+			!nodeAffinityEqual(current.NodeAffinity, after) {
 			resp.RequiresReplace = append(resp.RequiresReplace, affinity)
+			replaced = true
 		}
 	case !nodeAffinityEqual(before, after):
 		resp.RequiresReplace = append(resp.RequiresReplace, affinity)
@@ -129,9 +151,76 @@ func (r *PersistentVolumeV1) planSpecReplacement(ctx context.Context, req resour
 	// Kubernetes takes a new claim reference without the bound claim's UID.
 	was := persistentVolumeSpecPart(prior, "claim_ref").ClaimRef
 	now := persistentVolumeSpecPart(planned, "claim_ref").ClaimRef
+	if was == nil && now != nil && !replaced && fullyKnown(ctx, spec["claim_ref"]) {
+		if current := live(); current != nil {
+			was = current.ClaimRef
+		}
+	}
 	if !replaced && was != nil && now != nil && fullyKnown(ctx, spec["claim_ref"]) && !sameClaim(was, now) {
 		resp.Diagnostics.AddAttributeWarning(specPath.AtName("claim_ref"), "Changing the claim reference releases the current claim",
 			fmt.Sprintf("The volume is reserved for or bound to claim %s/%s. If that claim is bound to the volume, it loses the volume and Kubernetes marks the claim Lost.", was.Namespace, was.Name))
+	}
+}
+
+// replacementRejection reads the outcome of a dry run that creates the object
+// a plan would put in place of the current one. Terraform deletes the current
+// object first, so a create that Kubernetes refuses would only destroy it.
+// Only a validation failure counts: it is certain to repeat at apply. Anything
+// else says nothing about the create (credentials that may only read, a
+// namespace or quota that the same apply changes, an admission webhook
+// without dry-run support, an unreachable cluster) and never refuses a plan.
+func replacementRejection(err error) string {
+	if apierrors.IsInvalid(err) {
+		return err.Error()
+	}
+	return ""
+}
+
+// warnUncheckedReplacement reports a replacement whose new object holds
+// values that are not known yet, so that the dry run cannot check it.
+func warnUncheckedReplacement(diags *diag.Diagnostics, object string) {
+	diags.AddWarning("The replacement of the "+object+" could not be checked",
+		"This plan replaces the "+object+", and part of the new one is not known until apply, so Kubernetes could not check it first. If Kubernetes rejects the new one, the current "+object+" is deleted and not re-created.")
+}
+
+// planReplacementPreflight refuses a plan that replaces the volume with one
+// Kubernetes does not accept.
+func (r *PersistentVolumeV1) planReplacementPreflight(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var plan, state PersistentVolumeV1Model
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || len(plan.Metadata) != 1 || len(state.Metadata) != 1 {
+		return
+	}
+	if !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, plan.Metadata[0].Labels) || !fullyKnown(ctx, plan.Metadata[0].Annotations) || plan.Metadata[0].Name.IsUnknown() {
+		warnUncheckedReplacement(&resp.Diagnostics, volumeObject)
+		return
+	}
+	metadata, diags := common.ExpandBaseMetadata(ctx, plan.Metadata[0])
+	resp.Diagnostics.Append(diags...)
+	spec, err := kubernetes.ExpandPersistentVolumeSpec(persistentVolumeSpecAdapter().ToSDKv2(plan.Spec))
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid persistent volume", err.Error())
+		return
+	}
+	conn, _, diags := mainClientset(r.SDKv2Meta)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
+	defer cancel()
+	_, err = conn.CoreV1().PersistentVolumes().Create(ctx, &corev1.PersistentVolume{ObjectMeta: metadata, Spec: *spec},
+		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+	if reason := replacementRejection(err); reason != "" {
+		resp.Diagnostics.AddError("Kubernetes rejects the replacement of the persistent volume",
+			"This plan replaces the persistent volume, and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the volume is kept: "+reason)
+		return
+	}
+	// The plan is the user's to approve; say what it costs for storage.
+	if claim := persistentVolumeSpecPart(state.Spec, "claim_ref").ClaimRef; claim != nil {
+		resp.Diagnostics.AddWarning("Replacing a persistent volume that a claim refers to",
+			fmt.Sprintf("This plan deletes the persistent volume and creates a new one. Claim %s/%s, if it is bound to the volume, loses it. Use lifecycle { prevent_destroy = true } on a volume that must never be replaced.", claim.Namespace, claim.Name))
 	}
 }
 
@@ -158,9 +247,9 @@ func sortedNodeAffinityValues(affinity *corev1.VolumeNodeAffinity) *corev1.Volum
 	return sorted
 }
 
-// liveNodeAffinity reads the node affinity of the volume in Kubernetes; a
-// volume that no longer exists has none.
-func (r *PersistentVolumeV1) liveNodeAffinity(ctx context.Context, name string) (*corev1.VolumeNodeAffinity, diag.Diagnostics) {
+// liveSpec reads the spec of the volume in Kubernetes, nil when the volume no
+// longer exists.
+func (r *PersistentVolumeV1) liveSpec(ctx context.Context, name string) (*corev1.PersistentVolumeSpec, diag.Diagnostics) {
 	conn, _, diags := mainClientset(r.SDKv2Meta)
 	if diags.HasError() {
 		return nil, diags
@@ -172,13 +261,10 @@ func (r *PersistentVolumeV1) liveNodeAffinity(ctx context.Context, name string) 
 		return nil, diags
 	}
 	if err != nil {
-		diags.AddError("Error reading persistent volume", "Adding node_affinity to a persistent volume reads the volume to decide whether it must be replaced: "+err.Error())
+		diags.AddError("Error reading persistent volume", "Adding node_affinity or claim_ref to a persistent volume reads the volume to compare it with what Kubernetes holds: "+err.Error())
 		return nil, diags
 	}
-	if volume.Spec.NodeAffinity == nil || volume.Spec.NodeAffinity.Required == nil {
-		return nil, diags
-	}
-	return volume.Spec.NodeAffinity, diags
+	return &volume.Spec, diags
 }
 
 // persistentVolumeSpecPart expands one argument of a spec on its own, so that
@@ -194,4 +280,14 @@ func persistentVolumeSpecPart(spec types.List, name string) *corev1.PersistentVo
 		return &corev1.PersistentVolumeSpec{}
 	}
 	return expanded
+}
+
+// attributeChanges reports whether the plan holds a known string at the path
+// that differs from the state's.
+func attributeChanges(ctx context.Context, req resource.ModifyPlanRequest, at path.Path) bool {
+	var planned, prior types.String
+	if req.Plan.GetAttribute(ctx, at, &planned).HasError() || req.State.GetAttribute(ctx, at, &prior).HasError() {
+		return false
+	}
+	return !planned.IsUnknown() && planned.ValueString() != prior.ValueString()
 }

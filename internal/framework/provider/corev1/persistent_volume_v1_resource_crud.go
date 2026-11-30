@@ -6,6 +6,7 @@ package corev1
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -95,6 +96,7 @@ func (r *PersistentVolumeV1) Read(ctx context.Context, req resource.ReadRequest,
 		resp.Diagnostics.AddError("Error reading persistent volume", err.Error())
 		return
 	}
+	warnTerminating(&resp.Diagnostics, volumeObject, volume.ObjectMeta)
 	var prior common.MetadataBase
 	if len(state.Metadata) == 1 {
 		prior = state.Metadata[0]
@@ -235,6 +237,17 @@ func (r *PersistentVolumeV1) Delete(ctx context.Context, req resource.DeleteRequ
 	if err != nil {
 		resp.Diagnostics.AddError("Error waiting for persistent volume deletion", err.Error())
 	}
+}
+
+// warnTerminating reports an object Kubernetes has marked for deletion but
+// still holds, as after an interrupted destroy: a plan shows no change for it.
+func warnTerminating(diags *diag.Diagnostics, object string, metadata metav1.ObjectMeta) {
+	if metadata.DeletionTimestamp == nil {
+		return
+	}
+	diags.AddWarning("The "+object+" is being deleted",
+		fmt.Sprintf("Kubernetes marked %s for deletion at %s and removes it once its finalizers %v are cleared, for example when nothing uses it any more.",
+			metadata.Name, metadata.DeletionTimestamp.UTC().Format(time.RFC3339), metadata.Finalizers))
 }
 
 func persistentVolumeOmitsNodeAffinity(spec types.List) bool {

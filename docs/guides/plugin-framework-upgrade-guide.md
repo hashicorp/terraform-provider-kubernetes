@@ -219,6 +219,11 @@ State schema versions increase from 0 to 1. Provider 3.x cannot read the upgrade
 state. Back up state and recreate saved plans when upgrading. Until an apply or
 `terraform apply -refresh-only` has rewritten the state, `terraform show` and
 `terraform state show` fail with a schema version error; plans are not affected.
+Run the first plan without `-target`: until a resource's state has been upgraded, a
+targeted plan warns `Failed to decode resource from state` for the resources it skips.
+
+During an in-place update, `metadata[0].generation` and `metadata[0].resource_version`
+show `(known after apply)`. This does not itself indicate a change in Kubernetes.
 
 ## Version 4: PodDisruptionBudget
 

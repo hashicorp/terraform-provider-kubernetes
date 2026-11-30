@@ -5,6 +5,7 @@ package corev1
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -33,6 +34,15 @@ func (r *PersistentVolumeClaimV1) ModifyPlan(ctx context.Context, req resource.M
 	}
 	if !planned.Equal(prior) {
 		r.planSpecReplacement(ctx, req, prior, planned, resp)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+	}
+	// The name, namespace and generate_name replace the claim through their own plan modifiers.
+	metadata := path.Root("metadata").AtListIndex(0)
+	if len(resp.RequiresReplace) > 0 || attributeChanges(ctx, req, metadata.AtName("name")) ||
+		attributeChanges(ctx, req, metadata.AtName("namespace")) || attributeChanges(ctx, req, metadata.AtName("generate_name")) {
+		r.planReplacementPreflight(ctx, req, resp)
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -213,6 +223,51 @@ func (r *PersistentVolumeClaimV1) liveSpec(ctx context.Context, id string) (*cor
 		return nil, diags
 	}
 	return &claim.Spec, diags
+}
+
+// planReplacementPreflight refuses a plan that replaces the claim with one
+// Kubernetes does not accept; see replacementRejection.
+func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var plan, state PersistentVolumeClaimV1Model
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || len(plan.Metadata) != 1 {
+		return
+	}
+	planned := plan.Metadata[0]
+	if !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, planned.Labels) || !fullyKnown(ctx, planned.Annotations) ||
+		planned.Name.IsUnknown() || planned.Namespace.IsUnknown() || planned.GenerateName.IsUnknown() {
+		warnUncheckedReplacement(&resp.Diagnostics, claimObject)
+		return
+	}
+	metadata, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
+	resp.Diagnostics.Append(diags...)
+	spec, err := kubernetes.ExpandPersistentVolumeClaimSpec(persistentVolumeClaimSpecAdapter().ToSDKv2(plan.Spec))
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid persistent volume claim", err.Error())
+		return
+	}
+	conn, _, diags := mainClientset(r.SDKv2Meta)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, persistentVolumePlanReadTimeout)
+	defer cancel()
+	_, err = conn.CoreV1().PersistentVolumeClaims(metadata.Namespace).Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metadata, Spec: *spec},
+		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+	if reason := replacementRejection(err); reason != "" {
+		resp.Diagnostics.AddError("Kubernetes rejects the replacement of the persistent volume claim",
+			"This plan replaces the persistent volume claim, and Terraform deletes the current one first. Kubernetes does not accept the new one, so the plan is refused and the claim is kept: "+reason)
+		return
+	}
+	// The plan is the user's to approve; say what it costs for storage.
+	var volume types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("spec").AtListIndex(0).AtName("volume_name"), &volume)...)
+	if volume.ValueString() != "" {
+		resp.Diagnostics.AddWarning("Replacing a bound persistent volume claim",
+			fmt.Sprintf("This plan deletes the claim bound to volume %s and creates a new, empty claim. A volume with the reclaim policy Delete is deleted with its data; one with Retain is kept but stays released. Use lifecycle { prevent_destroy = true } on a claim that must never be replaced.", volume.ValueString()))
+	}
 }
 
 // claimResources returns the resources block of an SDKv2-shaped claim spec.

@@ -121,6 +121,7 @@ func (r *PersistentVolumeClaimV1) Read(ctx context.Context, req resource.ReadReq
 		resp.Diagnostics.AddError("Error reading persistent volume claim", err.Error())
 		return
 	}
+	warnTerminating(&resp.Diagnostics, claimObject, claim.ObjectMeta)
 	state.Metadata, diags = common.FlattenNamespacedMetadata(ctx, claim.ObjectMeta, state.Metadata,
 		filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
 	resp.Diagnostics.Append(diags...)

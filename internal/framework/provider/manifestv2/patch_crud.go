@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common/await"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -160,7 +161,7 @@ func (r *ManifestPatch) Create(ctx context.Context, req resource.CreateRequest, 
 	// The state is written: a wait that fails leaves the resource tainted, and
 	// replacing it applies the fields again.
 	if len(expected) > 0 {
-		if _, err := await(ctx, client, id.Name, expected); err != nil {
+		if _, err := await.Until(ctx, client, id.Name, expected); err != nil {
 			resp.Diagnostics.AddError("Fields applied but object not ready", fmt.Sprintf("%s: %s", id, err))
 		}
 	}
@@ -316,7 +317,7 @@ func (r *ManifestPatch) Update(ctx context.Context, req resource.UpdateRequest, 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, plan.resourceIdentity())...)
 	if len(expected) > 0 {
-		if _, err := await(ctx, client, id.Name, expected); err != nil {
+		if _, err := await.Until(ctx, client, id.Name, expected); err != nil {
 			resp.Diagnostics.AddError("Fields applied but object not ready", fmt.Sprintf("%s: %s", id, err))
 			resp.Diagnostics.Append(resp.Private.SetKey(ctx, pendingKey, []byte("true"))...)
 		}

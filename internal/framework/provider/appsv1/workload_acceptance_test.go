@@ -64,18 +64,10 @@ func TestAccKubernetesWorkloadsV1_upgradeWithoutRefresh(t *testing.T) {
 	})
 }
 
-// kubectl rollout restart annotates the pod template. Every workload reports
-// the annotation as drift, and ignore_changes on it keeps the plan empty.
+// kubectl rollout restart annotates the pod template. No workload reports the
+// annotation as drift, and it stays on the object.
 func TestAccKubernetesWorkloadsV1_templateRestartAnnotation(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	const annotation = "kubectl.kubernetes.io/restartedAt"
-	ignored := strings.ReplaceAll(testAccWorkloadsV1Config(name, "", ""), "  wait_for_rollout = false\n",
-		fmt.Sprintf("  wait_for_rollout = false\n  lifecycle {\n    ignore_changes = [spec[0].template[0].metadata[0].annotations[%q]]\n  }\n", annotation))
-	restart := func() {
-		if err := testAccRestartWorkloads(name, annotation); err != nil {
-			t.Fatal(err)
-		}
-	}
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { kubetest.PreCheck(t) },
 		ProtoV6ProviderFactories: kubetest.ProviderFactories,
@@ -83,19 +75,14 @@ func TestAccKubernetesWorkloadsV1_templateRestartAnnotation(t *testing.T) {
 		Steps: []resource.TestStep{
 			{Config: testAccWorkloadsV1Config(name, "", "")},
 			{
-				PreConfig:        restart,
+				PreConfig: func() {
+					if err := testAccRestartWorkloads(name, restartedAtAnnotation); err != nil {
+						t.Fatal(err)
+					}
+				},
 				Config:           testAccWorkloadsV1Config(name, "", ""),
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: expectWorkloadActions(plancheck.ResourceActionUpdate)},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckNoResourceAttr(workloadAddresses[0], "spec.0.template.0.metadata.0.annotations."+annotation),
-					resource.TestCheckNoResourceAttr(workloadAddresses[1], "spec.0.template.0.metadata.0.annotations."+annotation),
-					resource.TestCheckNoResourceAttr(workloadAddresses[2], "spec.0.template.0.metadata.0.annotations."+annotation),
-				),
-			},
-			{
-				PreConfig:        restart,
-				Config:           ignored,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check:            testAccCheckWorkloadsRestarted(name, true),
 			},
 		},
 	})

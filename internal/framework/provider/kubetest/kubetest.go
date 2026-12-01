@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	corev1 "k8s.io/api/core/v1"
@@ -42,6 +43,12 @@ const (
 }
 `
 )
+
+// ActionsSupported skips a test on a Terraform CLI older than 1.14, the first
+// with actions.
+var ActionsSupported = []tfversion.TerraformVersionCheck{
+	tfversion.SkipBelow(gversion.Must(gversion.NewVersion("1.14.0"))),
+}
 
 // ProviderFactories serves the muxed SDKv2 and Framework provider.
 var ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){

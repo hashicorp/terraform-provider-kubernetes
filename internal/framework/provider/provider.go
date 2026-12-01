@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/function"
@@ -33,6 +34,7 @@ var (
 	_ provider.Provider                       = &KubernetesProvider{}
 	_ provider.ProviderWithFunctions          = &KubernetesProvider{}
 	_ provider.ProviderWithEphemeralResources = &KubernetesProvider{}
+	_ provider.ProviderWithActions            = &KubernetesProvider{}
 )
 
 // KubernetesProvider defines the provider implementation.
@@ -241,6 +243,17 @@ func (p *KubernetesProvider) EphemeralResources(ctx context.Context) []func() ep
 		authenticationv1.NewTokenRequestEphemeralResource,
 		certificatesv1.NewCertificateSigningRequestEphemeralResource,
 		corev1.NewSecretV1EphemeralResource,
+	}
+}
+
+func (p *KubernetesProvider) Actions(ctx context.Context) []func() action.Action {
+	return []func() action.Action{
+		appsv1.NewRolloutRestartAction,
+		batchv1.NewJobRunAction,
+		corev1.NewNodeCordonAction,
+		corev1.NewNodeDrainAction,
+		corev1.NewNodeUncordonAction,
+		manifestv2.NewManifestCreateAction,
 	}
 }
 

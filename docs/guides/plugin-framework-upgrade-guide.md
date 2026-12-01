@@ -40,6 +40,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_role_binding_v1` | v3.5.0 | [RoleBinding resource](#resource-kubernetes_role_binding_v1) |
 | Resource | `kubernetes_cluster_role_binding_v1` | v3.5.0 | [ClusterRoleBinding resource](#resource-kubernetes_cluster_role_binding_v1) |
 | Resource | `kubernetes_endpoints_v1` | v3.6.0 | [Endpoints resource](#resource-kubernetes_endpoints_v1) |
+| Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -176,6 +177,7 @@ moved {
 
 Moved state shows the same one-time updates for empty metadata maps and `api_group = ""`. Verify that the plan does not replace the binding. See the [ClusterRoleBinding resource reference](../resources/cluster_role_binding_v1.md#metadata-and-upgrades) for further details.
 
+
 ## Resource: kubernetes_endpoints_v1
 
 - **Existing state:** Upgrading `kubernetes_endpoints_v1` does not require re-importing objects or manually editing state. A refresh-enabled plan is empty for configurations that omit `hostname`, `node_name` and port `name`.
@@ -211,6 +213,29 @@ moved {
 ```
 
 Moved state shows the same one-time update for explicitly empty `hostname`, `node_name` and port `name` values and for `labels = {}` or `annotations = {}`. Verify that the plan does not replace the Endpoints, then apply and confirm that the next plan is empty.
+
+## Resource: kubernetes_priority_class_v1
+
+- **Value validation:** Plans now reject values outside the signed 32-bit range instead of silently wrapping them. User-defined classes are limited to `1000000000`.
+- **Imported built-in classes:** If `value` is above `1000000000` and you previously used `metadata {}`, set `metadata.name` to the existing class name (for example, `name = "system-node-critical"` inside `metadata`). The validator checks configuration, so the name in state is not enough. Keep the existing priority; you do not need to re-import or replace the class.
+- **Empty metadata maps:** For either `labels` or `annotations`, the first plan may show `null` to `{}` when you explicitly configure `{}`, or `{}` to `null` when you omit the map and SDKv2 stored it as `{}` after a refresh. Both are one-time, in-place changes to Terraform state, not replacements.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a priority class configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the priority class, and applying it does not modify the Kubernetes object.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the priority class name. Identity imports are new and require Terraform 1.12 or later. For a priority class created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_priority_class
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_priority_class` resource to `kubernetes_priority_class_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_priority_class.example
+  to   = kubernetes_priority_class_v1.example
+}
+```
+
+Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

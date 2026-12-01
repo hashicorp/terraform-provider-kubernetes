@@ -39,17 +39,29 @@ func (p *clientProvider) configure(data any) diag.Diagnostics {
 	return diags
 }
 
-// clients resolves what an operation needs from the SDKv2 meta: the
-// GatewayClass client, a discovery client for gatewayClassEndpoint, and the
-// provider's ignore_annotations and ignore_labels lists. It runs per request
-// rather than in Configure because the mux configures the SDKv2 provider
-// separately, so its meta is only reliable once an operation is running.
+// clients narrows gatewayClients to the GatewayClass client, so the
+// GatewayClass resource and data source keep their cluster-scoped signature.
+func (p *clientProvider) clients() (gatewaytyped.GatewayClassInterface, discovery.DiscoveryInterface, kubernetes.MetadataFilters, diag.Diagnostics) {
+	conn, discover, filters, diags := p.gatewayClients()
+	if diags.HasError() {
+		return nil, nil, nil, diags
+	}
+	return conn.GatewayClasses(), discover, filters, diags
+}
+
+// gatewayClients resolves what an operation needs from the SDKv2 meta: the
+// Gateway API v1 client, a discovery client for gatewayEndpoint, and the
+// provider's ignore_annotations and ignore_labels lists. It returns the
+// group-version client rather than a single kind's client, so namespaced
+// kinds can choose the namespace per request. It runs per request rather than
+// in Configure because the mux configures the SDKv2 provider separately, so
+// its meta is only reliable once an operation is running.
 //
 // Each capability is a separate interface, asserted with a check, so an
 // unexpected meta is a diagnostic rather than a panic that ends the plugin
 // process. Clients are nil-checked as well: DiscoveryClient returns nil without
 // an error when the provider has no REST config.
-func (p *clientProvider) clients() (gatewaytyped.GatewayClassInterface, discovery.DiscoveryInterface, kubernetes.MetadataFilters, diag.Diagnostics) {
+func (p *clientProvider) gatewayClients() (gatewaytyped.GatewayV1Interface, discovery.DiscoveryInterface, kubernetes.MetadataFilters, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	if p.meta == nil {
 		diags.AddError("Provider not configured", "Kubernetes provider metadata is unavailable.")
@@ -89,24 +101,29 @@ func (p *clientProvider) clients() (gatewaytyped.GatewayClassInterface, discover
 		diags.AddError("Kubernetes discovery error", "The configured discovery client is nil.")
 		return nil, nil, nil, diags
 	}
-	return conn.GatewayV1().GatewayClasses(), discover, filters, diags
+	return conn.GatewayV1(), discover, filters, diags
 }
 
-// gatewayClassEndpoint uses discovery to confirm that the cluster serves
-// gatewayclasses in apiVersion. Callers run it after a NotFound, because
+// gatewayClassEndpoint is gatewayEndpoint for gatewayclasses. A 404 from an
+// unavailable CRD must not remove an existing object from state.
+func gatewayClassEndpoint(ctx context.Context, discover discovery.DiscoveryInterface) error {
+	return gatewayEndpoint(ctx, discover, "gatewayclasses", "GatewayClass")
+}
+
+// gatewayEndpoint uses discovery to confirm that the cluster serves the plural
+// resource in apiVersion. Callers run it after a NotFound, because
 // apierrors.IsNotFound is true both for a missing object and for a cluster
 // without the Gateway API CRDs. A discovery failure is returned as an error,
-// so callers fail instead of guessing. A 404 from an unavailable CRD must not
-// remove an existing object from state.
-func gatewayClassEndpoint(_ context.Context, discover discovery.DiscoveryInterface) error {
+// so callers fail instead of guessing. kind only labels the error messages.
+func gatewayEndpoint(_ context.Context, discover discovery.DiscoveryInterface, plural, kind string) error {
 	resources, err := discover.ServerResourcesForGroupVersion(apiVersion)
 	if err != nil {
-		return fmt.Errorf("cannot verify the GatewayClass API endpoint; install compatible Gateway API CRDs and check discovery permissions: %w", err)
+		return fmt.Errorf("cannot verify the %s API endpoint; install compatible Gateway API CRDs and check discovery permissions: %w", kind, err)
 	}
 	for _, resource := range resources.APIResources {
-		if resource.Name == "gatewayclasses" {
+		if resource.Name == plural {
 			return nil
 		}
 	}
-	return fmt.Errorf("GatewayClass %s is not served; install compatible Gateway API CRDs", apiVersion)
+	return fmt.Errorf("%s %s is not served; install compatible Gateway API CRDs", kind, apiVersion)
 }

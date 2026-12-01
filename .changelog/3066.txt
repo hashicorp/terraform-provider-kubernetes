@@ -1,0 +1,7 @@
+```release-note:new-resource
+`kubernetes_reference_grant_v1`: Add a new resource for managing a Gateway API v1 ReferenceGrant.
+```
+
+```release-note:new-data-source
+`kubernetes_reference_grant_v1`: Add a new data source for reading a Gateway API v1 ReferenceGrant.
+```

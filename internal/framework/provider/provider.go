@@ -227,6 +227,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		rbacv1.NewRoleBindingV1,
 		rbacv1.NewRoleV1,
 		gatewaynetworkingv1.NewGatewayClass,
+		gatewaynetworkingv1.NewReferenceGrant,
 		gatewaynetworkingv1.NewGateway,
 		gatewaynetworkingv1.NewHTTPRoute,
 	}
@@ -237,6 +238,7 @@ func (p *KubernetesProvider) DataSources(ctx context.Context) []func() datasourc
 		corev1.NewAllNamespacesDataSource,
 		corev1.NewNamespaceV1DataSource,
 		gatewaynetworkingv1.NewGatewayClassDataSource,
+		gatewaynetworkingv1.NewReferenceGrantDataSource,
 		gatewaynetworkingv1.NewGatewayDataSource,
 		gatewaynetworkingv1.NewHTTPRouteDataSource,
 	}

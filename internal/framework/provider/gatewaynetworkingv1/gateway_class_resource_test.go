@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/kubetest"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -221,6 +222,9 @@ func TestAccGatewayClassV1_identity(t *testing.T) {
 func TestAccGatewayClassV1_invalidConfig(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-gateway-class")
 	testCase, _ := testAccGatewayTestCase(t)
+	// The validator rejects the config before any API call, so this test needs
+	// a configured provider but not the Gateway API CRDs.
+	testCase.PreCheck = func() { testAccPreCheck(t) }
 	testCase.Steps = []resource.TestStep{{
 		Config:   strings.Replace(gatewayClassResourceConfig(name, ""), "terraform-provider-kubernetes.example/"+name, "invalid-controller", 1),
 		PlanOnly: true, ExpectError: regexp.MustCompile(`must\s+be\s+a\s+domain-prefixed\s+controller\s+identifier`),
@@ -247,8 +251,8 @@ data "kubernetes_gateway_class_v1" "test" {
 	resource.ParallelTest(t, testCase)
 }
 
-// testAccPreCheck mirrors the corev1 and rbacv1 checks. The cluster must also
-// serve the Gateway API v1.6.3 Standard CRDs.
+// testAccPreCheck mirrors the corev1 and rbacv1 checks. Tests that need the
+// Gateway API CRDs also call testAccPreCheckGatewayAPI.
 func testAccPreCheck(t *testing.T) {
 	ctx := context.TODO()
 	hasFileCfg := (os.Getenv("KUBE_CTX_AUTH_INFO") != "" && os.Getenv("KUBE_CTX_CLUSTER") != "") ||
@@ -284,11 +288,48 @@ func testAccPreCheck(t *testing.T) {
 	}
 }
 
+// testAccPreCheckGatewayAPI checks that the cluster serves each named resource,
+// such as "gatewayclasses", in gateway.networking.k8s.io/v1. Both kind
+// workflows install the Gateway API Standard CRDs, so on kind a missing
+// resource fails the test with install instructions. Other clusters, such as
+// the scheduled GKE, EKS and AKS runs, do not install them, so there the test
+// is skipped. Each resource is checked, not only the group version, because
+// older Gateway API releases serve some kinds only in v1beta1.
+func testAccPreCheckGatewayAPI(t *testing.T, resources ...string) {
+	t.Helper()
+	const groupVersion = "gateway.networking.k8s.io/v1"
+	conn, err := kubetest.Clientset()
+	if err != nil {
+		t.Fatalf("cannot create a Kubernetes client to check for the Gateway API: %v", err)
+	}
+	served := map[string]bool{}
+	list, err := conn.Discovery().ServerResourcesForGroupVersion(groupVersion)
+	// NotFound means that no installed CRD serves this group version.
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("cannot check whether the cluster serves %s: %v", groupVersion, err)
+	}
+	if err == nil {
+		for _, apiResource := range list.APIResources {
+			served[apiResource.Name] = true
+		}
+	}
+	for _, name := range resources {
+		if served[name] {
+			continue
+		}
+		t.Logf("the cluster does not serve %s in %s", name, groupVersion)
+		kubetest.SkipIfNotRunningInKind(t)
+		t.Fatalf("the cluster does not serve %s in %s; install the Gateway API v1.6.3 Standard CRDs: kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml", name, groupVersion)
+	}
+}
+
 // testAccGatewayTestCase returns a TestCase and a client for checking the live
 // API. Each test gets its own provider; API checks use the same credentials as
 // Terraform. The client is a function because the provider is only configured
 // once a step runs. CheckDestroy skips data sources, which share the type name
 // but own nothing.
+// PreCheck also needs the cluster to serve gatewayclasses; see
+// testAccPreCheckGatewayAPI.
 func testAccGatewayTestCase(t *testing.T) (resource.TestCase, func() (gatewayclient.Interface, error)) {
 	t.Helper()
 	p := kubernetes.Provider()
@@ -300,7 +341,10 @@ func testAccGatewayTestCase(t *testing.T) (resource.TestCase, func() (gatewaycli
 		return meta.GatewayClientset()
 	}
 	return resource.TestCase{
-		PreCheck: func() { testAccPreCheck(t) },
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccPreCheckGatewayAPI(t, "gatewayclasses")
+		},
 		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
 			"kubernetes": func() (tfprotov6.ProviderServer, error) {
 				return mux.MuxServerWithProvider(context.Background(), "test", p)

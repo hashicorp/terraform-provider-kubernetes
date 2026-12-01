@@ -139,6 +139,22 @@ func (r *LimitRangeV1) Read(ctx context.Context, req resource.ReadRequest, resp 
 		if apierrors.IsNotFound(err) {
 			tflog.Info(ctx, "LimitRange no longer exists, removing from state",
 				map[string]any{"namespace": namespace, "name": name})
+			// Terraform before 1.12 does not send identity on refresh, and state
+			// upgraded from SDKv2 carries none, but the framework still requires
+			// it when Read removes a missing resource.
+			if resp.Identity.Raw.IsNull() {
+				resp.Diagnostics.Append(resp.Identity.Set(ctx, common.NamespacedResourceIdentity{
+					ResourceIdentity: common.ResourceIdentity{
+						APIVersion: types.StringValue(limitRangeAPIVersion),
+						Kind:       types.StringValue(limitRangeKind),
+						Name:       types.StringValue(name),
+					},
+					Namespace: types.StringValue(namespace),
+				})...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+			}
 			resp.State.RemoveResource(ctx)
 			return
 		}

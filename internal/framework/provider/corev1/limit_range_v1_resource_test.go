@@ -418,6 +418,58 @@ func TestAccKubernetesLimitRangeV1_emptySpecBlock(t *testing.T) {
 	})
 }
 
+// If the LimitRange is deleted outside Terraform, Read must drop it from state
+// (404 -> RemoveResource, setting identity first for Terraform < 1.12 and state
+// upgraded from SDKv2) so the plan proposes a create, as SDKv2 did.
+func TestAccKubernetesLimitRangeV1_disappears(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesLimitRangeV1Config_basic(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					testAccKubernetesLimitRangeV1DeleteOutOfBand(limitRangeResourceName),
+				),
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				Config: testAccKubernetesLimitRangeV1Config_basic(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionCreate),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+			},
+		},
+	})
+}
+
+// testAccKubernetesLimitRangeV1DeleteOutOfBand deletes the LimitRange through the
+// API, simulating a deletion made outside Terraform.
+func testAccKubernetesLimitRangeV1DeleteOutOfBand(n string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[n]
+		if !ok {
+			return fmt.Errorf("not found: %s", n)
+		}
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		ns, name, err := splitID(rs.Primary.ID)
+		if err != nil {
+			return err
+		}
+		return conn.CoreV1().LimitRanges(ns).Delete(context.TODO(), name, metav1.DeleteOptions{})
+	}
+}
+
 // default_request is Optional+Computed. Changing only default (or only a label) must
 // not re-plan default_request as unknown, and must not change its value on the wire:
 // SDKv2 re-sent the prior default_request, so the server never back-filled it again.

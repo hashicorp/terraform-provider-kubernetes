@@ -297,36 +297,84 @@ func TestConfigMapModifyPlanImmutable(t *testing.T) {
 	})
 }
 
+// upgradedPreIdentity returns the identity the framework holds for state written before
+// ConfigMap had identity (provider 2.36.0 and older), produced by the resource's own
+// UpgradeIdentity. It is a known object whose attributes are all null, so Raw.IsNull() is
+// false while Raw.IsFullyNull() is true.
+func upgradedPreIdentity(t *testing.T) tfsdk.ResourceIdentity {
+	t.Helper()
+	ctx := context.Background()
+	upgrader, ok := (&corev1.ConfigMapV1{}).UpgradeIdentity(ctx)[0]
+	if !ok {
+		t.Fatal("missing version 0 upgrader")
+	}
+	identity := nullIdentity(t)
+	resp := frameworkresource.UpgradeIdentityResponse{Identity: &identity}
+	upgrader.IdentityUpgrader(ctx, frameworkresource.UpgradeIdentityRequest{}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	if resp.Identity.Raw.IsNull() || !resp.Identity.Raw.IsFullyNull() {
+		t.Fatalf("test setup: upgraded pre-identity must be a known object with null attributes, got %s", resp.Identity.Raw)
+	}
+	return *resp.Identity
+}
+
+// Read on a missing ConfigMap removes it from state, and the framework then rejects a
+// fully null identity. So Read must build one both when Terraform sent none (before 1.12)
+// and when state was upgraded from a pre-identity SDKv2 release, and must keep an identity
+// that is already set. Any other API error must leave state and identity untouched.
 func TestConfigMapReadMissingAndErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			r, reqs := configMapServer(t, status, statusBody(status))
-			state := configMapState(t, storedConfigMap)
-			identity := nullIdentity(t)
-			respIdentity := identity
-			resp := frameworkresource.ReadResponse{State: state, Identity: &respIdentity}
-			r.Read(ctx, frameworkresource.ReadRequest{State: state, Identity: &identity}, &resp)
+		for _, stored := range []string{"null", "upgradedPreIdentity", "set"} {
+			t.Run(fmt.Sprintf("%s/identity=%s", http.StatusText(status), stored), func(t *testing.T) {
+				r, reqs := configMapServer(t, status, statusBody(status))
+				state := configMapState(t, storedConfigMap)
 
-			got := reqs()
-			if len(got) != 1 || got[0].Method != http.MethodGet || got[0].Path != "/api/v1/namespaces/team/configmaps/cfg" {
-				t.Fatalf("unexpected requests: %+v", got)
-			}
-			if status == http.StatusNotFound {
+				identity := nullIdentity(t)
+				wantIdentity := configMapIdentityValue("team", "cfg", "v1", "ConfigMap")
+				switch stored {
+				case "upgradedPreIdentity":
+					identity = upgradedPreIdentity(t)
+				case "set":
+					// A name differing from the ID proves an existing identity is not rebuilt.
+					wantIdentity = configMapIdentityValue("team", "existing", "v1", "ConfigMap")
+					if d := identity.Set(ctx, wantIdentity); d.HasError() {
+						t.Fatal(d)
+					}
+				}
+
+				respIdentity := identity
+				resp := frameworkresource.ReadResponse{State: state, Identity: &respIdentity}
+				r.Read(ctx, frameworkresource.ReadRequest{State: state, Identity: &identity}, &resp)
+
+				got := reqs()
+				if len(got) != 1 || got[0].Method != http.MethodGet || got[0].Path != "/api/v1/namespaces/team/configmaps/cfg" {
+					t.Fatalf("unexpected requests: %+v", got)
+				}
+				if status != http.StatusNotFound {
+					if !resp.Diagnostics.HasError() || !resp.State.Raw.Equal(state.Raw) || !resp.Identity.Raw.Equal(identity.Raw) {
+						t.Fatalf("API failure must be an error that preserves state and identity: %v", resp.Diagnostics)
+					}
+					return
+				}
 				if resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
 					t.Fatalf("a missing ConfigMap must be removed from state: %v", resp.Diagnostics)
 				}
-				var id common.NamespacedResourceIdentity
-				resp.Diagnostics.Append(resp.Identity.Get(ctx, &id)...)
-				if resp.Diagnostics.HasError() || id.Name.ValueString() != "cfg" || id.Namespace.ValueString() != "team" {
-					t.Fatalf("identity must be populated when removing: %#v %v", id, resp.Diagnostics)
+				// The framework's own post-Read check: a fully null identity is rejected.
+				if resp.Identity.Raw.IsFullyNull() {
+					t.Fatal("identity is fully null after removing the resource; the framework rejects this with \"Missing Resource Identity After Read\"")
 				}
-				return
-			}
-			if !resp.Diagnostics.HasError() || !resp.State.Raw.Equal(state.Raw) {
-				t.Fatalf("API failure must be an error that preserves state: %v", resp.Diagnostics)
-			}
-		})
+				var gotIdentity common.NamespacedResourceIdentity
+				if d := resp.Identity.Get(ctx, &gotIdentity); d.HasError() {
+					t.Fatal(d)
+				}
+				if !reflect.DeepEqual(gotIdentity, wantIdentity) {
+					t.Fatalf("identity = %#v, want %#v", gotIdentity, wantIdentity)
+				}
+			})
+		}
 	}
 }
 
@@ -730,7 +778,7 @@ func testAccConfigMapFixtureDir(t *testing.T) string {
 	return dir
 }
 
-func TestAccKubernetesConfigMapV1_basic(t *testing.T) {
+func TestAccConfigMapV1_basic(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -821,7 +869,7 @@ func TestAccKubernetesConfigMapV1_basic(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesConfigMapV1_binaryData(t *testing.T) {
+func TestAccConfigMapV1_binaryData(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	prefix := "tf-acc-test-gen-"
 	dir := testAccConfigMapFixtureDir(t)
@@ -862,7 +910,7 @@ func TestAccKubernetesConfigMapV1_binaryData(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesConfigMapV1_invalidBinaryData(t *testing.T) {
+func TestAccConfigMapV1_invalidBinaryData(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -877,7 +925,7 @@ func TestAccKubernetesConfigMapV1_invalidBinaryData(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesConfigMapV1_generatedName(t *testing.T) {
+func TestAccConfigMapV1_generatedName(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	prefix := "tf-acc-test-gen-"
 
@@ -914,7 +962,10 @@ func TestAccKubernetesConfigMapV1_generatedName(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesConfigMapV1_nameAndGenerateName(t *testing.T) {
+// TestAccConfigMapV1_nameAndGenerateNameConflict verifies that setting both name and
+// generate_name is rejected at plan time by the ConflictsWith validator. The pattern is
+// that validator's summary, so an unrelated error mentioning "name" cannot satisfy it.
+func TestAccConfigMapV1_nameAndGenerateNameConflict(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -923,13 +974,13 @@ func TestAccKubernetesConfigMapV1_nameAndGenerateName(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      testAccConfigMapV1Config_nameAndGenerateName(name),
-				ExpectError: regexp.MustCompile(`(?is)generate_name|name`),
+				ExpectError: regexp.MustCompile(`Invalid Attribute Combination`),
 			},
 		},
 	})
 }
 
-func TestAccKubernetesConfigMapV1_immutable(t *testing.T) {
+func TestAccConfigMapV1_immutable(t *testing.T) {
 	var before, after k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -985,7 +1036,7 @@ func TestAccKubernetesConfigMapV1_immutable(t *testing.T) {
 
 // Turning immutable on is an ordinary update, because replacement is decided by the
 // *prior* value. Only afterwards does the object become fixed.
-func TestAccKubernetesConfigMapV1_enableImmutable(t *testing.T) {
+func TestAccConfigMapV1_enableImmutable(t *testing.T) {
 	var before, after k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -1022,7 +1073,7 @@ func TestAccKubernetesConfigMapV1_enableImmutable(t *testing.T) {
 }
 
 // Metadata is the one thing that stays mutable on an immutable ConfigMap.
-func TestAccKubernetesConfigMapV1_immutableMetadataUpdatesInPlace(t *testing.T) {
+func TestAccConfigMapV1_immutableMetadataUpdatesInPlace(t *testing.T) {
 	var before, after k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -1052,7 +1103,7 @@ func TestAccKubernetesConfigMapV1_immutableMetadataUpdatesInPlace(t *testing.T) 
 	})
 }
 
-func TestAccKubernetesConfigMapV1_namespace(t *testing.T) {
+func TestAccConfigMapV1_namespace(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -1079,7 +1130,7 @@ func TestAccKubernetesConfigMapV1_namespace(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesConfigMapV1_identity(t *testing.T) {
+func TestAccConfigMapV1_identity(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -1110,7 +1161,7 @@ func TestAccKubernetesConfigMapV1_identity(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesConfigMapV1_importInvalidID(t *testing.T) {
+func TestAccConfigMapV1_importInvalidID(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -1137,7 +1188,7 @@ func TestAccKubernetesConfigMapV1_importInvalidID(t *testing.T) {
 
 // A ConfigMap that is already gone when Terraform refreshes is removed from state and
 // recreated, not an error.
-func TestAccKubernetesConfigMapV1_disappears(t *testing.T) {
+func TestAccConfigMapV1_disappears(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -1173,7 +1224,7 @@ func TestAccKubernetesConfigMapV1_disappears(t *testing.T) {
 }
 
 // Drift: data changed outside Terraform is detected on refresh and reverted by apply.
-func TestAccKubernetesConfigMapV1_drift(t *testing.T) {
+func TestAccConfigMapV1_drift(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 

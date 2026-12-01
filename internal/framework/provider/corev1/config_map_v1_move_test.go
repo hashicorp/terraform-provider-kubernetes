@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+	k8sv1 "k8s.io/api/core/v1"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
@@ -24,7 +25,8 @@ import (
 // MoveState tests: moving state from the deprecated kubernetes_config_map alias, which
 // stays on SDKv2, to kubernetes_config_map_v1. Cross-type moved blocks need Terraform 1.8+.
 //
-// Configs come from config_map_v1_resource_test.go so both families describe the same shapes.
+// Configs come from config_map_v1_resource_test.go and config_map_v1_migration_test.go so both
+// families describe the same shapes.
 
 // testAccConfigMapMoveStateSource rewrites a kubernetes_config_map_v1 config to the
 // deprecated alias for the step that runs under the released SDKv2 provider.
@@ -45,6 +47,20 @@ moved {
 
 func testAccConfigMapMoveState(t *testing.T, sdkv2Version, config string) {
 	t.Helper()
+	testAccConfigMapMoveStateWithPlanCheck(t, sdkv2Version, config, plancheck.ExpectEmptyPlan())
+}
+
+// testAccConfigMapMoveStateExpectingUpdate is testAccConfigMapMoveState for shapes SDKv2 stored
+// as null where the config says {}: the move plans an in-place update, never a replacement,
+// and converges after one apply.
+func testAccConfigMapMoveStateExpectingUpdate(t *testing.T, sdkv2Version, config string) {
+	t.Helper()
+	testAccConfigMapMoveStateWithPlanCheck(t, sdkv2Version, config,
+		plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate))
+}
+
+func testAccConfigMapMoveStateWithPlanCheck(t *testing.T, sdkv2Version, config string, preApply plancheck.PlanCheck) {
+	t.Helper()
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) },
@@ -63,39 +79,116 @@ func testAccConfigMapMoveState(t *testing.T, sdkv2Version, config string) {
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   testAccConfigMapMoveStateTarget(config),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+					PreApply:             []plancheck.PlanCheck{preApply},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 			},
 		},
 	})
 }
 
-func TestAccConfigMap_MoveStateFromUnversioned(t *testing.T) {
-	testAccConfigMapMoveState(t, sdkv2ProviderVersion, testAccConfigMapV1Config_basic(testAccConfigMapMigrationName()))
+func TestAccConfigMapV1_MoveStateFromUnversioned_basic(t *testing.T) {
+	testAccConfigMapMoveState(t, configMapSDKv2ProviderVersion, testAccConfigMapV1Config_basic(testAccConfigMapMigrationName()))
 }
 
-func TestAccConfigMap_MoveStateFromUnversioned_noData(t *testing.T) {
-	testAccConfigMapMoveState(t, sdkv2ProviderVersion, testAccConfigMapV1Config_noData(testAccConfigMapMigrationName()))
+func TestAccConfigMapV1_MoveStateFromUnversioned_noData(t *testing.T) {
+	testAccConfigMapMoveState(t, configMapSDKv2ProviderVersion, testAccConfigMapV1Config_noData(testAccConfigMapMigrationName()))
 }
 
 // A server-assigned name must survive the move; if it were dropped the plan would replace.
-func TestAccConfigMap_MoveStateFromUnversioned_generateName(t *testing.T) {
-	testAccConfigMapMoveState(t, sdkv2ProviderVersion,
+func TestAccConfigMapV1_MoveStateFromUnversioned_generateName(t *testing.T) {
+	testAccConfigMapMoveState(t, configMapSDKv2ProviderVersion,
 		testAccConfigMapV1Config_generatedName("tf-migration-test-gen-"))
 }
 
-func TestAccConfigMap_MoveStateFromUnversioned_binaryData(t *testing.T) {
-	testAccConfigMapMoveState(t, sdkv2ProviderVersion,
+func TestAccConfigMapV1_MoveStateFromUnversioned_binaryData(t *testing.T) {
+	testAccConfigMapMoveState(t, configMapSDKv2ProviderVersion,
 		testAccConfigMapV1Config_binaryData2("tf-migration-test-gen-", testAccConfigMapFixtureDir(t)))
 }
 
-func TestAccConfigMap_MoveStateFromUnversioned_immutable(t *testing.T) {
-	testAccConfigMapMoveState(t, sdkv2ProviderVersion,
+func TestAccConfigMapV1_MoveStateFromUnversioned_immutable(t *testing.T) {
+	testAccConfigMapMoveState(t, configMapSDKv2ProviderVersion,
 		testAccConfigMapV1Config_immutable(testAccConfigMapMigrationName(), true, "second"))
 }
 
-func TestAccConfigMap_MoveStateFromUnversionedPreIdentity_basic(t *testing.T) {
-	testAccConfigMapMoveState(t, sdkv2PreIdentityProviderVersion,
+// The move builds state from the deprecated type's raw JSON, a different path from the
+// in-place upgrade, so the {} versus null reconciliation is covered for it separately.
+func TestAccConfigMapV1_MoveStateFromUnversioned_emptyMaps(t *testing.T) {
+	testAccConfigMapMoveStateExpectingUpdate(t, configMapSDKv2ProviderVersion,
+		testAccConfigMapV1Config_emptyMaps(testAccConfigMapMigrationName(), false))
+}
+
+func TestAccConfigMapV1_MoveStateFromUnversioned_emptyMapsImmutable(t *testing.T) {
+	testAccConfigMapMoveStateExpectingUpdate(t, configMapSDKv2ProviderVersion,
+		testAccConfigMapV1Config_emptyMaps(testAccConfigMapMigrationName(), true))
+}
+
+// Metadata another controller wrote to the unmanaged map must survive the move and the first
+// update after it; see TestAccConfigMapV1_UpgradeFromSDKV2_ignoredMetadataSurvivesUpdate.
+func TestAccConfigMapV1_MoveStateFromUnversioned_ignoredMetadataSurvivesUpdate(t *testing.T) {
+	for _, tc := range []struct{ ignored, managed string }{
+		{ignored: "annotations", managed: "labels"},
+		{ignored: "labels", managed: "annotations"},
+	} {
+		t.Run(tc.ignored, func(t *testing.T) {
+			var before, after k8sv1.ConfigMap
+			name := testAccConfigMapMigrationName()
+			beforeConfig := testAccConfigMapV1Config_managedMetadata(name, tc.managed, "before")
+			afterConfig := testAccConfigMapV1Config_managedMetadata(name, tc.managed, "after")
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck: func() { testAccPreCheck(t) },
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+					tfversion.SkipBelow(tfversion.Version1_8_0),
+				},
+				CheckDestroy: testAccCheckKubernetesConfigMapV1Destroy,
+				Steps: []resource.TestStep{
+					{
+						ExternalProviders: map[string]resource.ExternalProvider{
+							"kubernetes": {VersionConstraint: configMapSDKv2ProviderVersion, Source: "hashicorp/kubernetes"},
+						},
+						Config: testAccConfigMapMoveStateSource(beforeConfig),
+						// Captured by name: the ConfigMap is still managed as kubernetes_config_map,
+						// so it has no state at the address under test yet.
+						Check: testAccStoreConfigMap(name, &before),
+					},
+					{
+						// Another controller writes to the unmanaged map before the move.
+						PreConfig:                func() { testAccInjectIgnoredConfigMapMetadata(t, name, tc.ignored) },
+						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+						Config:                   testAccConfigMapMoveStateTarget(beforeConfig),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply:             []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &after),
+							testAccCheckConfigMapNotRecreated(&before, &after),
+							testAccCheckIgnoredConfigMapMetadata(name, tc.ignored),
+						),
+					},
+					{
+						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+						Config:                   afterConfig,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate)},
+							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &after),
+							testAccCheckConfigMapNotRecreated(&before, &after),
+							resource.TestCheckResourceAttr(configMapResourceName, "metadata.0."+tc.managed+".managed", "after"),
+							testAccCheckIgnoredConfigMapMetadata(name, tc.ignored),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+func TestAccConfigMapV1_MoveStateFromUnversionedPreIdentity_basic(t *testing.T) {
+	testAccConfigMapMoveState(t, configMapPreIdentityProviderVersion,
 		testAccConfigMapV1Config_basic(testAccConfigMapMigrationName()))
 }
 

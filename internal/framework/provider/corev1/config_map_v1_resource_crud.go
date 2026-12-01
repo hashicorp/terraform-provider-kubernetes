@@ -107,9 +107,11 @@ func (c *ConfigMapV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 		if apierrors.IsNotFound(err) {
 			tflog.Info(ctx, "Config map no longer exists, removing from state",
 				map[string]any{"name": name, "namespace": namespace})
-			// Terraform before 1.12 does not send identity on refresh, but the framework
-			// still requires it when Read removes a resource.
-			if resp.Identity != nil && resp.Identity.Raw.IsNull() {
+			// The framework rejects RemoveResource with a fully null identity. Terraform before
+			// 1.12 sends none (null), and state from releases before ConfigMap had identity
+			// (2.36.0 and older) carries the all-null object UpgradeIdentity returns, which is
+			// not IsNull. Build it from the ID in both cases; keep an identity that is set.
+			if resp.Identity != nil && resp.Identity.Raw.IsFullyNull() {
 				resp.Diagnostics.Append(resp.Identity.Set(ctx, configMapIdentity(namespace, name))...)
 				if resp.Diagnostics.HasError() {
 					return
@@ -254,14 +256,4 @@ func (c *ConfigMapV1) Delete(ctx context.Context, req resource.DeleteRequest, re
 	if err != nil && !apierrors.IsNotFound(err) {
 		resp.Diagnostics.AddError("Error deleting config map", err.Error())
 	}
-}
-
-// populateConfigMapFromResponse writes server-assigned fields into a plan-derived model.
-// data, binary_data, labels and annotations are deliberately left as planned: the API
-// server and admission webhooks can add keys of their own, and echoing them back would not
-// match the plan, which Terraform rejects as an inconsistent result. Filtering them is
-// Read's job.
-func populateConfigMapFromResponse(model *ConfigMapV1Model, out *v1.ConfigMap) {
-	model.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	common.PopulateNamespacedMetadataFromResponse(&model.Metadata[0], out.ObjectMeta)
 }

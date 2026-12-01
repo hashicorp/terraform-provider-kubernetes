@@ -47,7 +47,7 @@ func (c *ConfigMapV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Validators:  []validator.Map{mapvalidator.NoNullValues()},
 			},
 			"immutable": schema.BoolAttribute{
-				Description: "Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated (only object metadata can be modified). If not set to true, the field can be modified at any time. Defaulted to nil.",
+				Description: "Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated (only object metadata can be modified). If not set to true, the field can be modified at any time. Defaults to `false` if unset.",
 				Optional:    true,
 				// Optional+Computed+Default is how the framework spells SDKv2's behaviour,
 				// where the state of an unset bool is false and Create always sent

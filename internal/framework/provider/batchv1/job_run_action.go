@@ -85,7 +85,7 @@ func (a *JobRunAction) Schema(_ context.Context, _ action.SchemaRequest, resp *a
 				Optional: true,
 				MarkdownDescription: "The Job to create, as an object with `apiVersion = \"batch/v1\"` and `kind = \"Job\"`. " +
 					"Give it `metadata.generateName` rather than `metadata.name` when the action runs more than once, " +
-					"because a Job name can be used only once. Set either `cron_job` or `manifest`.",
+					"because a Job name cannot be used again while that Job exists. Set either `cron_job` or `manifest`.",
 			},
 			"wait": schema.BoolAttribute{
 				Optional:            true,
@@ -146,7 +146,7 @@ func (a *JobRunAction) Invoke(ctx context.Context, req action.InvokeRequest, res
 	switch {
 	case apierrors.IsAlreadyExists(err):
 		resp.Diagnostics.AddError("Job not created",
-			fmt.Sprintf("%s. A Job name can be used only once: set `metadata.generateName` in place of `metadata.name` to run the Job again.", err))
+			fmt.Sprintf("%s. A Job name cannot be used again while that Job exists: set `metadata.generateName` in place of `metadata.name` to run the Job again.", err))
 		return
 	case common.Uncertain(err):
 		resp.Diagnostics.AddError("Creation outcome unknown",

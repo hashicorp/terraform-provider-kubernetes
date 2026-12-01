@@ -44,7 +44,7 @@ action "kubernetes_node_drain" "group" {
 }
 ```
 
-When the drain fails, `terraform apply` stops and keeps the resource. `terraform destroy` behaves differently: Terraform 1.17 reports the failed action as a warning and destroys the resource anyway.
+When the drain fails, a `terraform apply` that removes or replaces the resource stops and keeps it. A destroy run does not: `terraform destroy` and `terraform apply -destroy` report the failed action as a warning and destroy the resource anyway.
 
 ### Drain one node before its machine is destroyed
 
@@ -125,7 +125,7 @@ An empty `name` or `label_selector` is an error, also when the value is only kno
 - **Several nodes are made unschedulable first, then emptied one at a time,** in the order of their names. An evicted pod therefore cannot move to a node whose turn comes later.
 - **A selector takes all its nodes out of scheduling together.** That suits a group that is being removed or replaced. Pods that can run only on those nodes stay pending until the nodes are uncordoned, so for maintenance that keeps a group in service, drain its nodes one at a time by `name`.
 - **An eviction that a disruption budget refuses is tried again every 5 seconds** until it is allowed or the timeout passes.
-- **A node that cannot be emptied stays unschedulable, and does not stop the others.** The action fails when a pod blocks the drain or the timeout passes, for example while a pod disruption budget does not allow an eviction. The error names each node that still has pods. Pods that already left a node are not brought back.
+- **A node that cannot be emptied stays unschedulable, and the action fails.** A pod that blocks the drain, such as a pod without a controller, fails its node at once, and the action moves on to the next node. An eviction that a disruption budget keeps refusing uses up the remaining `timeout` instead, so the nodes whose turn has not come stay unschedulable with their pods. The error names each node that was not drained. Pods that already left a node are not brought back.
 - **Pods that block a drain are named before any pod of that node is evicted:** pods without a controller, pods with `emptyDir` volumes and, with `ignore_daemonsets = false`, pods of DaemonSets.
 - **A selector that matches no node fails the action,** as a `name` that no node has does. It is most often a misspelled label, and no node is changed. Where no match is acceptable, such as for a group that may be empty, `on_failure = continue` on the trigger turns a failed action into a warning. That applies to every failure of the action, not only to this one.
 - **The action ends when the pods have left the nodes.** It does not wait for their replacements to become ready on other nodes.

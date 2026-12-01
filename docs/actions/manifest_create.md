@@ -108,7 +108,7 @@ The following arguments are supported in the `config` block. Set exactly one of 
 * `wait` - (Optional) What the created object must show before the action succeeds. All of it must hold. Without this block the action ends when the object is created. See [wait](#wait).
 * `failure` - (Optional) What shows that the object failed. As soon as any of it holds, the action fails without waiting for the timeout. Needs `wait`. See [failure](#failure).
 
-The manifest sets `metadata.generateName` or `metadata.name`. With `generateName` every invocation creates a new object. A fixed `name` can be used once: a second invocation fails because the object exists, and the action does not take it over. An object of a namespaced kind without `metadata.namespace` is created in `default`.
+The manifest sets `metadata.generateName` or `metadata.name`. With `generateName` every invocation creates a new object. A fixed `name` cannot be used again while that object exists: a second invocation fails, and the action does not take the object over. Once the object is deleted, the name is free and the next invocation creates it again. An object of a namespaced kind without `metadata.namespace` is created in `default`.
 
 ### wait
 
@@ -137,4 +137,4 @@ At least one of `fields` and `condition` must be set.
 - **A pattern matches anywhere in the value** unless it is anchored, so `^failed$` is safer than `failed`.
 - **The cluster validates the manifest.** A field the kind does not have is an error, and so is a kind the cluster does not serve, such as a custom resource whose definition is not installed.
 
-The credentials of the provider need `create` and `get` on the kind. `watch` on it is optional: without it the action polls the object.
+The credentials of the provider need `create` and `get` on the kind. `watch` on it is optional: without it the action polls the object. An object that is deleted within a few seconds of reaching the state `wait` asks for, such as a Job with `ttlSecondsAfterFinished = 0`, needs `watch`: polling may not see that state, and the action then fails.

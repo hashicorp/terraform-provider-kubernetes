@@ -152,7 +152,8 @@ var drainArguments = strings.NewReplacer(
 // drainNodes drains the nodes in the order of kubectl drain: all of them are
 // cordoned first, so that an evicted pod cannot move to a node whose turn
 // comes later, and then they are emptied one at a time. A node that cannot be
-// emptied does not stop the others. The timeout covers all nodes.
+// emptied because a pod blocks it does not stop the others. The timeout
+// covers all nodes, so an eviction that keeps being refused can use it up.
 func drainNodes(ctx context.Context, conn kubernetes.Interface, nodes []corev1.Node, options drainOptions, report func(string, ...any)) (diags diag.Diagnostics) {
 	output := progressWriter(report)
 	helper := &drain.Helper{

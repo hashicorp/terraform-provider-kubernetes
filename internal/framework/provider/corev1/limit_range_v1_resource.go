@@ -110,47 +110,20 @@ func (r *LimitRangeV1) ImportState(ctx context.Context, req resource.ImportState
 					limitRangeKind, limitRangeAPIVersion, identityData.Kind.ValueString(), identityData.APIVersion.ValueString()))
 			return
 		}
+		name := identityData.Name.ValueString()
+		if name == "" {
+			resp.Diagnostics.AddError("invalid identity import", "Identity attribute \"name\" must not be empty.")
+			return
+		}
 		namespace := identityData.Namespace.ValueString()
 		if namespace == "" {
 			namespace = metav1.NamespaceDefault
 		}
-		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: namespace, Name: identityData.Name.ValueString()})
+		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: namespace, Name: name})
 	}
 
 	// Read validates the namespaced ID and populates state and identity.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
-}
-
-// sdkv2LimitRangeStateV0 is the frozen shape of kubernetes_limit_range (the deprecated
-// alias) state as SDKv2 writes it at schema version 0. Used only by MoveState.
-type sdkv2LimitRangeStateV0 struct {
-	ID       string                      `json:"id"`
-	Metadata []sdkv2LimitRangeMetadataV0 `json:"metadata"`
-	Spec     []sdkv2LimitRangeSpecV0     `json:"spec"`
-}
-
-type sdkv2LimitRangeMetadataV0 struct {
-	Annotations     map[string]string `json:"annotations"`
-	GenerateName    string            `json:"generate_name"`
-	Generation      int64             `json:"generation"`
-	Labels          map[string]string `json:"labels"`
-	Name            string            `json:"name"`
-	Namespace       string            `json:"namespace"`
-	ResourceVersion string            `json:"resource_version"`
-	UID             string            `json:"uid"`
-}
-
-type sdkv2LimitRangeSpecV0 struct {
-	Limit []sdkv2LimitRangeItemV0 `json:"limit"`
-}
-
-type sdkv2LimitRangeItemV0 struct {
-	Default              map[string]string `json:"default"`
-	DefaultRequest       map[string]string `json:"default_request"`
-	Max                  map[string]string `json:"max"`
-	MaxLimitRequestRatio map[string]string `json:"max_limit_request_ratio"`
-	Min                  map[string]string `json:"min"`
-	Type                 string            `json:"type"`
 }
 
 const limitRangeMoveStateErrSummary = "Unable to move kubernetes_limit_range state"

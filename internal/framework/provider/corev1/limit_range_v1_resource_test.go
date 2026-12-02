@@ -69,10 +69,9 @@ func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 			},
 			// Import round-trip: the ID is "namespace/name".
 			{
-				ResourceName:            limitRangeResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			// Verify import produces a no-op plan (ImportStateVerify cannot see null vs empty).
 			{
@@ -264,10 +263,9 @@ func TestAccKubernetesLimitRangeV1_emptySpecMaps(t *testing.T) {
 				},
 			},
 			{
-				ResourceName:            limitRangeResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			{
 				Config: testAccKubernetesLimitRangeV1Config_emptySpecMaps(name),
@@ -521,6 +519,54 @@ func TestAccKubernetesLimitRangeV1_defaultRequestStableOnUpdate(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestAccKubernetesLimitRangeV1_ignoreMetadata verifies that provider-level ignore_annotations and
+// ignore_labels:
+//   - an annotation and a label added outside Terraform, whose keys match the patterns, do not show as drift; and
+//   - an annotation and a label configured in Terraform stay managed even though their keys match the same patterns.
+func TestAccKubernetesLimitRangeV1_ignoreMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesLimitRangeV1Config_ignoreMetadata(name),
+			},
+			{
+				PreConfig: func() { testAccLimitRangeV1InjectExternalMetadata(t, name, name) },
+				Config:    testAccKubernetesLimitRangeV1Config_ignoreMetadata(name),
+				PlanOnly:  true,
+			},
+		},
+	})
+}
+
+func testAccLimitRangeV1InjectExternalMetadata(t *testing.T, namespace, name string) {
+	t.Helper()
+	conn, err := mainClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	obj, err := conn.CoreV1().LimitRanges(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get LimitRange %q/%q: %v", namespace, name, err)
+	}
+	if obj.Annotations == nil {
+		obj.Annotations = map[string]string{}
+	}
+	if obj.Labels == nil {
+		obj.Labels = map[string]string{}
+	}
+	obj.Annotations["external.io/injected"] = "outside-terraform"
+	obj.Labels["external.io/injected"] = "outside-terraform"
+	if _, err := conn.CoreV1().LimitRanges(namespace).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update LimitRange %q/%q: %v", namespace, name, err)
+	}
 }
 
 // ── CheckDestroy + Exists helpers ────────────────────────────────────────────
@@ -950,4 +996,41 @@ resource "kubernetes_limit_range_v1" "test" {
   }
 }
 `, name, label, cpu)
+}
+
+func testAccKubernetesLimitRangeV1Config_ignoreMetadata(name string) string {
+	return fmt.Sprintf(`
+provider "kubernetes" {
+  ignore_annotations = ["^external\\.io/"]
+  ignore_labels      = ["^external\\.io/"]
+}
+
+resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+    annotations = {
+      "external.io/managed" = "true"
+    }
+    labels = {
+      "external.io/managed" = "true"
+    }
+  }
+
+  spec {
+    limit {
+      type = "Container"
+      default = {
+        cpu = "200m"
+      }
+    }
+  }
+}
+`, name)
 }

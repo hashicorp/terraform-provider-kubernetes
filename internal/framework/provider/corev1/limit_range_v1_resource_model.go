@@ -31,3 +31,24 @@ type LimitRangeItemModel struct {
 	Min                  types.Map    `tfsdk:"min"`
 	Type                 types.String `tfsdk:"type"`
 }
+
+// sdkv2LimitRangeStateV0 is the frozen shape of kubernetes_limit_range (the deprecated
+// alias) state as SDKv2 writes it at schema version 0. Used only by MoveState.
+type sdkv2LimitRangeStateV0 struct {
+	ID       string                             `json:"id"`
+	Metadata []common.SDKv2NamespacedMetadataV0 `json:"metadata"`
+	Spec     []sdkv2LimitRangeSpecV0            `json:"spec"`
+}
+
+type sdkv2LimitRangeSpecV0 struct {
+	Limit []sdkv2LimitRangeItemV0 `json:"limit"`
+}
+
+type sdkv2LimitRangeItemV0 struct {
+	Default              map[string]string `json:"default"`
+	DefaultRequest       map[string]string `json:"default_request"`
+	Max                  map[string]string `json:"max"`
+	MaxLimitRequestRatio map[string]string `json:"max_limit_request_ratio"`
+	Min                  map[string]string `json:"min"`
+	Type                 string            `json:"type"`
+}

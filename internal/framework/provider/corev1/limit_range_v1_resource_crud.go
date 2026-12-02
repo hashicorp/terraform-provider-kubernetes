@@ -77,11 +77,8 @@ func (r *LimitRangeV1) Create(ctx context.Context, req resource.CreateRequest, r
 	// Metadata server-assigned fields are taken from the response; labels/annotations
 	// are left as the plan wrote them — filtering is Read's job.
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	plan.Metadata[0].Name = types.StringValue(out.Name)
+	common.PopulateMetadataFromResponse(&plan.Metadata[0].MetadataModel, out.ObjectMeta)
 	plan.Metadata[0].Namespace = types.StringValue(out.Namespace)
-	plan.Metadata[0].UID = types.StringValue(string(out.UID))
-	plan.Metadata[0].ResourceVersion = types.StringValue(out.ResourceVersion)
-	plan.Metadata[0].Generation = types.Int64Value(out.Generation)
 
 	// spec.limit[*].default_request is Optional+Computed: the API server back-fills it
 	// when omitted. The plan carries it as unknown, so we must resolve it from the
@@ -140,9 +137,9 @@ func (r *LimitRangeV1) Read(ctx context.Context, req resource.ReadRequest, resp 
 			tflog.Info(ctx, "LimitRange no longer exists, removing from state",
 				map[string]any{"namespace": namespace, "name": name})
 			// Terraform before 1.12 does not send identity on refresh, and state
-			// upgraded from SDKv2 carries none, but the framework still requires
-			// it when Read removes a missing resource.
-			if resp.Identity.Raw.IsNull() {
+			// upgraded from SDKv2 carries none (or all-null identity), but the framework
+			// still requires it when Read removes a missing resource.
+			if resp.Identity != nil && (resp.Identity.Raw.IsNull() || resp.Identity.Raw.IsFullyNull()) {
 				resp.Diagnostics.Append(resp.Identity.Set(ctx, common.NamespacedResourceIdentity{
 					ResourceIdentity: common.ResourceIdentity{
 						APIVersion: types.StringValue(limitRangeAPIVersion),
@@ -267,11 +264,8 @@ func (r *LimitRangeV1) Update(ctx context.Context, req resource.UpdateRequest, r
 
 	// Metadata server-assigned fields from response; labels/annotations from plan.
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	plan.Metadata[0].Name = types.StringValue(out.Name)
+	common.PopulateMetadataFromResponse(&plan.Metadata[0].MetadataModel, out.ObjectMeta)
 	plan.Metadata[0].Namespace = types.StringValue(out.Namespace)
-	plan.Metadata[0].UID = types.StringValue(string(out.UID))
-	plan.Metadata[0].ResourceVersion = types.StringValue(out.ResourceVersion)
-	plan.Metadata[0].Generation = types.Int64Value(out.Generation)
 
 	// Resolve default_request (Optional+Computed) from the API response.
 	flatSpec, flatDiags := flattenLimitRangeSpec(ctx, out.Spec, plan.Spec)

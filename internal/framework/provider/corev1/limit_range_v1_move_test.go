@@ -69,7 +69,6 @@ func testAccLimitRangeMoveState(t *testing.T, config string) {
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   testAccLimitRangeMoveStateTarget(config),
-				PlanOnly:                 true,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
@@ -130,7 +129,6 @@ func TestAccLimitRange_MoveStateFromDeprecatedAliasPreIdentity_basic(t *testing.
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   testAccLimitRangeMoveStateTarget(testAccKubernetesLimitRangeV1MigrationConfig_basic(name)),
-				PlanOnly:                 true,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},

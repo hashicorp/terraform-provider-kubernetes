@@ -57,7 +57,6 @@ func testAccLimitRangeMigrationFrom(t *testing.T, sdkv2Version, config string) {
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
-				PlanOnly:                 true,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectEmptyPlan(),
@@ -94,8 +93,6 @@ func testAccLimitRangeMigrationExpectingUpdate(t *testing.T, config string) {
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
-				PlanOnly:                 true,
-				ExpectNonEmptyPlan:       true,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),

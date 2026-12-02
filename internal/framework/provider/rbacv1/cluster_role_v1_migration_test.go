@@ -140,6 +140,20 @@ func testAccClusterRoleMigrationScenarios(t *testing.T, version string) {
 			resource.TestCheckResourceAttr("kubernetes_cluster_role_v1.source", "rule.#", "1"),
 		)
 	})
+	t.Run("listOrderAndDuplicates", func(t *testing.T) {
+		// Rule attributes are lists in SDKv2 and stay lists, so an order that is not
+		// alphabetical and a repeated element must upgrade with an empty plan.
+		name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_rule(name, `api_groups = [""]
+    resources  = ["pods", "configmaps", "pods"]
+    verbs      = ["list", "get"]`), empty,
+			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.#", "3"),
+			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.0", "pods"),
+			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.1", "configmaps"),
+			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.2", "pods"),
+			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.0", "list"),
+		)
+	})
 	t.Run("emptyMetadataMaps", func(t *testing.T) {
 		// SDKv2 stores explicitly empty labels and annotations as null, so the first
 		// plan updates them to {} once, as it does for the other migrated resources.

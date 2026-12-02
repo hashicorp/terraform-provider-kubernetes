@@ -148,19 +148,19 @@ func (r *ClusterRoleV1) moveFromDeprecatedClusterRole(ctx context.Context, req r
 	}
 
 	// An omitted rule list is null (after create) or [] (after a refresh) in SDKv2 state.
-	// The schema defaults it to an empty set, so both map to that: a null here would plan
+	// The schema defaults it to an empty list, so both map to that: a null here would plan
 	// an in-place update on the first plan after the move when refresh is skipped.
 	rules := make([]ClusterRoleRuleModel, len(src.Rule))
 	for i, rule := range src.Rule {
-		apiGroups, d := flattenStringSet(rule.APIGroups)
+		apiGroups, d := flattenStringList(rule.APIGroups)
 		resp.Diagnostics.Append(d...)
-		nonResourceURLs, d := flattenStringSet(rule.NonResourceURLs)
+		nonResourceURLs, d := flattenStringList(rule.NonResourceURLs)
 		resp.Diagnostics.Append(d...)
-		resourceNames, d := flattenStringSet(rule.ResourceNames)
+		resourceNames, d := flattenStringList(rule.ResourceNames)
 		resp.Diagnostics.Append(d...)
-		resources, d := flattenStringSet(rule.Resources)
+		resources, d := flattenStringList(rule.Resources)
 		resp.Diagnostics.Append(d...)
-		verbs, d := flattenStringSet(rule.Verbs)
+		verbs, d := flattenStringList(rule.Verbs)
 		resp.Diagnostics.Append(d...)
 		rules[i] = ClusterRoleRuleModel{
 			APIGroups:       apiGroups,

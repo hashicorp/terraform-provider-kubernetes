@@ -157,16 +157,16 @@ func TestClusterRoleMoveState(t *testing.T) {
 				if len(state.Rule) != 2 {
 					t.Fatalf("incorrect rule count: %#v", state.Rule)
 				}
-				// The schema defaults an omitted list to an empty set, so SDKv2's null and
-				// [] both become a known empty set. Keeping null would plan an in-place
+				// The schema defaults an omitted list to an empty list, so SDKv2's null and
+				// [] both become a known empty list. Keeping null would plan an in-place
 				// update on the first plan after the move when refresh is skipped.
 				first, second := state.Rule[0], state.Rule[1]
-				for name, set := range map[string]types.Set{
+				for name, set := range map[string]types.List{
 					"first.non_resource_urls": first.NonResourceURLs, "first.resource_names": first.ResourceNames,
 					"second.api_groups": second.APIGroups, "second.resources": second.Resources, "second.resource_names": second.ResourceNames,
 				} {
 					if set.IsNull() || set.IsUnknown() || len(set.Elements()) != 0 {
-						t.Fatalf("%s must be a known empty set, got %#v", name, set)
+						t.Fatalf("%s must be a known empty list, got %#v", name, set)
 					}
 				}
 				if len(first.Resources.Elements()) != 2 || len(first.Verbs.Elements()) != 2 || len(first.APIGroups.Elements()) != 1 ||

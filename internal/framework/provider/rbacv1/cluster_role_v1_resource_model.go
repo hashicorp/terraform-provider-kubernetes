@@ -19,11 +19,11 @@ type ClusterRoleModel struct {
 }
 
 type ClusterRoleRuleModel struct {
-	APIGroups       types.Set `tfsdk:"api_groups"`
-	NonResourceURLs types.Set `tfsdk:"non_resource_urls"`
-	ResourceNames   types.Set `tfsdk:"resource_names"`
-	Resources       types.Set `tfsdk:"resources"`
-	Verbs           types.Set `tfsdk:"verbs"`
+	APIGroups       types.List `tfsdk:"api_groups"`
+	NonResourceURLs types.List `tfsdk:"non_resource_urls"`
+	ResourceNames   types.List `tfsdk:"resource_names"`
+	Resources       types.List `tfsdk:"resources"`
+	Verbs           types.List `tfsdk:"verbs"`
 }
 
 type AggregationRuleModel struct {

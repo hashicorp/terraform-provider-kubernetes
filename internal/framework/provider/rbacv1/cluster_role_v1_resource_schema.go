@@ -13,8 +13,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/defaults"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -22,11 +22,11 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
-// emptyStringSetDefault is the plan value for an omitted rule list. SDKv2 persists an
+// emptyStringListDefault is the plan value for an omitted rule list. SDKv2 persists an
 // omitted list as null after create and as [] after the next refresh, so a known empty
-// set is the one value both states converge on without a perpetual diff.
-func emptyStringSetDefault() defaults.Set {
-	return setdefault.StaticValue(types.SetValueMust(types.StringType, []attr.Value{}))
+// list is the one value both states converge on without a perpetual diff.
+func emptyStringListDefault() defaults.List {
+	return listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{}))
 }
 
 func (r *ClusterRoleV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
@@ -44,50 +44,51 @@ func (r *ClusterRoleV1) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		Blocks: map[string]schema.Block{
 			"metadata": common.MetadataSchemaRBAC("clusterRole", true, false),
 			"rule": schema.ListNestedBlock{
-				MarkdownDescription: "List of PolicyRules for this ClusterRole. Rules are only tracked when they are configured: " +
-					"for a ClusterRole with an `aggregation_rule` the Kubernetes controller manager owns the rules, so they are not read into state.",
+				MarkdownDescription: "List of PolicyRules for this ClusterRole. The `rule` blocks are authoritative: " +
+					"omitting them removes every rule from a ClusterRole that has some. " +
+					"For a ClusterRole with an `aggregation_rule` the Kubernetes controller manager owns the rules, so they are not read into state.",
 				NestedObject: schema.NestedBlockObject{
 					Attributes: map[string]schema.Attribute{
-						"api_groups": schema.SetAttribute{
+						"api_groups": schema.ListAttribute{
 							MarkdownDescription: "APIGroups is the name of the APIGroup that contains the resources. If multiple API groups are specified, any action requested against one of the enumerated resources in any API group will be allowed.",
 							ElementType:         types.StringType,
 							Optional:            true,
 							Computed:            true,
-							Default:             emptyStringSetDefault(),
-							Validators: []validator.Set{
-								setvalidator.SizeAtLeast(1),
-								setvalidator.NoNullValues(),
+							Default:             emptyStringListDefault(),
+							Validators: []validator.List{
+								listvalidator.SizeAtLeast(1),
+								listvalidator.NoNullValues(),
 							},
 						},
-						"non_resource_urls": schema.SetAttribute{
+						"non_resource_urls": schema.ListAttribute{
 							MarkdownDescription: "NonResourceURLs is a set of partial urls that a user should have access to. *s are allowed, but only as the full, final step in the path Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding. Rules can either apply to API resources (such as \"pods\" or \"secrets\") or non-resource URL paths (such as \"/api\"), but not both.",
 							ElementType:         types.StringType,
 							Optional:            true,
 							Computed:            true,
-							Default:             emptyStringSetDefault(),
-							Validators:          []validator.Set{setvalidator.NoNullValues()},
+							Default:             emptyStringListDefault(),
+							Validators:          []validator.List{listvalidator.NoNullValues()},
 						},
-						"resource_names": schema.SetAttribute{
+						"resource_names": schema.ListAttribute{
 							MarkdownDescription: "ResourceNames is an optional white list of names that the rule applies to. An empty set means that everything is allowed.",
 							ElementType:         types.StringType,
 							Optional:            true,
 							Computed:            true,
-							Default:             emptyStringSetDefault(),
-							Validators:          []validator.Set{setvalidator.NoNullValues()},
+							Default:             emptyStringListDefault(),
+							Validators:          []validator.List{listvalidator.NoNullValues()},
 						},
-						"resources": schema.SetAttribute{
+						"resources": schema.ListAttribute{
 							MarkdownDescription: "Resources is a list of resources this rule applies to. ResourceAll represents all resources.",
 							ElementType:         types.StringType,
 							Optional:            true,
 							Computed:            true,
-							Default:             emptyStringSetDefault(),
-							Validators:          []validator.Set{setvalidator.NoNullValues()},
+							Default:             emptyStringListDefault(),
+							Validators:          []validator.List{listvalidator.NoNullValues()},
 						},
-						"verbs": schema.SetAttribute{
+						"verbs": schema.ListAttribute{
 							MarkdownDescription: "Verbs is a list of Verbs that apply to ALL the ResourceKinds and AttributeRestrictions contained in this rule. VerbAll represents all kinds.",
 							ElementType:         types.StringType,
 							Required:            true,
-							Validators:          []validator.Set{setvalidator.NoNullValues()},
+							Validators:          []validator.List{listvalidator.NoNullValues()},
 						},
 					},
 				},

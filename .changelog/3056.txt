@@ -3,7 +3,11 @@
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_cluster_role_v1`: The `api_groups`, `non_resource_urls`, `resource_names`, `resources` and `verbs` attributes of `rule` are now sets instead of lists. Order is no longer significant, duplicate elements collapse, and index references such as `rule[0].verbs[0]` no longer work. `null` elements are rejected, and `api_groups` must contain at least one element when set.
+`resource/kubernetes_cluster_role_v1`: `rule` blocks are now authoritative. Earlier versions treated an omitted `rule` as "leave the existing rules alone", because `rule` was `Optional` and `Computed`. A Framework block cannot be `Computed`, so a configuration with no `rule` block now plans removing every rule from a ClusterRole that has some, for example one imported or edited outside Terraform. Add the `rule` blocks you want to keep before applying. A ClusterRole that uses `aggregation_rule` is not affected.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_cluster_role_v1`: `null` elements are now rejected in the `api_groups`, `non_resource_urls`, `resource_names`, `resources` and `verbs` attributes of `rule`, which remain lists. Earlier versions accepted them and stored an empty string.
 ```
 
 ```release-note:breaking-change

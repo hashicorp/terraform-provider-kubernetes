@@ -39,9 +39,10 @@ import (
 const clusterRoleResourceName = "kubernetes_cluster_role_v1.test"
 
 // The acceptance tests below port the scenarios of the SDKv2 test file
-// (kubernetes/resource_kubernetes_cluster_role_v1_test.go). Rule attributes are sets in
-// the Framework resource, so element assertions use TestCheckTypeSetElemAttr, and an
-// omitted rule attribute is an empty set (".# = 0").
+// (kubernetes/resource_kubernetes_cluster_role_v1_test.go). Rule attributes stay lists, as
+// in SDKv2. TestCheckTypeSetElemAttr matches any element of a flatmap collection, so it
+// asserts membership only; TestAccClusterRole_ruleListOrder asserts order and duplicates.
+// An omitted rule attribute is an empty list (".# = 0").
 
 func TestClusterRoleReadMissingAndErrors(t *testing.T) {
 	ctx := context.Background()
@@ -680,18 +681,19 @@ func TestAccClusterRole_disappears(t *testing.T) {
 }
 
 // TestAccClusterRole_ruleValidation checks plan-time validation of the rule attributes.
-// SDKv2 required at least one api_groups item when it was set, rejected null list
-// elements, and let every other attribute be empty.
+// SDKv2 required at least one api_groups item when it was set, and let every other
+// attribute be empty. Null elements are rejected here: SDKv2 stored them as "", which the
+// Framework cannot return without an inconsistent-result error.
 func TestAccClusterRole_ruleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, rule, expectError string
 	}{
 		{"nullElement", `api_groups = [""]
     resources  = ["pods", null]
-    verbs      = ["get"]`, "Null Set Value"},
+    verbs      = ["get"]`, "Null List Value"},
 		{"onlyNullVerb", `api_groups = [""]
     resources  = ["pods"]
-    verbs      = [null]`, "Null Set Value"},
+    verbs      = [null]`, "Null List Value"},
 		{"emptyAPIGroups", `api_groups = []
     resources  = ["pods"]
     verbs      = ["get"]`, "(?s)api_groups.*at least 1"},
@@ -1185,4 +1187,119 @@ resource "kubernetes_cluster_role_v1" "test" {
   }
 }
 `, name, identityName, kind, apiVersion)
+}
+
+// TestAccClusterRole_ruleListOrder checks that rule attributes keep SDKv2's list semantics:
+// element order is preserved and duplicates are kept, and index references work.
+func TestAccClusterRole_ruleListOrder(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	var uid string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccClusterRoleConfig_rule(name, `api_groups = [""]
+    resources  = ["pods", "configmaps", "pods"]
+    verbs      = ["list", "get"]`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.#", "3"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.0", "pods"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.1", "configmaps"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.2", "pods"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.0", "list"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.1", "get"),
+				),
+			},
+			{
+				// The API keeps the order and duplicates it was sent, so a refresh plans nothing.
+				Config: testAccClusterRoleConfig_rule(name, `api_groups = [""]
+    resources  = ["pods", "configmaps", "pods"]
+    verbs      = ["list", "get"]`),
+				PlanOnly: true,
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccClusterRole_omittedRuleRemovesRules records that rule blocks are authoritative.
+// SDKv2 made rule Optional+Computed, so omitting every rule block left the rules alone. A
+// Framework block cannot be Computed, so omitting them now plans their removal. This is a
+// documented breaking change, and the test pins the behavior so it cannot drift silently.
+func TestAccClusterRole_omittedRuleRemovesRules(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	var uid string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccClusterRoleConfig_basic(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "1"),
+				),
+			},
+			{
+				Config: testAccClusterRoleConfig_metadataOnly(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
+					testAccClusterRoleCheckRuleCount(clusterRoleResourceName, 0),
+				),
+			},
+			{
+				Config: testAccClusterRoleConfig_metadataOnly(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+func testAccClusterRoleConfig_metadataOnly(name string) string {
+	return fmt.Sprintf(`
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+`, name)
+}
+
+func testAccClusterRoleCheckRuleCount(n string, want int) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[n]
+		if !ok {
+			return fmt.Errorf("not found: %s", n)
+		}
+		conn, err := testAccClusterRoleClient()
+		if err != nil {
+			return err
+		}
+		role, err := conn.RbacV1().ClusterRoles().Get(context.Background(), rs.Primary.ID, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if len(role.Rules) != want {
+			return fmt.Errorf("ClusterRole %s has %d rules, want %d", rs.Primary.ID, len(role.Rules), want)
+		}
+		return nil
+	}
 }

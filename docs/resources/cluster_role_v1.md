@@ -16,7 +16,7 @@ A ClusterRole creates a role at the cluster level and in all namespaces.
 
 - `aggregation_rule` (Block List, Max: 1) Describes how to build the Rules for this ClusterRole. (see [below for nested schema](#nestedblock--aggregation_rule))
 - `metadata` (Block List) (Required) Standard clusterRole's metadata. Exactly one metadata block is required. More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#metadata (see [below for nested schema](#nestedblock--metadata))
-- `rule` (Block List) List of PolicyRules for this ClusterRole. Rules are only tracked when they are configured: for a ClusterRole with an `aggregation_rule` the Kubernetes controller manager owns the rules, so they are not read into state. (see [below for nested schema](#nestedblock--rule))
+- `rule` (Block List) List of PolicyRules for this ClusterRole. The `rule` blocks are authoritative: omitting them removes every rule from a ClusterRole that has some. For a ClusterRole with an `aggregation_rule` the Kubernetes controller manager owns the rules, so they are not read into state. (see [below for nested schema](#nestedblock--rule))
 
 ### Read-Only
 
@@ -71,14 +71,14 @@ Optional:
 
 Required:
 
-- `verbs` (Set of String) Verbs is a list of Verbs that apply to ALL the ResourceKinds and AttributeRestrictions contained in this rule. VerbAll represents all kinds.
+- `verbs` (List of String) Verbs is a list of Verbs that apply to ALL the ResourceKinds and AttributeRestrictions contained in this rule. VerbAll represents all kinds.
 
 Optional:
 
-- `api_groups` (Set of String) APIGroups is the name of the APIGroup that contains the resources. If multiple API groups are specified, any action requested against one of the enumerated resources in any API group will be allowed.
-- `non_resource_urls` (Set of String) NonResourceURLs is a set of partial urls that a user should have access to. *s are allowed, but only as the full, final step in the path Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding. Rules can either apply to API resources (such as "pods" or "secrets") or non-resource URL paths (such as "/api"), but not both.
-- `resource_names` (Set of String) ResourceNames is an optional white list of names that the rule applies to. An empty set means that everything is allowed.
-- `resources` (Set of String) Resources is a list of resources this rule applies to. ResourceAll represents all resources.
+- `api_groups` (List of String) APIGroups is the name of the APIGroup that contains the resources. If multiple API groups are specified, any action requested against one of the enumerated resources in any API group will be allowed.
+- `non_resource_urls` (List of String) NonResourceURLs is a set of partial urls that a user should have access to. *s are allowed, but only as the full, final step in the path Since non-resource URLs are not namespaced, this field is only applicable for ClusterRoles referenced from a ClusterRoleBinding. Rules can either apply to API resources (such as "pods" or "secrets") or non-resource URL paths (such as "/api"), but not both.
+- `resource_names` (List of String) ResourceNames is an optional white list of names that the rule applies to. An empty set means that everything is allowed.
+- `resources` (List of String) Resources is a list of resources this rule applies to. ResourceAll represents all resources.
 
 
 
@@ -125,7 +125,10 @@ resource "kubernetes_cluster_role_v1" "example" {
 
 ## Rules and aggregation
 
-Rules are tracked only when they are configured. For a ClusterRole with an
+`rule` blocks are authoritative: the ClusterRole holds exactly the rules configured.
+A configuration with no `rule` block removes every rule from a ClusterRole that has
+some, for example one imported or edited outside Terraform, so add the rules you want
+to keep before applying. For a ClusterRole with an
 `aggregation_rule`, the Kubernetes controller manager owns `.rules` and rewrites them
 from the selected ClusterRoles, so `rule` stays empty in state. `rule` blocks
 configured next to an `aggregation_rule` are still sent to the API but are never read
@@ -134,8 +137,9 @@ grant permissions to an aggregated role through a ClusterRole that the
 `aggregation_rule` selects.
 
 The `rule` attributes `api_groups`, `non_resource_urls`, `resource_names`, `resources`
-and `verbs` are sets, so element order is not significant. They must not contain
-`null` elements. Omitted rule attributes default to an empty set, and `api_groups`
+and `verbs` are lists, so element order is significant and index references such as
+`rule[0].verbs[0]` work. They must not contain
+`null` elements. Omitted rule attributes default to an empty list, and `api_groups`
 must contain at least one element when it is set. A rule that targets
 `non_resource_urls` omits `api_groups`.
 

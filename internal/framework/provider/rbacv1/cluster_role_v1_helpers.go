@@ -19,15 +19,15 @@ func expandClusterRoleRules(rules []ClusterRoleRuleModel) ([]rbacv1api.PolicyRul
 	result := make([]rbacv1api.PolicyRule, len(rules))
 
 	for i, rule := range rules {
-		apiGroups, diags := expandStringSet(rule.APIGroups)
+		apiGroups, diags := expandStringList(rule.APIGroups)
 		allDiags.Append(diags...)
-		nonResourceURLs, diags := expandStringSet(rule.NonResourceURLs)
+		nonResourceURLs, diags := expandStringList(rule.NonResourceURLs)
 		allDiags.Append(diags...)
-		resourceNames, diags := expandStringSet(rule.ResourceNames)
+		resourceNames, diags := expandStringList(rule.ResourceNames)
 		allDiags.Append(diags...)
-		resources, diags := expandStringSet(rule.Resources)
+		resources, diags := expandStringList(rule.Resources)
 		allDiags.Append(diags...)
-		verbs, diags := expandStringSet(rule.Verbs)
+		verbs, diags := expandStringList(rule.Verbs)
 		allDiags.Append(diags...)
 
 		result[i] = rbacv1api.PolicyRule{
@@ -46,15 +46,15 @@ func flattenClusterRoleRules(rules []rbacv1api.PolicyRule) ([]ClusterRoleRuleMod
 	result := make([]ClusterRoleRuleModel, len(rules))
 
 	for i, rule := range rules {
-		apiGroups, diags := flattenStringSet(rule.APIGroups)
+		apiGroups, diags := flattenStringList(rule.APIGroups)
 		allDiags.Append(diags...)
-		nonResourceURLs, diags := flattenStringSet(rule.NonResourceURLs)
+		nonResourceURLs, diags := flattenStringList(rule.NonResourceURLs)
 		allDiags.Append(diags...)
-		resourceNames, diags := flattenStringSet(rule.ResourceNames)
+		resourceNames, diags := flattenStringList(rule.ResourceNames)
 		allDiags.Append(diags...)
-		resources, diags := flattenStringSet(rule.Resources)
+		resources, diags := flattenStringList(rule.Resources)
 		allDiags.Append(diags...)
-		verbs, diags := flattenStringSet(rule.Verbs)
+		verbs, diags := flattenStringList(rule.Verbs)
 		allDiags.Append(diags...)
 
 		result[i] = ClusterRoleRuleModel{
@@ -66,6 +66,37 @@ func flattenClusterRoleRules(rules []rbacv1api.PolicyRule) ([]ClusterRoleRuleMod
 		}
 	}
 	return result, allDiags
+}
+
+// expandStringList mirrors expandStringSet for the ordered rule attributes, which stay lists
+// as in SDKv2. Null elements are rejected by the schema, so none reach this point.
+func expandStringList(list types.List) ([]string, diag.Diagnostics) {
+	if list.IsNull() || list.IsUnknown() {
+		return nil, nil
+	}
+
+	elements := list.Elements()
+	result := make([]string, 0, len(elements))
+	for _, element := range elements {
+		v, ok := element.(types.String)
+		if !ok {
+			return nil, diag.Diagnostics{diag.NewErrorDiagnostic(
+				"Unexpected List Element Type", "Expected a string element.",
+			)}
+		}
+		if !v.IsNull() && !v.IsUnknown() {
+			result = append(result, v.ValueString())
+		}
+	}
+	return result, nil
+}
+
+func flattenStringList(slice []string) (types.List, diag.Diagnostics) {
+	elements := make([]attr.Value, len(slice))
+	for i, v := range slice {
+		elements[i] = types.StringValue(v)
+	}
+	return types.ListValue(types.StringType, elements)
 }
 
 func clusterRoleRulesEqual(a, b []ClusterRoleRuleModel) bool {

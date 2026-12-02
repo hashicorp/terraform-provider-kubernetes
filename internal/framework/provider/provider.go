@@ -27,6 +27,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/networkingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/policyv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
 )
 
 // Ensure KubernetesProvider satisfies various provider interfaces.
@@ -230,6 +231,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		gatewaynetworkingv1.NewReferenceGrant,
 		gatewaynetworkingv1.NewGateway,
 		gatewaynetworkingv1.NewHTTPRoute,
+		schedulingv1.NewPriorityClassV1,
 	}
 }
 

@@ -15,10 +15,56 @@ description: |-
 
 {{tffile "examples/resources/priority_class_v1/example_1.tf"}}
 
+## Value limits
+
+`value` must fit in a signed 32-bit integer. The maximum for a user-defined
+PriorityClass is `1000000000`. Higher values are reserved for built-in system classes.
+
+If you manage an imported built-in class above that limit, set `metadata.name` to
+its existing name (for example, `system-node-critical`). An empty `metadata {}`
+block fails validation even if the name is already in state. Adding the existing
+name does not require re-import or replacement.
+
+## Metadata and upgrades
+
+Set either `name` or `generate_name` in `metadata`, not both. Label and annotation
+values must be non-null strings; omit an entry to remove it.
+
+After upgrading from SDKv2, the first plan may show a one-time in-place update for
+`labels` or `annotations`: `null` to `{}` if you explicitly configure an empty map,
+or `{}` to `null` if you omit a map that SDKv2 stored as empty after a refresh.
+Neither change replaces the priority class.
+
+With Terraform 1.8 or later, migrate the deprecated resource name without recreating
+the priority class:
+
+```terraform
+moved {
+  from = kubernetes_priority_class.example
+  to   = kubernetes_priority_class_v1.example
+}
+```
+
+Change the corresponding resource declaration to `kubernetes_priority_class_v1` and
+retain its configuration.
+
 ## Import
 
 Priority Class can be imported using its name, e.g.
 
 ```
 $ terraform import kubernetes_priority_class_v1.example terraform-example
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_priority_class_v1.example
+  identity = {
+    api_version = "scheduling.k8s.io/v1"
+    kind        = "PriorityClass"
+    name        = "terraform-example"
+  }
+}
 ```

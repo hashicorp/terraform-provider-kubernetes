@@ -30,12 +30,8 @@ func (c *ConfigMapV1) Create(ctx context.Context, req resource.CreateRequest, re
 		return
 	}
 
-	clients, _, metaDiags := c.sdkv2Meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := c.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -43,9 +39,9 @@ func (c *ConfigMapV1) Create(ctx context.Context, req resource.CreateRequest, re
 
 	metadata, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
 	resp.Diagnostics.Append(diags...)
-	data, diags := expandStringMap(ctx, plan.Data)
+	data, diags := configMapExpandStringMap(ctx, plan.Data)
 	resp.Diagnostics.Append(diags...)
-	binaryData, diags := expandBase64Map(ctx, plan.BinaryData)
+	binaryData, diags := configMapExpandBase64Map(ctx, plan.BinaryData)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -89,12 +85,9 @@ func (c *ConfigMapV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 		return
 	}
 
-	clients, filters, metaDiags := c.sdkv2Meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := c.SDKv2Meta().(kubernetes.KubeClientsets)
+	metaFilters := meta.(kubernetes.MetadataFilters)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -128,11 +121,11 @@ func (c *ConfigMapV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 	// Prior state is the filtering reference. On import it is empty, which is the correct
 	// baseline: nothing was declared, so nothing is exempt from filtering.
 	metadata, diags := common.FlattenNamespacedMetadata(ctx, cfgMap.ObjectMeta, state.Metadata,
-		filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
+		metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())
 	resp.Diagnostics.Append(diags...)
-	data, diags := flattenStringMap(ctx, cfgMap.Data, state.Data)
+	data, diags := configMapFlattenStringMap(ctx, cfgMap.Data, state.Data)
 	resp.Diagnostics.Append(diags...)
-	binaryData, diags := flattenBase64Map(ctx, cfgMap.BinaryData, state.BinaryData)
+	binaryData, diags := configMapFlattenBase64Map(ctx, cfgMap.BinaryData, state.BinaryData)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -164,12 +157,8 @@ func (c *ConfigMapV1) Update(ctx context.Context, req resource.UpdateRequest, re
 		return
 	}
 
-	clients, _, metaDiags := c.sdkv2Meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := c.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -177,11 +166,11 @@ func (c *ConfigMapV1) Update(ctx context.Context, req resource.UpdateRequest, re
 
 	ops := common.BaseMetadataPatchOps("/metadata/", state.Metadata[0].MetadataBase, plan.Metadata[0].MetadataBase)
 
-	if !mapsEquivalent(state.BinaryData, plan.BinaryData) {
+	if !configMapMapsEquivalent(state.BinaryData, plan.BinaryData) {
 		ops = append(ops, kubernetes.DiffStringMap("/binaryData/",
 			common.ExpandMapForPatch(state.BinaryData), common.ExpandMapForPatch(plan.BinaryData))...)
 	}
-	if !mapsEquivalent(state.Data, plan.Data) {
+	if !configMapMapsEquivalent(state.Data, plan.Data) {
 		ops = append(ops, kubernetes.DiffStringMap("/data/",
 			common.ExpandMapForPatch(state.Data), common.ExpandMapForPatch(plan.Data))...)
 	}
@@ -239,12 +228,8 @@ func (c *ConfigMapV1) Delete(ctx context.Context, req resource.DeleteRequest, re
 		return
 	}
 
-	clients, _, metaDiags := c.sdkv2Meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := c.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return

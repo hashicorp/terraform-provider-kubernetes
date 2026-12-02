@@ -7,11 +7,11 @@
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_config_map_v1`: `null` is no longer accepted as a value in `metadata.labels`, `metadata.annotations`, `data` or `binary_data`. Earlier versions accepted it and silently dropped the entry.
+`resource/kubernetes_config_map_v1`: `null` is no longer accepted as a value in `metadata.labels`, `metadata.annotations`, `data` or `binary_data`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported.
 ```
 
 ```release-note:note
-`resource/kubernetes_config_map_v1`: Import IDs require a non-empty namespace and name.
+`resource/kubernetes_config_map_v1`: Import IDs require a non-empty namespace and name, and identity imports require a non-empty `name`.
 ```
 
 ```release-note:note

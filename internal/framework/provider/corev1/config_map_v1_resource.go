@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -41,8 +40,6 @@ const (
 )
 
 type ConfigMapV1 struct {
-	// SDKv2Meta must stay func() any: that is the concrete type stored in ProviderData by
-	// internal/framework/provider/provider_configure.go. Assert the *result* — see sdkv2Meta().
 	SDKv2Meta func() any
 }
 
@@ -60,19 +57,8 @@ func (c *ConfigMapV1) Configure(_ context.Context, req resource.ConfigureRequest
 	if req.ProviderData == nil {
 		return
 	}
-	sdkv2Meta, ok := req.ProviderData.(func() any)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected provider data",
-			fmt.Sprintf("Expected func() any, got %T. This is a bug in the provider.", req.ProviderData),
-		)
-		return
-	}
-	c.SDKv2Meta = sdkv2Meta
-}
 
-func (c *ConfigMapV1) sdkv2Meta() (kubernetes.KubeClientsets, kubernetes.MetadataFilters, diag.Diagnostics) {
-	return common.ResolveSDKv2Meta(c.SDKv2Meta)
+	c.SDKv2Meta = req.ProviderData.(func() any)
 }
 
 // ModifyPlan implements [resource.ResourceWithModifyPlan]. It ports the SDKv2
@@ -101,10 +87,10 @@ func (c *ConfigMapV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 		return
 	}
 
-	if !mapsEquivalent(state.Data, plan.Data) {
+	if !configMapMapsEquivalent(state.Data, plan.Data) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("data"))
 	}
-	if !mapsEquivalent(state.BinaryData, plan.BinaryData) {
+	if !configMapMapsEquivalent(state.BinaryData, plan.BinaryData) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("binary_data"))
 	}
 	if !plan.Immutable.IsUnknown() && plan.Immutable.ValueBool() != state.Immutable.ValueBool() {
@@ -133,7 +119,12 @@ func (c *ConfigMapV1) ImportState(ctx context.Context, req resource.ImportStateR
 		if namespace == "" {
 			namespace = metav1.NamespaceDefault
 		}
-		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: namespace, Name: identityData.Name.ValueString()})
+		name := identityData.Name.ValueString()
+		if name == "" {
+			resp.Diagnostics.AddError("invalid identity import", "Identity attribute \"name\" must not be empty.")
+			return
+		}
+		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: namespace, Name: name})
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)

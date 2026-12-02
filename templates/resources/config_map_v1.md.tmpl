@@ -15,6 +15,37 @@ description: |-
 
 {{tffile "examples/resources/config_map_v1/example_1.tf"}}
 
+## Immutable Config Maps
+
+Once `immutable = true` is in state, changing `data`, `binary_data` or `immutable`
+replaces the Config Map, because the Kubernetes API rejects those updates. Turning
+`immutable` on is an in-place update, and metadata changes stay in place.
+
+## Metadata and upgrades
+
+Exactly one `metadata` block is required. Set either `name` or `generate_name` in
+`metadata`, not both. Label, annotation, `data` and `binary_data` values must be
+non-null strings; omit an entry to remove it.
+
+Upgrading SDKv2 state preserves the Config Map and its `namespace/name` ID, including
+state from provider 2.36.0 and earlier, before resource identity was introduced.
+The first plan may show a one-time in-place update from `null` to `{}` for `labels`,
+`annotations`, `data` or `binary_data` if you explicitly configure an empty map. It
+does not replace the Config Map, even when it is immutable.
+
+With Terraform 1.8 or later, migrate the deprecated resource name without recreating
+the Config Map:
+
+```terraform
+moved {
+  from = kubernetes_config_map.example
+  to   = kubernetes_config_map_v1.example
+}
+```
+
+Change the corresponding resource declaration to `kubernetes_config_map_v1` and
+retain its configuration.
+
 ## Import
 
 Config Map can be imported using its namespace and name, e.g.
@@ -22,3 +53,21 @@ Config Map can be imported using its namespace and name, e.g.
 ```
 $ terraform import kubernetes_config_map_v1.example default/my-config
 ```
+
+With Terraform 1.12 or later, it can also be imported by resource identity. When
+`namespace` is omitted, `default` is used:
+
+```terraform
+import {
+  to = kubernetes_config_map_v1.example
+  identity = {
+    api_version = "v1"
+    kind        = "ConfigMap"
+    namespace   = "default"
+    name        = "my-config"
+  }
+}
+```
+
+To import a Config Map created with `generate_name`, configure `generate_name` with its
+original prefix and omit `name`; configuring `name` instead plans a replacement.

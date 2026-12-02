@@ -17,8 +17,8 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
-// expandStringMap converts a types.Map of strings into a Go map. Null and unknown give nil.
-func expandStringMap(ctx context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
+// configMapExpandStringMap converts a types.Map of strings into a Go map. Null and unknown give nil.
+func configMapExpandStringMap(ctx context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
 	if m.IsNull() || m.IsUnknown() {
 		return nil, nil
 	}
@@ -27,11 +27,11 @@ func expandStringMap(ctx context.Context, m types.Map) (map[string]string, diag.
 	return out, diags
 }
 
-// expandBase64Map is expandBase64MapToByteMap from kubernetes/structures.go. The schema
+// configMapExpandBase64Map is expandBase64MapToByteMap from kubernetes/structures.go. The schema
 // validator rejects invalid base64 first, so a failure here is reported rather than,
 // as in SDKv2, silently dropping the entry.
-func expandBase64Map(ctx context.Context, m types.Map) (map[string][]byte, diag.Diagnostics) {
-	strs, diags := expandStringMap(ctx, m)
+func configMapExpandBase64Map(ctx context.Context, m types.Map) (map[string][]byte, diag.Diagnostics) {
+	strs, diags := configMapExpandStringMap(ctx, m)
 	if diags.HasError() || strs == nil {
 		return nil, diags
 	}
@@ -47,10 +47,10 @@ func expandBase64Map(ctx context.Context, m types.Map) (map[string][]byte, diag.
 	return out, diags
 }
 
-// flattenStringMap converts an API map into state. An empty API map stays null when the
+// configMapFlattenStringMap converts an API map into state. An empty API map stays null when the
 // prior value was null, because data and binary_data are Optional without Computed: a
 // known {} there would be inconsistent with a null plan. A prior known {} is preserved.
-func flattenStringMap(ctx context.Context, in map[string]string, prior types.Map) (types.Map, diag.Diagnostics) {
+func configMapFlattenStringMap(ctx context.Context, in map[string]string, prior types.Map) (types.Map, diag.Diagnostics) {
 	if len(in) == 0 && prior.IsNull() {
 		return types.MapNull(types.StringType), nil
 	}
@@ -60,21 +60,21 @@ func flattenStringMap(ctx context.Context, in map[string]string, prior types.Map
 	return types.MapValueFrom(ctx, types.StringType, in)
 }
 
-// flattenBase64Map is flattenByteMapToBase64Map from kubernetes/structures.go with the
-// null/empty handling of flattenStringMap.
-func flattenBase64Map(ctx context.Context, in map[string][]byte, prior types.Map) (types.Map, diag.Diagnostics) {
+// configMapFlattenBase64Map is flattenByteMapToBase64Map from kubernetes/structures.go with the
+// null/empty handling of configMapFlattenStringMap.
+func configMapFlattenBase64Map(ctx context.Context, in map[string][]byte, prior types.Map) (types.Map, diag.Diagnostics) {
 	encoded := make(map[string]string, len(in))
 	for k, v := range in {
 		encoded[k] = base64.StdEncoding.EncodeToString(v)
 	}
-	return flattenStringMap(ctx, encoded, prior)
+	return configMapFlattenStringMap(ctx, encoded, prior)
 }
 
-// mapsEquivalent reports whether two maps carry the same content, treating null and an
+// configMapMapsEquivalent reports whether two maps carry the same content, treating null and an
 // empty map as equal. SDKv2 could not tell them apart, so state written by it holds null
 // where the configuration may say {}. Treating that as a change would patch needlessly and,
 // for an immutable ConfigMap, would plan a replacement.
-func mapsEquivalent(a, b types.Map) bool {
+func configMapMapsEquivalent(a, b types.Map) bool {
 	if a.IsUnknown() || b.IsUnknown() {
 		return a.IsUnknown() && b.IsUnknown()
 	}

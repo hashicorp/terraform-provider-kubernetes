@@ -7,8 +7,8 @@ import (
 	"context"
 	"encoding/base64"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/helpers/validatordiag"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
@@ -20,7 +20,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
-var _ validator.Map = base64MapValidator{}
+var _ validator.Map = configMapBase64Validator{}
 
 // Schema implements [resource.Resource].
 func (c *ConfigMapV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
@@ -37,7 +37,7 @@ func (c *ConfigMapV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Optional:    true,
 				Validators: []validator.Map{
 					mapvalidator.NoNullValues(),
-					base64MapValidator{},
+					configMapBase64Validator{},
 				},
 			},
 			"data": schema.MapAttribute{
@@ -47,7 +47,7 @@ func (c *ConfigMapV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				Validators:  []validator.Map{mapvalidator.NoNullValues()},
 			},
 			"immutable": schema.BoolAttribute{
-				Description: "Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated (only object metadata can be modified). If not set to true, the field can be modified at any time. Defaults to `false` if unset.",
+				Description: "Immutable, if set to true, ensures that data stored in the ConfigMap cannot be updated (only object metadata can be modified). If not set to true, the field can be modified at any time. Defaulted to nil.",
 				Optional:    true,
 				// Optional+Computed+Default is how the framework spells SDKv2's behaviour,
 				// where the state of an unset bool is false and Create always sent
@@ -70,20 +70,20 @@ func (c *ConfigMapV1) IdentitySchema(_ context.Context, _ resource.IdentitySchem
 	resp.IdentitySchema = common.NamespacedIdentitySchema()
 }
 
-// base64MapValidator ports validateBase64EncodedMap from kubernetes/validators.go: every
+// configMapBase64Validator ports validateBase64EncodedMap from kubernetes/validators.go: every
 // value must be standard base64. The offending value is deliberately not echoed, since
 // binary data can be sensitive.
-type base64MapValidator struct{}
+type configMapBase64Validator struct{}
 
-func (base64MapValidator) Description(ctx context.Context) string {
-	return base64MapValidator{}.MarkdownDescription(ctx)
+func (configMapBase64Validator) Description(ctx context.Context) string {
+	return configMapBase64Validator{}.MarkdownDescription(ctx)
 }
 
-func (base64MapValidator) MarkdownDescription(_ context.Context) string {
+func (configMapBase64Validator) MarkdownDescription(_ context.Context) string {
 	return "values must be base64-encoded strings"
 }
 
-func (base64MapValidator) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+func (configMapBase64Validator) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
@@ -93,11 +93,9 @@ func (base64MapValidator) ValidateMap(_ context.Context, req validator.MapReques
 			continue
 		}
 		if _, err := base64.StdEncoding.DecodeString(val.ValueString()); err != nil {
-			resp.Diagnostics.Append(diag.NewAttributeErrorDiagnostic(
-				req.Path.AtMapKey(k),
-				"Invalid Attribute Value",
-				"Attribute "+req.Path.AtMapKey(k).String()+" must be a base64-encoded string.",
-			))
+			// The value is not echoed: binary data can be sensitive.
+			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
+				req.Path.AtMapKey(k), "must be a base64-encoded string", "(value hidden)"))
 		}
 	}
 }

@@ -13,20 +13,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"strings"
 	"sync"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
-	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -36,6 +32,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	k8sv1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -130,173 +127,6 @@ const storedConfigMap = `{
 	"immutable":false
 }`
 
-func TestConfigMapSchema(t *testing.T) {
-	s := configMapSchema(t).Schema
-
-	if diags := s.ValidateImplementation(context.Background()); diags.HasError() {
-		t.Fatal(diags)
-	}
-
-	// data, binary_data: Optional only. Computed would turn "unset" into a known value.
-	for _, name := range []string{"data", "binary_data"} {
-		a := s.Attributes[name]
-		if !a.IsOptional() || a.IsRequired() || a.IsComputed() {
-			t.Errorf("%s must be Optional and not Computed", name)
-		}
-	}
-	// immutable: Optional+Computed+Default(false) — SDKv2 stored an unset bool as false.
-	im := s.Attributes["immutable"]
-	if !im.IsOptional() || !im.IsComputed() {
-		t.Error("immutable must be Optional+Computed")
-	}
-	if !s.Attributes["id"].IsComputed() {
-		t.Error("id must be Computed")
-	}
-
-	meta, ok := s.Blocks["metadata"]
-	if !ok {
-		t.Fatal("metadata block missing")
-	}
-	for _, name := range []string{"name", "generate_name", "namespace", "labels", "annotations", "uid", "resource_version", "generation"} {
-		if _, ok := meta.GetNestedObject().GetAttributes()[name]; !ok {
-			t.Errorf("metadata.%s missing", name)
-		}
-	}
-	if !meta.GetNestedObject().GetAttributes()["namespace"].IsComputed() {
-		t.Error("metadata.namespace must be Optional+Computed with default \"default\"")
-	}
-}
-
-func TestConfigMapIdentitySchema(t *testing.T) {
-	var resp frameworkresource.IdentitySchemaResponse
-	(&corev1.ConfigMapV1{}).IdentitySchema(context.Background(), frameworkresource.IdentitySchemaRequest{}, &resp)
-	if resp.IdentitySchema.Version != 1 {
-		t.Fatalf("identity version = %d; must stay 1 to match SDKv2", resp.IdentitySchema.Version)
-	}
-	ns, ok := resp.IdentitySchema.Attributes["namespace"].(identityschema.StringAttribute)
-	if !ok || !ns.OptionalForImport || ns.RequiredForImport {
-		t.Error("namespace must be OptionalForImport")
-	}
-	for _, n := range []string{"name", "kind", "api_version"} {
-		a, ok := resp.IdentitySchema.Attributes[n].(identityschema.StringAttribute)
-		if !ok || !a.RequiredForImport {
-			t.Errorf("%s must be RequiredForImport", n)
-		}
-	}
-}
-
-func TestConfigMapType(t *testing.T) {
-	var resp frameworkresource.MetadataResponse
-	(&corev1.ConfigMapV1{}).Metadata(context.Background(), frameworkresource.MetadataRequest{ProviderTypeName: "kubernetes"}, &resp)
-	if resp.TypeName != "kubernetes_config_map_v1" {
-		t.Fatalf("type name = %q", resp.TypeName)
-	}
-}
-
-func TestConfigMapConfigure(t *testing.T) {
-	r := &corev1.ConfigMapV1{}
-	var resp frameworkresource.ConfigureResponse
-	r.Configure(context.Background(), frameworkresource.ConfigureRequest{ProviderData: "wrong"}, &resp)
-	if !resp.Diagnostics.HasError() {
-		t.Fatal("wrong ProviderData type must be a diagnostic, not a panic")
-	}
-	resp = frameworkresource.ConfigureResponse{}
-	r.Configure(context.Background(), frameworkresource.ConfigureRequest{}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal("nil ProviderData must be tolerated")
-	}
-}
-
-func TestConfigMapBase64Validator(t *testing.T) {
-	s := configMapSchema(t).Schema
-	binaryAttr := s.Attributes["binary_data"]
-	mapAttr, ok := binaryAttr.(interface{ MapValidators() []validator.Map })
-	if !ok {
-		t.Fatal("binary_data has no map validators")
-	}
-	cases := []struct {
-		name    string
-		val     types.Map
-		wantErr bool
-	}{
-		{"valid", types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringValue("aGVsbG8=")}), false},
-		{"empty", types.MapValueMust(types.StringType, map[string]attr.Value{}), false},
-		{"invalid", types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringValue("not base64!")}), true},
-		{"null map", types.MapNull(types.StringType), false},
-		{"unknown map", types.MapUnknown(types.StringType), false},
-		{"unknown element", types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringUnknown()}), false},
-		{"null element", types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringNull()}), true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var diagErr bool
-			for _, v := range mapAttr.MapValidators() {
-				resp := &validator.MapResponse{}
-				v.ValidateMap(context.Background(), validator.MapRequest{ConfigValue: tc.val}, resp)
-				diagErr = diagErr || resp.Diagnostics.HasError()
-			}
-			if diagErr != tc.wantErr {
-				t.Fatalf("error = %v, want %v", diagErr, tc.wantErr)
-			}
-		})
-	}
-}
-
-func TestConfigMapModifyPlanImmutable(t *testing.T) {
-	ctx := context.Background()
-	s := configMapSchema(t).Schema
-	r := &corev1.ConfigMapV1{}
-
-	build := func(immutable bool, data, binary string) tfsdk.State {
-		return configMapState(t, `{
-			"id":"team/cfg",
-			"metadata":[{"name":"cfg","namespace":"team","uid":"u","resource_version":"1","generation":0,"labels":null,"annotations":null,"generate_name":null}],
-			"data":`+data+`,"binary_data":`+binary+`,"immutable":`+map[bool]string{true: "true", false: "false"}[immutable]+`}`)
-	}
-
-	for _, tc := range []struct {
-		name         string
-		state, plan  tfsdk.State
-		wantReplaced []string
-	}{
-		{"mutable data change updates in place", build(false, `{"a":"1"}`, `null`), build(false, `{"a":"2"}`, `null`), nil},
-		{"immutable, unchanged", build(true, `{"a":"1"}`, `null`), build(true, `{"a":"1"}`, `null`), nil},
-		{"immutable, data changed replaces", build(true, `{"a":"1"}`, `null`), build(true, `{"a":"2"}`, `null`), []string{"data"}},
-		{"immutable, binary_data changed replaces", build(true, `null`, `{"a":"aGk="}`), build(true, `null`, `{"a":"Ynll"}`), []string{"binary_data"}},
-		{"immutable, true to false replaces", build(true, `{"a":"1"}`, `null`), build(false, `{"a":"1"}`, `null`), []string{"immutable"}},
-		{"turning immutable on is an in-place update", build(false, `{"a":"1"}`, `null`), build(true, `{"a":"1"}`, `null`), nil},
-		// SDKv2 cannot tell null from {}; replacing for that would destroy untouched data.
-		{"immutable, null vs {} is not a change", build(true, `null`, `null`), build(true, `{}`, `{}`), nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := &frameworkresource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: tc.plan.Raw}}
-			r.ModifyPlan(ctx, frameworkresource.ModifyPlanRequest{
-				State: tc.state, Plan: tfsdk.Plan{Schema: s, Raw: tc.plan.Raw}, Config: tfsdk.Config{Schema: s, Raw: tc.plan.Raw},
-			}, resp)
-			if resp.Diagnostics.HasError() {
-				t.Fatal(resp.Diagnostics)
-			}
-			var got []string
-			for _, p := range resp.RequiresReplace {
-				got = append(got, p.String())
-			}
-			if strings.Join(got, ",") != strings.Join(tc.wantReplaced, ",") {
-				t.Fatalf("RequiresReplace = %v, want %v", got, tc.wantReplaced)
-			}
-		})
-	}
-
-	t.Run("create and destroy are ignored", func(t *testing.T) {
-		null := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-		resp := &frameworkresource.ModifyPlanResponse{}
-		r.ModifyPlan(ctx, frameworkresource.ModifyPlanRequest{State: null, Plan: tfsdk.Plan{Schema: s, Raw: build(false, `null`, `null`).Raw}}, resp)
-		r.ModifyPlan(ctx, frameworkresource.ModifyPlanRequest{State: build(true, `null`, `null`), Plan: tfsdk.Plan{Schema: s, Raw: null.Raw}}, resp)
-		if resp.Diagnostics.HasError() || len(resp.RequiresReplace) != 0 {
-			t.Fatalf("unexpected result: %v %v", resp.Diagnostics, resp.RequiresReplace)
-		}
-	})
-}
-
 // upgradedPreIdentity returns the identity the framework holds for state written before
 // ConfigMap had identity (provider 2.36.0 and older), produced by the resource's own
 // UpgradeIdentity. It is a known object whose attributes are all null, so Raw.IsNull() is
@@ -324,6 +154,10 @@ func upgradedPreIdentity(t *testing.T) tfsdk.ResourceIdentity {
 // fully null identity. So Read must build one both when Terraform sent none (before 1.12)
 // and when state was upgraded from a pre-identity SDKv2 release, and must keep an identity
 // that is already set. Any other API error must leave state and identity untouched.
+//
+// This is a unit test because a null identity is only sent by Terraform before 1.12, which
+// the acceptance tests on current Terraform cannot reach. The upgraded pre-identity case is
+// also covered end to end by TestAccConfigMapV1_UpgradeFromSDKV2PreIdentity_disappears.
 func TestConfigMapReadMissingAndErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
@@ -375,300 +209,6 @@ func TestConfigMapReadMissingAndErrors(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestConfigMapReadInvalidID(t *testing.T) {
-	for _, id := range []string{"cfg", "/cfg", "team/", "a/b/c"} {
-		t.Run(id, func(t *testing.T) {
-			r, reqs := configMapServer(t, http.StatusOK, nil)
-			state := configMapState(t, strings.Replace(storedConfigMap, `"id":"team/cfg"`, `"id":"`+id+`"`, 1))
-			identity := nullIdentity(t)
-			resp := frameworkresource.ReadResponse{State: state, Identity: &identity}
-			r.Read(context.Background(), frameworkresource.ReadRequest{State: state, Identity: &identity}, &resp)
-			if !resp.Diagnostics.HasError() || len(reqs()) != 0 {
-				t.Fatalf("invalid ID %q must fail before any API call: %v", id, resp.Diagnostics)
-			}
-		})
-	}
-}
-
-// Read flattens what the API returns: base64 re-encoding of binaryData, immutable nil as
-// false, and empty maps staying null when prior state had null.
-func TestConfigMapReadFlatten(t *testing.T) {
-	ctx := context.Background()
-	body := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "cfg", "namespace": "team", "uid": "uid-2", "resourceVersion": "11"},
-		"data":     map[string]any{"one": "first"},
-		// "hello" -> aGVsbG8=
-		"binaryData": map[string]any{"bin": "aGVsbG8="},
-	}
-	r, _ := configMapServer(t, http.StatusOK, body)
-	state := configMapState(t, storedConfigMap)
-	identity := nullIdentity(t)
-	respIdentity := identity
-	resp := frameworkresource.ReadResponse{State: state, Identity: &respIdentity}
-	r.Read(ctx, frameworkresource.ReadRequest{State: state, Identity: &identity}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	var got corev1.ConfigMapV1Model
-	resp.Diagnostics.Append(resp.State.Get(ctx, &got)...)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	if got.ID.ValueString() != "team/cfg" || got.Immutable.ValueBool() {
-		t.Errorf("id/immutable wrong: %q %v", got.ID.ValueString(), got.Immutable)
-	}
-	if v := got.BinaryData.Elements()["bin"]; v == nil || v.(types.String).ValueString() != "aGVsbG8=" {
-		t.Errorf("binary_data must be re-encoded to base64, got %v", got.BinaryData)
-	}
-	if got.Metadata[0].Labels.IsNull() != true || got.Metadata[0].Annotations.IsNull() != true {
-		t.Errorf("empty labels/annotations must stay null when prior state was null")
-	}
-	if !got.Metadata[0].GenerateName.IsNull() {
-		t.Errorf("generate_name must stay null")
-	}
-}
-
-func TestConfigMapDeleteNotFoundIsSuccess(t *testing.T) {
-	r, reqs := configMapServer(t, http.StatusNotFound, statusBody(http.StatusNotFound))
-	resp := frameworkresource.DeleteResponse{}
-	r.Delete(context.Background(), frameworkresource.DeleteRequest{State: configMapState(t, storedConfigMap)}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatalf("deleting an already-absent ConfigMap must succeed: %v", resp.Diagnostics)
-	}
-	got := reqs()
-	if len(got) != 1 || got[0].Method != http.MethodDelete || got[0].Path != "/api/v1/namespaces/team/configmaps/cfg" {
-		t.Fatalf("unexpected requests: %+v", got)
-	}
-}
-
-func TestConfigMapDeleteErrorSurfaces(t *testing.T) {
-	r, _ := configMapServer(t, http.StatusForbidden, statusBody(http.StatusForbidden))
-	resp := frameworkresource.DeleteResponse{}
-	r.Delete(context.Background(), frameworkresource.DeleteRequest{State: configMapState(t, storedConfigMap)}, &resp)
-	if !resp.Diagnostics.HasError() {
-		t.Fatal("a non-NotFound delete failure must be reported")
-	}
-}
-
-// Update must send a JSON patch limited to what changed, and "add" for immutable.
-func TestConfigMapUpdatePatch(t *testing.T) {
-	ctx := context.Background()
-	s := configMapSchema(t).Schema
-	responseBody := map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "cfg", "namespace": "team", "uid": "uid-1", "resourceVersion": "12"},
-	}
-	r, reqs := configMapServer(t, http.StatusOK, responseBody)
-
-	state := configMapState(t, storedConfigMap)
-	plan := configMapState(t, `{
-		"id":"team/cfg",
-		"metadata":[{"name":"cfg","namespace":"team","uid":"uid-1","resource_version":"10","generation":0,"labels":null,"annotations":null,"generate_name":null}],
-		"data":{"one":"first","two":"second"},"binary_data":null,"immutable":true}`)
-
-	identity := nullIdentity(t)
-	resp := frameworkresource.UpdateResponse{State: state, Identity: &identity}
-	r.Update(ctx, frameworkresource.UpdateRequest{
-		State: state, Plan: tfsdk.Plan{Schema: s, Raw: plan.Raw},
-	}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-
-	got := reqs()
-	if len(got) != 1 || got[0].Method != http.MethodPatch || got[0].ContentType != "application/json-patch+json" {
-		t.Fatalf("expected one JSON patch, got %+v", got)
-	}
-	var ops []map[string]any
-	if err := json.Unmarshal([]byte(got[0].Body), &ops); err != nil {
-		t.Fatal(err)
-	}
-	var sawData, sawImmutable bool
-	for _, op := range ops {
-		switch p := op["path"].(string); {
-		case strings.HasPrefix(p, "/data"):
-			sawData = true
-		case p == "/immutable":
-			sawImmutable = true
-			if op["op"] != "add" || op["value"] != true {
-				t.Errorf("immutable op = %v", op)
-			}
-		default:
-			t.Errorf("unexpected patch op: %v", op)
-		}
-	}
-	if !sawData || !sawImmutable {
-		t.Fatalf("patch missing data or immutable: %s", got[0].Body)
-	}
-}
-
-// With nothing to change on the API (null -> {} only), Update must GET rather than send an
-// empty patch, and must still resolve computed metadata.
-func TestConfigMapUpdateNoOpReadsInsteadOfPatching(t *testing.T) {
-	ctx := context.Background()
-	s := configMapSchema(t).Schema
-	r, reqs := configMapServer(t, http.StatusOK, map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "cfg", "namespace": "team", "uid": "uid-1", "resourceVersion": "10"},
-		"data":     map[string]any{"one": "first"},
-	})
-	state := configMapState(t, storedConfigMap)
-	plan := configMapState(t, strings.Replace(storedConfigMap, `"binary_data":null`, `"binary_data":{}`, 1))
-
-	identity := nullIdentity(t)
-	resp := frameworkresource.UpdateResponse{State: state, Identity: &identity}
-	r.Update(ctx, frameworkresource.UpdateRequest{State: state, Plan: tfsdk.Plan{Schema: s, Raw: plan.Raw}}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	got := reqs()
-	if len(got) != 1 || got[0].Method != http.MethodGet {
-		t.Fatalf("expected a single GET, got %+v", got)
-	}
-}
-
-func TestConfigMapCreateSendsImmutableFalseAndDecodesBinary(t *testing.T) {
-	ctx := context.Background()
-	s := configMapSchema(t).Schema
-	r, reqs := configMapServer(t, http.StatusCreated, map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": "cfg", "namespace": "team", "uid": "uid-1", "resourceVersion": "1"},
-	})
-	plan := configMapState(t, `{
-		"id":null,
-		"metadata":[{"name":"cfg","namespace":"team","uid":null,"resource_version":null,"generation":null,"labels":null,"annotations":null,"generate_name":null}],
-		"data":{"one":"first"},"binary_data":{"bin":"aGVsbG8="},"immutable":false}`)
-
-	identity := nullIdentity(t)
-	resp := frameworkresource.CreateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}, Identity: &identity}
-	r.Create(ctx, frameworkresource.CreateRequest{Plan: tfsdk.Plan{Schema: s, Raw: plan.Raw}}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	got := reqs()
-	if len(got) != 1 || got[0].Method != http.MethodPost || got[0].Path != "/api/v1/namespaces/team/configmaps" {
-		t.Fatalf("unexpected requests: %+v", got)
-	}
-	var sent map[string]any
-	if err := json.Unmarshal([]byte(got[0].Body), &sent); err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := sent["immutable"]; !ok || v != false {
-		t.Errorf("immutable=false must be sent explicitly, as SDKv2 did: %v", sent["immutable"])
-	}
-	// The API wire format base64-encodes []byte, so "aGVsbG8=" must come out unchanged,
-	// proving the provider decoded exactly once.
-	if bd, _ := sent["binaryData"].(map[string]any); bd["bin"] != "aGVsbG8=" {
-		t.Errorf("binaryData round trip wrong: %v", sent["binaryData"])
-	}
-	var created corev1.ConfigMapV1Model
-	resp.Diagnostics.Append(resp.State.Get(ctx, &created)...)
-	if resp.Diagnostics.HasError() || created.ID.ValueString() != "team/cfg" || created.Metadata[0].UID.ValueString() != "uid-1" {
-		t.Fatalf("state not populated from response: %#v %v", created, resp.Diagnostics)
-	}
-}
-
-func TestConfigMapImportState(t *testing.T) {
-	ctx := context.Background()
-	s := configMapSchema(t).Schema
-	r := &corev1.ConfigMapV1{}
-
-	t.Run("id", func(t *testing.T) {
-		resp := frameworkresource.ImportStateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}}
-		r.ImportState(ctx, frameworkresource.ImportStateRequest{ID: "team/cfg"}, &resp)
-		var id types.String
-		resp.Diagnostics.Append(resp.State.GetAttribute(ctx, path.Root("id"), &id)...)
-		if resp.Diagnostics.HasError() || id.ValueString() != "team/cfg" {
-			t.Fatalf("id = %q, %v", id.ValueString(), resp.Diagnostics)
-		}
-	})
-
-	identityFor := func(t *testing.T, id common.NamespacedResourceIdentity) *tfsdk.ResourceIdentity {
-		t.Helper()
-		ident := nullIdentity(t)
-		if d := ident.Set(ctx, id); d.HasError() {
-			t.Fatal(d)
-		}
-		return &ident
-	}
-
-	for _, tc := range []struct {
-		name      string
-		identity  common.NamespacedResourceIdentity
-		wantID    string
-		wantError bool
-	}{
-		{"identity", configMapIdentityValue("team", "cfg", "v1", "ConfigMap"), "team/cfg", false},
-		{"identity defaults namespace", configMapIdentityValue("", "cfg", "v1", "ConfigMap"), "default/cfg", false},
-		{"wrong kind", configMapIdentityValue("team", "cfg", "v1", "Secret"), "", true},
-		{"wrong api version", configMapIdentityValue("team", "cfg", "apps/v1", "ConfigMap"), "", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := frameworkresource.ImportStateResponse{State: tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}}
-			r.ImportState(ctx, frameworkresource.ImportStateRequest{Identity: identityFor(t, tc.identity)}, &resp)
-			if resp.Diagnostics.HasError() != tc.wantError {
-				t.Fatalf("diagnostics = %v, wantError %v", resp.Diagnostics, tc.wantError)
-			}
-			if tc.wantError {
-				return
-			}
-			var id types.String
-			resp.Diagnostics.Append(resp.State.GetAttribute(ctx, path.Root("id"), &id)...)
-			if id.ValueString() != tc.wantID {
-				t.Fatalf("id = %q, want %q", id.ValueString(), tc.wantID)
-			}
-		})
-	}
-}
-
-func TestConfigMapUpgradeIdentity(t *testing.T) {
-	ctx := context.Background()
-	r := &corev1.ConfigMapV1{}
-	upgrader, ok := r.UpgradeIdentity(ctx)[0]
-	if !ok {
-		t.Fatal("missing version 0 upgrader")
-	}
-	schema := common.NamespacedIdentitySchema()
-	for _, tc := range []struct {
-		name, raw string
-		wantError bool
-	}{
-		{name: "preIdentity"},
-		{name: "stored", raw: `{"name":"cfg","namespace":"team"}`},
-		{name: "invalidJSON", raw: `{`, wantError: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := frameworkresource.UpgradeIdentityRequest{}
-			if tc.raw != "" {
-				req.RawIdentity = &tfprotov6.RawState{JSON: []byte(tc.raw)}
-			}
-			resp := frameworkresource.UpgradeIdentityResponse{Identity: &tfsdk.ResourceIdentity{
-				Schema: schema, Raw: tftypes.NewValue(schema.Type().TerraformType(ctx), nil),
-			}}
-			upgrader.IdentityUpgrader(ctx, req, &resp)
-			if resp.Diagnostics.HasError() != tc.wantError {
-				t.Fatalf("diagnostics: %v", resp.Diagnostics)
-			}
-			if tc.wantError {
-				return
-			}
-			var got common.NamespacedResourceIdentity
-			if d := resp.Identity.Get(ctx, &got); d.HasError() {
-				t.Fatal(d)
-			}
-			if tc.raw == "" {
-				if !got.Name.IsNull() || !got.Namespace.IsNull() || !got.Kind.IsNull() || !got.APIVersion.IsNull() {
-					t.Fatalf("pre-identity state must stay null until Read: %#v", got)
-				}
-			} else if got.Name.ValueString() != "cfg" || got.Namespace.ValueString() != "team" ||
-				got.Kind.ValueString() != "ConfigMap" || got.APIVersion.ValueString() != "v1" {
-				t.Fatalf("incorrect upgraded identity: %#v", got)
-			}
-		})
 	}
 }
 
@@ -755,17 +295,6 @@ func testAccCheckKubernetesConfigMapV1Exists(n string, obj *k8sv1.ConfigMap) res
 	}
 }
 
-// testAccCheckConfigMapNotRecreated fails if the ConfigMap was replaced rather than updated
-// in place. UID is stable for an object's lifetime, so a change means delete+create.
-func testAccCheckConfigMapNotRecreated(before, after *k8sv1.ConfigMap) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if before.UID != after.UID {
-			return fmt.Errorf("config map was recreated: uid %s -> %s", before.UID, after.UID)
-		}
-		return nil
-	}
-}
-
 // testAccConfigMapFixtureDir is the absolute path of kubernetes/test-fixtures. Absolute
 // because Terraform resolves filebase64 against its own working directory, not the
 // package under test.
@@ -778,17 +307,62 @@ func testAccConfigMapFixtureDir(t *testing.T) string {
 	return dir
 }
 
+// TestAccConfigMapV1_basic starts from the required fields only, moves to every field except
+// generate_name, and then changes the mutable fields in later steps. Every update is in place
+// (same uid), and an import after each step shows the API holds what state says. It carries
+// the steps and assertions of the SDKv2 TestAccKubernetesConfigMapV1_basic it replaces
+// (_emptyData, _basic, _modified, _noData).
 func TestAccConfigMapV1_basic(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	expectUpdate := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+		},
+	}
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
 		Steps: []resource.TestStep{
+			// Required fields only: omitted maps are null, not {}.
 			{
-				Config: testAccConfigMapV1Config_emptyData(name),
+				Config: testAccConfigMapV1Config_noData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+					statecheck.ExpectKnownValue(configMapResourceName,
+						tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(configMapResourceName,
+						tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(configMapResourceName, tfjsonpath.New("data"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(configMapResourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
+					resource.TestCheckResourceAttr(configMapResourceName, "id", "default/"+name),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.namespace", "default"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+					testAccCheckConfigMapV1Data(&conf, map[string]string{}),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			// SDKv2 step 1: metadata maps and an explicit empty data map.
+			{
+				Config:           testAccConfigMapV1Config_emptyData(name),
+				ConfigPlanChecks: expectUpdate,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.%", "2"),
@@ -799,7 +373,6 @@ func TestAccConfigMapV1_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelTwo", "two"),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelThree", "three"),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
-					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.namespace", "default"),
 					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.generation"),
 					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.resource_version"),
 					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.uid"),
@@ -808,28 +381,72 @@ func TestAccConfigMapV1_basic(t *testing.T) {
 				),
 			},
 			{
-				Config: testAccConfigMapV1Config_basic(name),
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			// SDKv2 step 3: data added.
+			{
+				Config:           testAccConfigMapV1Config_basic(name),
+				ConfigPlanChecks: expectUpdate,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelThree", "three"),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.uid"),
 					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "2"),
 					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
 					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "second"),
 					testAccCheckConfigMapV1Data(&conf, map[string]string{"one": "first", "two": "second"}),
 				),
 			},
-			// Imported against the non-empty config: import cannot know whether `data` was
-			// written as {} or omitted, so it reads an empty map back as null.
 			{
-				ResourceName:            configMapResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			// Every field except generate_name.
+			{
+				Config:           testAccConfigMapV1Config_all(name),
+				ConfigPlanChecks: expectUpdate,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.namespace", "default"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.raw", "UmF3IGRhdGE="),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+				),
 			},
 			{
-				Config: testAccConfigMapV1Config_modified(name),
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			// SDKv2 step 4: a key added and a key removed in each map; binary_data removed.
+			{
+				Config:           testAccConfigMapV1Config_modified(name),
+				ConfigPlanChecks: expectUpdate,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+					statecheck.ExpectKnownValue(configMapResourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.%", "2"),
@@ -838,32 +455,47 @@ func TestAccConfigMapV1_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.%", "2"),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelOne", "one"),
 					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.uid"),
 					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "3"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "second"),
 					resource.TestCheckResourceAttr(configMapResourceName, "data.nine", "ninth"),
 					testAccCheckConfigMapV1Data(&conf, map[string]string{"one": "first", "two": "second", "nine": "ninth"}),
 				),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
-					},
-				},
 			},
-			// Everything optional removed: omitted maps are null, not {}.
 			{
-				Config: testAccConfigMapV1Config_noData(name),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
-					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
-					resource.TestCheckNoResourceAttr(configMapResourceName, "data.%"),
-					testAccCheckConfigMapV1Data(&conf, map[string]string{}),
-				),
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			// SDKv2 step 5: back to the required fields; every map returns to null.
+			{
+				Config:           testAccConfigMapV1Config_noData(name),
+				ConfigPlanChecks: expectUpdate,
 				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
 					statecheck.ExpectKnownValue(configMapResourceName,
 						tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(configMapResourceName,
 						tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(configMapResourceName, tfjsonpath.New("data"), knownvalue.Null()),
 				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(configMapResourceName, "metadata.0.uid"),
+					testAccCheckConfigMapV1Data(&conf, map[string]string{}),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -946,10 +578,9 @@ func TestAccConfigMapV1_generatedName(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:            configMapResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			// A server-assigned name must not make the next plan replace the object.
 			{
@@ -980,8 +611,12 @@ func TestAccConfigMapV1_nameAndGenerateNameConflict(t *testing.T) {
 	})
 }
 
+// TestAccConfigMapV1_immutable ports the SDKv2 TestAccKubernetesConfigMap_immutable steps
+// and assertions, then adds the transitions SDKv2 never tested. Once the object is immutable
+// in state, any change to data, binary_data or immutable replaces it, as in SDKv2's
+// CustomizeDiff; turning immutable on is decided by the prior value, so it is an update.
 func TestAccConfigMapV1_immutable(t *testing.T) {
-	var before, after k8sv1.ConfigMap
+	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -989,46 +624,79 @@ func TestAccConfigMapV1_immutable(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
 		Steps: []resource.TestStep{
+			// SDKv2: create with immutable set to true.
 			{
 				Config: testAccConfigMapV1Config_immutable(name, true, "second"),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &before),
-					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
 					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "second"),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
 				),
 			},
-			// The API server rejects changes to an immutable ConfigMap, so every one of
-			// these replaces it, as in SDKv2.
+			// SDKv2: change immutable to false, which replaces the object.
 			{
-				Config: testAccConfigMapV1Config_immutable(name, true, "third"),
+				Config: testAccConfigMapV1Config_immutable(name, false, "second"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionDestroyBeforeCreate),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &after),
-					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "third"),
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "second"),
 				),
 			},
+			// SDKv2: update data while immutable is false, in place.
 			{
 				Config: testAccConfigMapV1Config_immutable(name, false, "third"),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionDestroyBeforeCreate),
-					},
-				},
-				Check: resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
-			},
-			// Mutable again: ordinary in-place update.
-			{
-				Config: testAccConfigMapV1Config_immutable(name, false, "fourth"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
 					},
 				},
-				Check: resource.TestCheckResourceAttr(configMapResourceName, "data.two", "fourth"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "third"),
+				),
+			},
+			// Turning immutable back on: the prior value is false, so this is an update.
+			{
+				Config: testAccConfigMapV1Config_immutable(name, true, "third"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
+			},
+			// A data change on an immutable object replaces it.
+			{
+				Config: testAccConfigMapV1Config_immutable(name, true, "fourth"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.two", "fourth"),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -1037,8 +705,9 @@ func TestAccConfigMapV1_immutable(t *testing.T) {
 // Turning immutable on is an ordinary update, because replacement is decided by the
 // *prior* value. Only afterwards does the object become fixed.
 func TestAccConfigMapV1_enableImmutable(t *testing.T) {
-	var before, after k8sv1.ConfigMap
+	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -1047,7 +716,9 @@ func TestAccConfigMapV1_enableImmutable(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccConfigMapV1Config_immutable(name, false, "second"),
-				Check:  testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &before),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
 			},
 			{
 				Config: testAccConfigMapV1Config_immutable(name, true, "second"),
@@ -1056,12 +727,14 @@ func TestAccConfigMapV1_enableImmutable(t *testing.T) {
 						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
 					},
 				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &after),
-					testAccCheckConfigMapNotRecreated(&before, &after),
+					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
 					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
 					func(*terraform.State) error {
-						if after.Immutable == nil || !*after.Immutable {
+						if conf.Immutable == nil || !*conf.Immutable {
 							return fmt.Errorf("API object is not immutable")
 						}
 						return nil
@@ -1074,8 +747,8 @@ func TestAccConfigMapV1_enableImmutable(t *testing.T) {
 
 // Metadata is the one thing that stays mutable on an immutable ConfigMap.
 func TestAccConfigMapV1_immutableMetadataUpdatesInPlace(t *testing.T) {
-	var before, after k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -1084,7 +757,9 @@ func TestAccConfigMapV1_immutableMetadataUpdatesInPlace(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccConfigMapV1Config_immutable(name, true, "second"),
-				Check:  testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &before),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
 			},
 			{
 				Config: testAccConfigMapV1Config_immutableChangedLabel(name),
@@ -1093,11 +768,38 @@ func TestAccConfigMapV1_immutableMetadataUpdatesInPlace(t *testing.T) {
 						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
 					},
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &after),
-					testAccCheckConfigMapNotRecreated(&before, &after),
-					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelOne", "changed"),
-				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.TestLabelOne", "changed"),
+			},
+		},
+	})
+}
+
+// A binary_data change on an immutable ConfigMap replaces it, like a data change.
+func TestAccConfigMapV1_immutableBinaryDataRequiresReplace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_immutableBinaryData(name, "first")
+	configUpdated := testAccConfigMapV1Config_immutableBinaryData(name, "second")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
+			},
+			{
+				Config: configUpdated,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
 			},
 		},
 	})
@@ -1121,10 +823,9 @@ func TestAccConfigMapV1_namespace(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:            configMapResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -1263,6 +964,468 @@ func TestAccConfigMapV1_drift(t *testing.T) {
 					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
 					testAccCheckConfigMapV1Data(&conf, map[string]string{"one": "first", "two": "second"}),
 				),
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_completeName sets every attribute with name, then updates every mutable
+// one in place. The annotation key contains "/", so the update exercises JSON Pointer
+// escaping in the per-key patch.
+func TestAccConfigMapV1_completeName(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_completeName(name)
+	configUpdated := testAccConfigMapV1Config_completeNameUpdated(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(configMapResourceName, "id", "default/"+name),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.namespace", "default"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.environment", "test"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.example.com/note", "complete"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.raw", "Y29tcGxldGU="),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: configUpdated,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.environment", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.example.com/note", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.raw", "dXBkYXRlZA=="),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_completeGenerateName sets every attribute with generate_name, then
+// updates every mutable one. The server-assigned name must stay known in the update plan.
+func TestAccConfigMapV1_completeGenerateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-acc-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_completeGenerateName(prefix)
+	configUpdated := testAccConfigMapV1Config_completeGenerateNameUpdated(prefix)
+	namePattern := regexp.MustCompile("^" + prefix)
+	nameMatchesPrefix := knownvalue.StringRegexp(namePattern)
+	idMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^default/" + prefix))
+	namePath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("name")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr(configMapResourceName, "metadata.0.name", namePattern),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.generate_name", prefix),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.namespace", "default"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.environment", "test"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.example.com/note", "complete"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.raw", "Y29tcGxldGU="),
+					resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: configUpdated,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(configMapResourceName, tfjsonpath.New("id"), idMatchesPrefix),
+						plancheck.ExpectKnownValue(configMapResourceName, namePath, nameMatchesPrefix),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.environment", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.example.com/note", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "data.one", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.raw", "dXBkYXRlZA=="),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_ignoreMetadata verifies the provider-level ignore_annotations and
+// ignore_labels, which need the muxed server so the provider block is honoured:
+//   - an annotation and a label added outside Terraform, whose keys match the patterns, do
+//     not show as drift, and survive the next update on the live object; and
+//   - an annotation and a label configured in Terraform stay managed even though their keys
+//     match the same patterns.
+func TestAccConfigMapV1_ignoreMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_ignoreMetadata(name)
+	configUpdated := testAccConfigMapV1Config_ignoreMetadataUpdated(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccConfigMapMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				PreConfig: func() { testAccConfigMapV1InjectExternalMetadata(t, name) },
+				Config:    config,
+				PlanOnly:  true,
+			},
+			{
+				Config: configUpdated,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.annotations.external.io/managed", "updated"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.%", "1"),
+					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.external.io/managed", "updated"),
+					testAccCheckConfigMapV1ExternalMetadataKept(name),
+				),
+			},
+		},
+	})
+}
+
+// testAccConfigMapV1InjectExternalMetadata adds an annotation and a label outside Terraform,
+// with keys that match the ignore patterns in the config.
+func testAccConfigMapV1InjectExternalMetadata(t *testing.T, name string) {
+	t.Helper()
+	conn, err := mainClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	obj, err := conn.CoreV1().ConfigMaps("default").Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get ConfigMap %q: %v", name, err)
+	}
+	obj.Annotations["external.io/injected"] = "outside-terraform"
+	obj.Labels["external.io/injected"] = "outside-terraform"
+	if _, err := conn.CoreV1().ConfigMaps("default").Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update ConfigMap %q: %v", name, err)
+	}
+}
+
+// testAccCheckConfigMapV1ExternalMetadataKept reads the live object: the ignored keys are in
+// neither plan nor state, so only the API server can say whether they survived.
+func testAccCheckConfigMapV1ExternalMetadataKept(name string) resource.TestCheckFunc {
+	return func(*terraform.State) error {
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		obj, err := conn.CoreV1().ConfigMaps("default").Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if obj.Annotations["external.io/injected"] != "outside-terraform" {
+			return fmt.Errorf("ignored annotation lost: %v", obj.Annotations)
+		}
+		if obj.Labels["external.io/injected"] != "outside-terraform" {
+			return fmt.Errorf("ignored label lost: %v", obj.Labels)
+		}
+		return nil
+	}
+}
+
+// TestAccConfigMapV1_importBlock adopts a ConfigMap created outside Terraform with an import
+// block. ImportStateVerify drops empty and zero-length values before comparing, so it cannot
+// see null versus {}; the first plan after the import is the check that can.
+func TestAccConfigMapV1_importBlock(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_importBlock(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_5_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { testAccCreateConfigMapV1OutOfBand(t, name, false) },
+				Config:    config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionNoop),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_importBlockImmutable is TestAccConfigMapV1_importBlock for an immutable
+// ConfigMap, where any planned data change would be a replacement.
+func TestAccConfigMapV1_importBlockImmutable(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_importBlockImmutable(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_5_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { testAccCreateConfigMapV1OutOfBand(t, name, true) },
+				Config:    config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionNoop),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// testAccCreateConfigMapV1OutOfBand creates, through the client, the object that the import
+// block configs describe. immutable is left unset unless requested, as kubectl would.
+func testAccCreateConfigMapV1OutOfBand(t *testing.T, name string, immutable bool) {
+	t.Helper()
+	conn, err := mainClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := &k8sv1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Namespace:   "default",
+			Labels:      map[string]string{"environment": "test"},
+			Annotations: map[string]string{"example.com/note": "imported"},
+		},
+		Data:       map[string]string{"one": "first"},
+		BinaryData: map[string][]byte{"raw": []byte("imported")},
+	}
+	if immutable {
+		obj.Immutable = &immutable
+	}
+	if _, err := conn.CoreV1().ConfigMaps("default").Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create ConfigMap %q: %v", name, err)
+	}
+}
+
+// TestAccConfigMapV1_identityImportDefaultNamespace imports by an identity without a
+// namespace. The namespace defaults to "default", and the next plan is empty.
+func TestAccConfigMapV1_identityImportDefaultNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_noData(name)
+	importConfig := testAccConfigMapV1Config_identityImportDefaultNamespace(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			// Exact configuration, so the harness cannot reuse the stored namespace.
+			{
+				ResourceName:           configMapResourceName,
+				ImportState:            true,
+				ImportStateKind:        resource.ImportBlockWithResourceIdentity,
+				ImportStateConfigExact: true,
+				Config:                 importConfig,
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectIdentity(configMapResourceName, map[string]knownvalue.Check{
+						"namespace":   knownvalue.StringExact("default"),
+						"name":        knownvalue.StringExact(name),
+						"api_version": knownvalue.StringExact("v1"),
+						"kind":        knownvalue.StringExact("ConfigMap"),
+					}),
+				},
+				Check: resource.TestCheckResourceAttr(configMapResourceName, "id", "default/"+name),
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_importInvalidIdentity checks that identity import rejects an identity
+// for another kind or API version, and an empty name.
+func TestAccConfigMapV1_importInvalidIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		apiVersion string
+		emptyName  bool
+		wantError  string
+	}{
+		{name: "wrongKind", kind: "Secret", apiVersion: "v1", wantError: "invalid identity import"},
+		{name: "wrongAPIVersion", kind: "ConfigMap", apiVersion: "apps/v1", wantError: "invalid identity import"},
+		{name: "emptyName", kind: "ConfigMap", apiVersion: "v1", emptyName: true, wantError: `Identity attribute "name" must not be empty`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+			importName := name
+			if tc.emptyName {
+				importName = ""
+			}
+			config := testAccConfigMapV1Config_noData(name)
+			importConfig := testAccConfigMapV1Config_identityImport(name, importName, tc.kind, tc.apiVersion)
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+					tfversion.SkipBelow(tfversion.Version1_12_0),
+				},
+				Steps: []resource.TestStep{
+					{
+						Config: config,
+					},
+					{
+						ResourceName:           configMapResourceName,
+						ImportState:            true,
+						ImportStateKind:        resource.ImportBlockWithResourceIdentity,
+						ImportStateConfigExact: true,
+						Config:                 importConfig,
+						ExpectError:            regexp.MustCompile(tc.wantError),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestAccConfigMapV1_nullDataValue: a null entry in data is rejected at plan time. SDKv2
+// silently dropped it; the changelog lists this as a breaking change.
+func TestAccConfigMapV1_nullDataValue(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_nullDataValue(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Null Map Value`),
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_nullBinaryDataValue is TestAccConfigMapV1_nullDataValue for binary_data.
+func TestAccConfigMapV1_nullBinaryDataValue(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_nullBinaryDataValue(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Null Map Value`),
+			},
+		},
+	})
+}
+
+// TestAccConfigMapV1_emptyStringValues is the boundary just inside the null-value validator:
+// an empty string is a value, so it is accepted in data and binary_data and round-trips.
+func TestAccConfigMapV1_emptyStringValues(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_emptyStringValues(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(configMapResourceName, "data.empty", ""),
+					resource.TestCheckResourceAttr(configMapResourceName, "binary_data.empty_binary", ""),
+				),
+			},
+			{
+				ResourceName:      configMapResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -1464,4 +1627,367 @@ func testAccConfigMapV1Config_namespace(name string) string {
   }
 }
 `, name)
+}
+
+// configMapUIDPath is metadata.0.uid, compared across steps to show an update was in place.
+var configMapUIDPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+
+// testAccConfigMapMuxProviderFactories serves the full muxed provider, so a provider block in
+// the test configuration (ignore_annotations, ignore_labels) reaches the SDKv2 meta the
+// resource reads its filters from.
+var testAccConfigMapMuxProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
+	"kubernetes": func() (tfprotov6.ProviderServer, error) {
+		return mux.MuxServer(context.Background(), "test")
+	},
+}
+
+// testAccConfigMapV1Config_all sets every attribute except generate_name.
+func testAccConfigMapV1Config_all(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+
+    name      = "%s"
+    namespace = "default"
+  }
+
+  binary_data = {
+    raw = base64encode("Raw data")
+  }
+
+  data = {
+    one = "first"
+    two = "second"
+  }
+
+  immutable = false
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_completeName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "example.com/note" = "complete"
+    }
+
+    labels = {
+      environment = "test"
+    }
+
+    name      = "%s"
+    namespace = "default"
+  }
+
+  binary_data = {
+    raw = base64encode("complete")
+  }
+
+  data = {
+    one = "first"
+  }
+
+  immutable = false
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_completeNameUpdated(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "example.com/note" = "updated"
+    }
+
+    labels = {
+      environment = "updated"
+    }
+
+    name      = "%s"
+    namespace = "default"
+  }
+
+  binary_data = {
+    raw = base64encode("updated")
+  }
+
+  data = {
+    one = "updated"
+  }
+
+  immutable = false
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_completeGenerateName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "example.com/note" = "complete"
+    }
+
+    labels = {
+      environment = "test"
+    }
+
+    generate_name = "%s"
+    namespace     = "default"
+  }
+
+  binary_data = {
+    raw = base64encode("complete")
+  }
+
+  data = {
+    one = "first"
+  }
+
+  immutable = false
+}
+`, prefix)
+}
+
+func testAccConfigMapV1Config_completeGenerateNameUpdated(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "example.com/note" = "updated"
+    }
+
+    labels = {
+      environment = "updated"
+    }
+
+    generate_name = "%s"
+    namespace     = "default"
+  }
+
+  binary_data = {
+    raw = base64encode("updated")
+  }
+
+  data = {
+    one = "updated"
+  }
+
+  immutable = false
+}
+`, prefix)
+}
+
+// testAccConfigMapV1Config_ignoreMetadata configures an annotation and a label whose keys
+// match the provider's ignore patterns, which testAccConfigMapV1InjectExternalMetadata
+// then complements with keys added outside Terraform.
+func testAccConfigMapV1Config_ignoreMetadata(name string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  ignore_annotations = ["^external\\.io/"]
+  ignore_labels      = ["^external\\.io/"]
+}
+
+resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "external.io/managed" = "true"
+    }
+
+    labels = {
+      "external.io/managed" = "true"
+    }
+
+    name = "%s"
+  }
+
+  data = {
+    one = "first"
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_ignoreMetadataUpdated(name string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  ignore_annotations = ["^external\\.io/"]
+  ignore_labels      = ["^external\\.io/"]
+}
+
+resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "external.io/managed" = "updated"
+    }
+
+    labels = {
+      "external.io/managed" = "updated"
+    }
+
+    name = "%s"
+  }
+
+  data = {
+    one = "updated"
+  }
+}
+`, name)
+}
+
+// testAccConfigMapV1Config_importBlock matches the object testAccCreateConfigMapV1OutOfBand
+// creates, with immutable omitted.
+func testAccConfigMapV1Config_importBlock(name string) string {
+	return fmt.Sprintf(`import {
+  to = kubernetes_config_map_v1.test
+  id = "default/%[1]s"
+}
+
+resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "example.com/note" = "imported"
+    }
+
+    labels = {
+      environment = "test"
+    }
+
+    name = "%[1]s"
+  }
+
+  binary_data = {
+    raw = base64encode("imported")
+  }
+
+  data = {
+    one = "first"
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_importBlockImmutable(name string) string {
+	return fmt.Sprintf(`import {
+  to = kubernetes_config_map_v1.test
+  id = "default/%[1]s"
+}
+
+resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {
+      "example.com/note" = "imported"
+    }
+
+    labels = {
+      environment = "test"
+    }
+
+    name = "%[1]s"
+  }
+
+  binary_data = {
+    raw = base64encode("imported")
+  }
+
+  data = {
+    one = "first"
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_identityImportDefaultNamespace(name string) string {
+	return testAccConfigMapV1Config_noData(name) + fmt.Sprintf(`
+import {
+  to = kubernetes_config_map_v1.test
+  identity = {
+    name        = %q
+    kind        = "ConfigMap"
+    api_version = "v1"
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_identityImport(name, importName, kind, apiVersion string) string {
+	return testAccConfigMapV1Config_noData(name) + fmt.Sprintf(`
+import {
+  to = kubernetes_config_map_v1.test
+  identity = {
+    namespace   = "default"
+    name        = %q
+    kind        = %q
+    api_version = %q
+  }
+}
+`, importName, kind, apiVersion)
+}
+
+func testAccConfigMapV1Config_nullDataValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  data = {
+    one     = "first"
+    missing = null
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_nullBinaryDataValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  binary_data = {
+    one     = base64encode("first")
+    missing = null
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_emptyStringValues(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  binary_data = {
+    empty_binary = ""
+  }
+
+  data = {
+    empty = ""
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_immutableBinaryData(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  binary_data = {
+    raw = base64encode("%s")
+  }
+
+  immutable = true
+}
+`, name, value)
 }

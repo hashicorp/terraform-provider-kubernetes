@@ -3,7 +3,12 @@
 
 package manifestv2
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-framework/types"
+)
 
 // Only the API version may change without making it another object.
 func TestSameObject(t *testing.T) {
@@ -24,5 +29,16 @@ func TestSameObject(t *testing.T) {
 		if got := sameObject(tc.prior, tc.declared); got != tc.want {
 			t.Errorf("%s: got %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+// object_fields = [] plans an empty object without reading the one in state,
+// which may not even be there.
+func TestNarrowedToNothing(t *testing.T) {
+	state := model{ObjectFields: types.ListNull(types.StringType), Object: types.DynamicNull()}
+	plan := model{ObjectFields: types.ListValueMust(types.StringType, nil)}
+	got, ok := narrowed(context.Background(), state, plan)
+	if want := types.DynamicValue(types.ObjectValueMust(nil, nil)); !ok || !got.Equal(want) {
+		t.Fatalf("got %v, %t", got, ok)
 	}
 }

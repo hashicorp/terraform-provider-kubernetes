@@ -77,7 +77,7 @@ type patchModel struct {
 func (m patchModel) manifest() model {
 	return model{
 		Manifest: m.Manifest, YAMLBody: m.YAMLBody, ShowDriftValues: m.ShowDriftValues,
-		DeletionPropagation: types.StringNull(), Drift: m.Drift, Object: types.DynamicNull(),
+		DeletionPropagation: types.StringNull(), Drift: m.Drift, Object: types.DynamicNull(), ObjectFields: types.ListNull(types.StringType),
 		ComputedFields: m.ComputedFields, FieldManager: m.FieldManager, Wait: m.Wait,
 		APIVersion: m.APIVersion, Kind: m.Kind, Namespace: m.Namespace, Name: m.Name, UID: m.UID,
 		Timeouts: m.Timeouts,

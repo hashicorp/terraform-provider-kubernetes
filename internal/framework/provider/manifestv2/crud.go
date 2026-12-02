@@ -83,6 +83,10 @@ func prepareApply(ctx context.Context, plan model) (map[string]any, identity, []
 	if err == nil && (!known || manifest == nil) {
 		err = fmt.Errorf("the manifest is not fully known")
 	}
+	if err == nil {
+		// Checked before the write: an error after it would taint the object.
+		_, err = plan.objectFields()
+	}
 	if err != nil {
 		return nil, declared, nil, err
 	}
@@ -143,12 +147,25 @@ func recordAppliedState(ctx context.Context, plan *model, id identity, manifest 
 }
 
 // observe sets the object attribute: the live object without the metadata
-// that only tracks writes.
+// that only tracks writes, limited to object_fields.
 func observe(ctx context.Context, state *model, live *unstructured.Unstructured) diag.Diagnostics {
 	var diags diag.Diagnostics
+	fields, err := state.objectFields()
+	if err != nil {
+		diags.AddAttributeError(path.Root("object_fields"), "Invalid field path", err.Error())
+		return diags
+	}
+	if fields != nil && len(fields) == 0 {
+		state.Object = types.DynamicValue(types.ObjectValueMust(nil, nil))
+		return diags
+	}
 	obj := live.DeepCopy()
 	for _, field := range []string{"managedFields", "resourceVersion", "selfLink"} {
 		unstructured.RemoveNestedField(obj.Object, "metadata", field)
+	}
+	if fields != nil {
+		kept, _ := fields.keep(obj.Object)
+		obj.Object = kept.(map[string]any)
 	}
 	value, err := fromJSON(ctx, obj.Object)
 	if err != nil {
@@ -524,6 +541,13 @@ func (r *ManifestV2) Update(ctx context.Context, req resource.UpdateRequest, res
 	}
 	if err != nil {
 		resp.Diagnostics.Append(applyError(id, err))
+		return
+	}
+	// Only object is open, because object_fields keeps more than the state
+	// holds: reading the object is enough.
+	if pending, _ := req.Private.GetKey(ctx, pendingKey); pending == nil && sameArguments(plan, state) {
+		resp.Diagnostics.Append(observe(ctx, &plan, live)...)
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		return
 	}
 	// Fields move to this manager from kubectl's client-side apply and other

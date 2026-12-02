@@ -64,6 +64,7 @@ type model struct {
 	DeletionPropagation types.String   `tfsdk:"deletion_propagation"`
 	Drift               types.List     `tfsdk:"drift"`
 	Object              types.Dynamic  `tfsdk:"object"`
+	ObjectFields        types.List     `tfsdk:"object_fields"`
 	ComputedFields      types.List     `tfsdk:"computed_fields"`
 	FieldManager        types.Object   `tfsdk:"field_manager"`
 	Wait                types.Object   `tfsdk:"wait"`
@@ -101,6 +102,30 @@ func (m model) computedFields() []string {
 		}
 	}
 	return paths
+}
+
+// objectFields returns the fields object keeps as a tree of field names: nil
+// keeps the whole object, an empty tree keeps nothing.
+func (m model) objectFields() (fieldTree, error) {
+	if m.ObjectFields.IsNull() {
+		return nil, nil
+	}
+	if m.ObjectFields.IsUnknown() {
+		return nil, fmt.Errorf("object_fields is not known")
+	}
+	tree := fieldTree{}
+	for _, element := range m.ObjectFields.Elements() {
+		text, _ := element.(types.String)
+		if text.IsNull() || text.IsUnknown() {
+			return nil, fmt.Errorf("an element of object_fields is null or not known")
+		}
+		names, err := fieldNames(text.ValueString())
+		if err != nil {
+			return nil, err
+		}
+		tree.add(names)
+	}
+	return tree, nil
 }
 
 func (m model) identity() identity {
@@ -198,7 +223,15 @@ func (r *ManifestV2) Schema(ctx context.Context, _ resource.SchemaRequest, resp 
 				Computed: true,
 				MarkdownDescription: "The object as the cluster returns it, including the fields the cluster sets and `status`. " +
 					"It is read when the object is created and on every refresh. An update keeps the value of the last refresh, so references to it stay known in a plan; " +
-					"what the update changed in the cluster shows after the next refresh. For a value the manifest sets, refer to `manifest`.",
+					"what the update changed in the cluster shows after the next refresh. For a value the manifest sets, refer to `manifest`. " +
+					"`object_fields` limits what it holds.",
+			},
+			"object_fields": schema.ListAttribute{
+				Optional:    true,
+				ElementType: types.StringType,
+				MarkdownDescription: "**Omit `object_fields` to keep the full live object. Set it to `[\"status.loadBalancer\"]` to keep just that field, or `[]` to make `object` an empty object (`{}`).** " +
+					"This changes what you can reference through `object`, not what Terraform applies or checks for drift. To get the full output back, remove the argument and apply again. " +
+					"Paths are written as in `computed_fields`, but name fields of the live object rather than of `manifest`.",
 			},
 			"computed_fields": schema.ListAttribute{
 				Optional:    true,
@@ -456,6 +489,18 @@ func (config model) validate(ctx context.Context) diag.Diagnostics {
 		case manifest != nil && !hasField(manifest, names):
 			diags.AddAttributeWarning(path.Root("computed_fields"), "Field not in the manifest",
 				fmt.Sprintf("%s is not set in the manifest, so listing it in computed_fields has no effect.", field))
+		}
+	}
+	for i, element := range config.ObjectFields.Elements() {
+		text, _ := element.(types.String)
+		if text.IsUnknown() {
+			continue
+		}
+		at := path.Root("object_fields").AtListIndex(i)
+		if text.IsNull() {
+			diags.AddAttributeError(at, "Invalid field path", "A field path must not be null.")
+		} else if _, err := fieldNames(text.ValueString()); err != nil {
+			diags.AddAttributeError(at, "Invalid field path", err.Error()+".")
 		}
 	}
 	if _, err := expectations(ctx, config.Wait, declared); err != nil {

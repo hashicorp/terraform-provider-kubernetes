@@ -23,7 +23,7 @@ Manages one Kubernetes object of any kind, built-in or custom, from its manifest
 |---|---|---|
 | Planning a new object | Makes no request to the cluster. The kind does not have to exist yet. | Reads the kind's OpenAPI schema from the cluster. The cluster must be reachable and the CustomResourceDefinition installed. |
 | Validation of the manifest | By the API server when the manifest is applied. Unknown fields are rejected. A number or bool where the kind has a string, such as `data = { PORT = 8080 }` in a ConfigMap, is applied as a string. | At plan time, against the schema. |
-| `object` | The object as the cluster returns it, including `status`. Read at creation and on every refresh; an update keeps the last value. Unknown in the plan that creates the object. Fields that are not set are absent. | The object typed by the schema, without `status`. Planned from the manifest on every change. Fields that are not set are null. |
+| `object` | The object as the cluster returns it, including `status`. Read at creation and on every refresh; an update keeps the last value. Unknown in the plan that creates the object. Fields that are not set are absent. `object_fields` limits it. | The object typed by the schema, without `status`. Planned from the manifest on every change. Fields that are not set are null. |
 | Changes made outside Terraform | Reported for the fields set in `manifest`, decided by the field ownership the cluster records. | Reported by comparing values, except for `computed_fields`. |
 | `computed_fields` | Fields that another controller changes: the change is not reported and an apply leaves it in place. Not needed for server defaults. Empty by default. | Fields the API server may alter. Defaults to `metadata.annotations` and `metadata.labels`. |
 | What an apply sends | The fields of `manifest`. | The planned `object`, which includes values read from the cluster. Terraform then also owns fields it did not configure. |
@@ -165,6 +165,7 @@ output "ready_replicas" {
 - `deletion_propagation` (String) How deleting the object treats the objects it owns, such as the pods of a Job: `Background` (default) deletes them after the object, `Foreground` before it, and the destroy waits for them, `Orphan` leaves them. See [cascading deletion](https://kubernetes.io/docs/tasks/administer-cluster/use-cascading-deletion/).
 - `field_manager` (Block, Optional) How Kubernetes records the fields this resource owns. (see [below for nested schema](#nestedblock--field_manager))
 - `manifest` (Dynamic) The object to apply: an object value with `apiVersion`, `kind` and `metadata.name`. Set either `manifest` or `yaml_body`. Write it in HCL or decode YAML with `provider::kubernetes::manifest_decode`. Terraform manages the fields set here and leaves all other fields of the object to the cluster. `status` and the metadata fields the API server sets are ignored. Changing the API group, `kind`, `metadata.name` or `metadata.namespace` replaces the object.
+- `object_fields` (List of String) **Omit `object_fields` to keep the full live object. Set it to `["status.loadBalancer"]` to keep just that field, or `[]` to make `object` an empty object (`{}`).** This changes what you can reference through `object`, not what Terraform applies or checks for drift. To get the full output back, remove the argument and apply again. Paths are written as in `computed_fields`, but name fields of the live object rather than of `manifest`.
 - `show_drift_values` (Boolean) With `yaml_body`: also show the values another client set, in the comment that names the changed fields. The values appear in plan output, so leave this off for objects that hold secrets.
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
 - `wait` (Block, Optional) Conditions to wait for after the object is applied. All of them must hold before the apply succeeds. (see [below for nested schema](#nestedblock--wait))
@@ -177,7 +178,7 @@ output "ready_replicas" {
 - `kind` (String) The kind of the object.
 - `name` (String) The name of the object.
 - `namespace` (String) The namespace of the object. Empty for a cluster-scoped object, and `default` when the manifest of a namespaced object names none.
-- `object` (Dynamic) The object as the cluster returns it, including the fields the cluster sets and `status`. It is read when the object is created and on every refresh. An update keeps the value of the last refresh, so references to it stay known in a plan; what the update changed in the cluster shows after the next refresh. For a value the manifest sets, refer to `manifest`.
+- `object` (Dynamic) The object as the cluster returns it, including the fields the cluster sets and `status`. It is read when the object is created and on every refresh. An update keeps the value of the last refresh, so references to it stay known in a plan; what the update changed in the cluster shows after the next refresh. For a value the manifest sets, refer to `manifest`. `object_fields` limits what it holds.
 - `uid` (String) The UID the cluster assigned to the object.
 
 <a id="nestedblock--field_manager"></a>
@@ -307,7 +308,7 @@ Changing `force_conflicts` plans an update, so setting it to `true` takes the fi
 
 ## What `object` holds
 
-`object` is the object as the cluster returned it when it was created, or at the last refresh. In the plan that creates the object, `object` is not known yet, so `for_each` and `count` cannot use it in that plan. In every later plan, references to it are known, so it can feed `for_each`, `count` and arguments of other resources.
+`object` is the object as the cluster returned it when it was created, or at the last refresh. In the plan that creates the object, `object` is not known yet, so `for_each` and `count` cannot use it in that plan. In every later plan, references to it are known, so it can feed `for_each`, `count` and arguments of other resources, except in the plan that makes `object_fields` keep more fields than before.
 
 An update does not change `object`: Terraform cannot know what the cluster will return, and a guess is what makes `kubernetes_manifest` fail with "inconsistent result". The next plan refreshes it. So:
 
@@ -315,7 +316,9 @@ An update does not change `object`: Terraform cannot know what the cluster will 
 - For a value the cluster sets and never changes, such as a Service's `spec.clusterIP`, or for `name`, `namespace` and `uid`, `object` and the attributes of the same name are always right.
 - A value the cluster changes because of an update, such as `status`, reaches other resources with the plan after that update.
 
-A field that is not set is absent from `object`, not null: wrap a reference to an optional field in `try()`. `object` is not sensitive. It holds everything the cluster returns, including the `data` of a Secret, and Terraform shows it, for example in a plan that replaces or destroys the resource and in `terraform show`.
+A field that is not set is absent from `object`, not null: wrap a reference to an optional field in `try()`. `object` is not sensitive. Unless `object_fields` limits it, it holds everything the cluster returns, including the `data` of a Secret, and Terraform shows it, for example in a plan that replaces or destroys the resource and in `terraform show`.
+
+`object_fields` limits `object` to the fields it lists, for example `["status.loadBalancer", "spec.clusterIP"]`, and `[]` keeps nothing. That makes the state smaller and plans faster for a large object that nothing reads, such as a CustomResourceDefinition. Paths are written as in `computed_fields`. A list position applies to every element: an element without the field stays as an empty object, so positions keep naming the same elements, and a path that ends at a list position keeps the whole list. A change that keeps fewer fields takes them from the state and changes nothing in the cluster. A change that keeps more leaves `object` unknown in that plan, and the apply reads the object. Drift, `wait` and field ownership do not depend on `object`.
 
 ## Objects that depend on each other
 
@@ -360,8 +363,8 @@ Creating needs the `create` and `patch` permissions for the kind, reading needs 
 - If a part of the identity in `manifest` is not known while planning, for example a name that comes from a resource replaced in the same apply, Terraform replaces the object, also when the value turns out to be the same. When `yaml_body`, or the whole `manifest`, is not known while planning, Terraform assumes the same object: if it names another one, that apply fails with "Provider produced inconsistent final plan" without changing the object, and the next one replaces it.
 - An object that deletes itself, such as a Job with `ttlSecondsAfterFinished`, is planned for creation again after it is gone.
 - A change to a field that Kubernetes treats as immutable is rejected when applied. Replace the object with `terraform apply -replace=ADDRESS`. With `create_before_destroy`, the replacement fails with "Object already exists", since the new object has the same name. Replacing a CustomResourceDefinition deletes all its custom resources.
-- Terraform cannot mark single fields of `manifest` as sensitive by itself. A value from a sensitive variable or marked with `sensitive()` stays hidden where it appears in `manifest`, a `Secret` written with literal values is shown, and `object` shows what the cluster stores in either case. The state always holds the whole manifest and the object.
-- State and plan time grow with the size of the object, because `manifest` and `object` both hold it. For a large object, such as a CustomResourceDefinition of several hundred kilobytes, `yaml_body` is several times faster.
+- Terraform cannot mark single fields of `manifest` as sensitive by itself. A value from a sensitive variable or marked with `sensitive()` stays hidden where it appears in `manifest`, a `Secret` written with literal values is shown, and `object` shows what the cluster stores in either case. The state always holds the whole manifest, and the object unless `object_fields` limits it.
+- State size, memory and plan time grow with the size of the object, because `manifest` and `object` both hold it. For a large object that nothing reads, such as a CustomResourceDefinition of several hundred kilobytes, `object_fields = []` keeps it out of `object`, which is about half of the state. Use `manifest` rather than `yaml_body` for such an object: a plan that changes `yaml_body` compares the text line by line, which for an object of that size takes gigabytes of memory.
 
 ## Import
 

@@ -308,3 +308,80 @@ func TestSame(t *testing.T) {
 		}
 	}
 }
+
+func fieldsOf(t *testing.T, paths ...string) fieldTree {
+	t.Helper()
+	tree := fieldTree{}
+	for _, field := range paths {
+		names, err := fieldNames(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree.add(names)
+	}
+	return tree
+}
+
+const testService = `{"apiVersion":"v1","kind":"Service",
+	"metadata":{"name":"lb","uid":"1","annotations":{"example.com/owner":"a","x":"y"},"finalizers":["a","b"]},
+	"spec":{"clusterIP":"10.0.0.1","ports":[{"port":80,"nodePort":30080},{"port":443}],"selector":{"app":"web"}},
+	"status":{"loadBalancer":{"ingress":[{"ip":"1.2.3.4"}]}}}`
+
+func TestObjectFieldsKeep(t *testing.T) {
+	live := decodeJSON(t, testService)
+	for name, tc := range map[string]struct {
+		paths []string
+		want  string
+	}{
+		"nothing":                       {nil, `{}`},
+		"one field":                     {[]string{"spec.clusterIP"}, `{"spec":{"clusterIP":"10.0.0.1"}}`},
+		"a quoted key":                  {[]string{`metadata.annotations["example.com/owner"]`}, `{"metadata":{"annotations":{"example.com/owner":"a"}}}`},
+		"list elements keep positions":  {[]string{"spec.ports[0].nodePort"}, `{"spec":{"ports":[{"nodePort":30080},{}]}}`},
+		"a position keeps the list":     {[]string{"metadata.finalizers[0]"}, `{"metadata":{"finalizers":["a","b"]}}`},
+		"absent fields have no parents": {[]string{"status.conditions", "spec.ports[0].name"}, `{}`},
+		"no field under a scalar":       {[]string{"spec.clusterIP.x"}, `{}`},
+		"a path under a kept one":       {[]string{"spec.clusterIP", "spec"}, `{"spec":` + `{"clusterIP":"10.0.0.1","ports":[{"port":80,"nodePort":30080},{"port":443}],"selector":{"app":"web"}}}`},
+		"and the other way round":       {[]string{"spec", "spec.clusterIP"}, `{"spec":` + `{"clusterIP":"10.0.0.1","ports":[{"port":80,"nodePort":30080},{"port":443}],"selector":{"app":"web"}}}`},
+	} {
+		got, _ := fieldsOf(t, tc.paths...).keep(live)
+		if want := decodeJSON(t, tc.want); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Fewer fields can be taken from what more fields kept, which is what a plan
+// does when object_fields keeps less than before.
+func TestObjectFieldsWithin(t *testing.T) {
+	live := decodeJSON(t, testService)
+	for name, tc := range map[string]struct {
+		inner, outer fieldTree
+		within       bool
+	}{
+		"anything within the whole object": {fieldsOf(t, "status"), nil, true},
+		"nothing within anything":          {fieldsOf(t), fieldsOf(t, "spec.clusterIP"), true},
+		"a field within its parent":        {fieldsOf(t, "spec.ports[0].nodePort"), fieldsOf(t, "spec"), true},
+		"the same fields":                  {fieldsOf(t, "spec.clusterIP", "status"), fieldsOf(t, "status", "spec.clusterIP"), true},
+		"the whole object within a part":   {nil, fieldsOf(t, "spec"), false},
+		"a parent within its field":        {fieldsOf(t, "spec"), fieldsOf(t, "spec.clusterIP"), false},
+		"another field":                    {fieldsOf(t, "spec.ports[0].port"), fieldsOf(t, "spec.ports[0].nodePort"), false},
+		"something within nothing":         {fieldsOf(t, "spec"), fieldsOf(t), false},
+	} {
+		if got := tc.inner.within(tc.outer); got != tc.within {
+			t.Errorf("%s: got %t", name, got)
+			continue
+		}
+		if !tc.within || tc.inner == nil {
+			continue
+		}
+		var kept any = live
+		if tc.outer != nil {
+			kept, _ = tc.outer.keep(live)
+		}
+		direct, _ := tc.inner.keep(live)
+		again, _ := tc.inner.keep(kept)
+		if !reflect.DeepEqual(direct, again) {
+			t.Errorf("%s: %v from the kept fields, %v from the object", name, again, direct)
+		}
+	}
+}

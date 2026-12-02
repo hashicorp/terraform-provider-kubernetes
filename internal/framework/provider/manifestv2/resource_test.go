@@ -4,6 +4,7 @@
 package manifestv2
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
@@ -40,5 +41,28 @@ func TestManifestIdentityUnknownMetadata(t *testing.T) {
 		map[string]attr.Value{"apiVersion": types.StringValue("v1"), "kind": types.StringValue("ConfigMap"), "metadata": types.ObjectUnknown(metadata)}))
 	if _, known, err := manifestIdentity(manifest); known || err != nil {
 		t.Fatalf("known %t, error %v", known, err)
+	}
+}
+
+func TestValidateObjectFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		paths []attr.Value
+		valid bool
+	}{
+		"paths":      {[]attr.Value{types.StringValue("spec.clusterIP"), types.StringValue(`metadata.annotations["a.b/c"]`)}, true},
+		"empty":      {[]attr.Value{}, true},
+		"not known":  {[]attr.Value{types.StringUnknown()}, true},
+		"empty path": {[]attr.Value{types.StringValue("")}, false},
+		"null path":  {[]attr.Value{types.StringNull()}, false},
+		"not a path": {[]attr.Value{types.StringValue("spec..replicas")}, false},
+	} {
+		config := model{
+			Manifest: types.DynamicNull(), YAMLBody: types.StringValue("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n"),
+			ComputedFields: types.ListNull(types.StringType), ObjectFields: types.ListValueMust(types.StringType, tc.paths),
+			Wait: types.ObjectNull(nil),
+		}
+		if diags := config.validate(context.Background()); diags.HasError() == tc.valid {
+			t.Errorf("%s: %v", name, diags)
+		}
 	}
 }

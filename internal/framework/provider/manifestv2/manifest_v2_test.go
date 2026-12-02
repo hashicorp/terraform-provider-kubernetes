@@ -112,6 +112,52 @@ func TestAccKubernetesManifestV2_basic(t *testing.T) {
 	})
 }
 
+// object_fields keeping fewer fields plans object from the state, keeping
+// more reads the object.
+func TestAccKubernetesManifestV2_objectFields(t *testing.T) {
+	name := randomName()
+	config := func(data, fields string) string {
+		return strings.Replace(testAccConfigMap(name, data), "  manifest = {", fields+"\n  manifest = {", 1)
+	}
+	object := tfjsonpath.New("object")
+	uidOnly := knownvalue.ObjectExact(map[string]knownvalue.Check{"metadata": knownvalue.ObjectExact(map[string]knownvalue.Check{"uid": knownvalue.NotNull()})})
+	planned := func(value knownvalue.Check) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+			plancheck.ExpectKnownValue(resourceName, object, value),
+		}}
+	}
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		CheckDestroy:             checkConfigMapDestroyed(name),
+		Steps: []resource.TestStep{
+			{
+				Config: config(`one = "1"`, `object_fields = ["metadata.uid", "data"]`),
+				ConfigStateChecks: []statecheck.StateCheck{statecheck.ExpectKnownValue(resourceName, object, knownvalue.ObjectExact(map[string]knownvalue.Check{
+					"metadata": knownvalue.ObjectExact(map[string]knownvalue.Check{"uid": knownvalue.NotNull()}),
+					"data":     knownvalue.ObjectExact(map[string]knownvalue.Check{"one": knownvalue.StringExact("1")}),
+				}))},
+			},
+			{Config: config(`one = "1"`, `object_fields = ["metadata.uid"]`), ConfigPlanChecks: planned(uidOnly)},
+			{Config: config(`one = "2"`, `object_fields = ["metadata.uid"]`), ConfigPlanChecks: planned(uidOnly)},
+			{Config: config(`one = "3"`, `object_fields = []`), ConfigPlanChecks: planned(knownvalue.ObjectExact(map[string]knownvalue.Check{}))},
+			{
+				Config: config(`one = "3"`, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					plancheck.ExpectUnknownValue(resourceName, object),
+				}},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(resourceName, object.AtMapKey("kind"), knownvalue.StringExact("ConfigMap")),
+					statecheck.ExpectKnownValue(resourceName, object.AtMapKey("data").AtMapKey("one"), knownvalue.StringExact("3")),
+				},
+			},
+			{Config: config(`one = "3"`, ""), ConfigPlanChecks: expectAction(plancheck.ResourceActionNoop)},
+		},
+	})
+}
+
 func TestAccKubernetesManifestV2_invalidComputedField(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { kubetest.PreCheck(t) },

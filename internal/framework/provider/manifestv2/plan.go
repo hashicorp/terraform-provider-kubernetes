@@ -10,6 +10,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
 // sameObject reports whether a manifest still describes the object in state.
@@ -78,6 +80,13 @@ func (r *ManifestV2) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 		switch {
 		case pending != nil:
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("object"), types.DynamicUnknown())...)
+		case !plan.ObjectFields.Equal(state.ObjectFields):
+			// Fewer fields come from the object in state; more need a read.
+			object := types.DynamicUnknown()
+			if kept, ok := narrowed(ctx, *state, plan); ok {
+				object = kept
+			}
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("object"), object)...)
 		case !state.Object.IsNull():
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("object"), state.Object)...)
 		}
@@ -94,6 +103,37 @@ func (r *ManifestV2) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequ
 	}
 	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("drift"), drift)...)
 	planIdentity(ctx, plan, state, resp)
+}
+
+// narrowed returns the object in state limited to the planned object_fields,
+// when they keep no field the state does not hold already. Every field the
+// state kept is whole, so the result is what a read of the same object gives.
+func narrowed(ctx context.Context, state, plan model) (types.Dynamic, bool) {
+	after, err := plan.objectFields()
+	if err != nil {
+		return types.Dynamic{}, false
+	}
+	if after != nil && len(after) == 0 {
+		return types.DynamicValue(types.ObjectValueMust(nil, nil)), true
+	}
+	before, err := state.objectFields()
+	if err != nil || state.Object.IsNull() || state.Object.IsUnknown() || !after.within(before) {
+		return types.Dynamic{}, false
+	}
+	prior, err := common.ValueToJSON(state.Object)
+	object, isObject := prior.(map[string]any)
+	if err != nil || !isObject {
+		return types.Dynamic{}, false
+	}
+	if after != nil {
+		kept, _ := after.keep(object)
+		object = kept.(map[string]any)
+	}
+	value, err := fromJSON(ctx, object)
+	if err != nil {
+		return types.Dynamic{}, false
+	}
+	return types.DynamicValue(value), true
 }
 
 // planIdentity plans the attributes that name the object, and a replacement

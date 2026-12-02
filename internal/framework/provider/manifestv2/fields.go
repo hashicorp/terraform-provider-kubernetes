@@ -182,6 +182,87 @@ func hasField(value any, names []string) bool {
 	return false
 }
 
+// fieldTree holds field paths as nested names. A nil subtree stands for the
+// whole value under its name; a nil tree for the whole object.
+type fieldTree map[string]fieldTree
+
+// add adds a path. A path that ends at a name keeps all of it, whatever a
+// longer path under it names.
+func (t fieldTree) add(names []string) {
+	sub, found := t[names[0]]
+	switch {
+	case len(names) == 1:
+		t[names[0]] = nil
+	case found && sub == nil:
+	default:
+		if !found {
+			sub = fieldTree{}
+			t[names[0]] = sub
+		}
+		sub.add(names[1:])
+	}
+}
+
+// keep returns the part of a value the tree names, and whether it holds
+// anything. A field that is absent is left out, its parents too. A list
+// element without any of the fields stays as an empty object, so that every
+// position still names the same element; elements that are not objects are
+// kept whole.
+func (t fieldTree) keep(value any) (any, bool) {
+	switch value := value.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for name, sub := range t {
+			member, found := value[name]
+			switch {
+			case !found:
+			case sub == nil:
+				out[name] = member
+			default:
+				if kept, ok := sub.keep(member); ok {
+					out[name] = kept
+				}
+			}
+		}
+		return out, len(out) > 0
+	case []any:
+		out := make([]any, len(value))
+		held := false
+		for i, element := range value {
+			out[i] = element
+			if _, isObject := element.(map[string]any); !isObject {
+				held = true
+				continue
+			}
+			kept, ok := t.keep(element)
+			if !ok {
+				kept = map[string]any{}
+			}
+			out[i], held = kept, held || ok
+		}
+		return out, held
+	}
+	return nil, false
+}
+
+// within reports whether t keeps nothing that outer does not keep, so that
+// the part of a value outer kept is enough to give the part t keeps.
+func (t fieldTree) within(outer fieldTree) bool {
+	if outer == nil {
+		return true
+	}
+	if t == nil {
+		return false
+	}
+	for name, sub := range t {
+		outerSub, found := outer[name]
+		if !found || outerSub != nil && (sub == nil || !sub.within(outerSub)) {
+			return false
+		}
+	}
+	return true
+}
+
 // ignoredPaths are never compared: the identity cannot drift, and the server
 // owns the rest.
 var ignoredPaths = map[string]bool{

@@ -14,18 +14,18 @@ A PriorityClass is a non-namespaced object that defines a mapping from a priorit
 
 ### Required
 
-- `metadata` (Block List, Min: 1, Max: 1) Standard priority class's metadata. More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#metadata (see [below for nested schema](#nestedblock--metadata))
 - `value` (Number) The value of this priority class. This is the actual priority that pods receive when they have the name of this class in their pod spec.
 
 ### Optional
 
 - `description` (String) An arbitrary string that usually provides guidelines on when this priority class should be used.
 - `global_default` (Boolean) Specifies whether this PriorityClass should be considered as the default priority for pods that do not have any priority class. Only one PriorityClass can be marked as `globalDefault`. However, if more than one PriorityClasses exists with their `globalDefault` field set to true, the smallest value of such global default PriorityClasses will be used as the default priority.
-- `preemption_policy` (String) PreemptionPolicy is the Policy for preempting pods with lower priority. One of Never, PreemptLowerPriority. Defaults to PreemptLowerPriority if unset.
+- `metadata` (Block List) Standard priority class's metadata. Exactly one metadata block is required. More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#metadata (see [below for nested schema](#nestedblock--metadata))
+- `preemption_policy` (String) PreemptionPolicy is the Policy for preempting pods with lower priority. One of `Never`, `PreemptLowerPriority`. Defaults to `PreemptLowerPriority` if unset.
 
 ### Read-Only
 
-- `id` (String) The ID of this resource.
+- `id` (String) The unique ID for this terraform resource
 
 <a id="nestedblock--metadata"></a>
 ### Nested Schema for `metadata`
@@ -58,10 +58,56 @@ resource "kubernetes_priority_class_v1" "example" {
 }
 ```
 
+## Value limits
+
+`value` must fit in a signed 32-bit integer. The maximum for a user-defined
+PriorityClass is `1000000000`. Higher values are reserved for built-in system classes.
+
+If you manage an imported built-in class above that limit, set `metadata.name` to
+its existing name (for example, `system-node-critical`). An empty `metadata {}`
+block fails validation even if the name is already in state. Adding the existing
+name does not require re-import or replacement.
+
+## Metadata and upgrades
+
+Set either `name` or `generate_name` in `metadata`, not both. Label and annotation
+values must be non-null strings; omit an entry to remove it.
+
+After upgrading from SDKv2, the first plan may show a one-time in-place update for
+`labels` or `annotations`: `null` to `{}` if you explicitly configure an empty map,
+or `{}` to `null` if you omit a map that SDKv2 stored as empty after a refresh.
+Neither change replaces the priority class.
+
+With Terraform 1.8 or later, migrate the deprecated resource name without recreating
+the priority class:
+
+```terraform
+moved {
+  from = kubernetes_priority_class.example
+  to   = kubernetes_priority_class_v1.example
+}
+```
+
+Change the corresponding resource declaration to `kubernetes_priority_class_v1` and
+retain its configuration.
+
 ## Import
 
 Priority Class can be imported using its name, e.g.
 
 ```
 $ terraform import kubernetes_priority_class_v1.example terraform-example
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_priority_class_v1.example
+  identity = {
+    api_version = "scheduling.k8s.io/v1"
+    kind        = "PriorityClass"
+    name        = "terraform-example"
+  }
+}
 ```

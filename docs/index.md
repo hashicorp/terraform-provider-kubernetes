@@ -6,6 +6,8 @@ description: |-
 
 # Kubernetes Provider
 
+!> **Newer Version Available:** You are viewing the documentation for version **4.0.0-beta1**, a beta release. [Go to the latest stable version](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs).
+
 The Kubernetes (K8S) provider is used to interact with the resources supported by Kubernetes. The provider needs to be configured with the proper credentials before it can be used.
 
 Use the navigation to the left to read about the available resources.

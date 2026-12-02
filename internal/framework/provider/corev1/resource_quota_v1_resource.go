@@ -260,9 +260,9 @@ func (r *ResourceQuotaV1) MoveState(ctx context.Context) []resource.StateMover {
 					},
 					Namespace: types.StringValue(m.Namespace),
 				}
-				meta.Labels, diags = sdkv2MapToFramework(ctx, m.Labels)
+				meta.Labels, diags = common.SDKv2MapToFramework(ctx, m.Labels)
 				resp.Diagnostics.Append(diags...)
-				meta.Annotations, diags = sdkv2MapToFramework(ctx, m.Annotations)
+				meta.Annotations, diags = common.SDKv2MapToFramework(ctx, m.Annotations)
 				resp.Diagnostics.Append(diags...)
 
 				// SDKv2 writes "" for an unset generate_name, where the framework needs null.

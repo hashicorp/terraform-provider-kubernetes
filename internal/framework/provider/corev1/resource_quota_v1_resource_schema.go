@@ -10,8 +10,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -41,6 +43,31 @@ func (r *ResourceQuotaV1) Schema(ctx context.Context, _ resource.SchemaRequest, 
 				Description: "Spec defines the desired quota. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status",
 				// Optional in SDKv2: no IsRequired. MaxItems: 1.
 				Validators: []validator.List{listvalidator.SizeAtMost(1)},
+				// If the spec block is removed entirely while scopes was set, the Kubernetes API
+				// rejects the resulting patch with "field is immutable". The scopes attribute's
+				// own RequiresReplaceIf never fires because it is not present in the plan at all
+				// once the block is gone, so we guard at the block level instead.
+				PlanModifiers: []planmodifier.List{
+					listplanmodifier.RequiresReplaceIf(
+						func(ctx context.Context, req planmodifier.ListRequest, resp *listplanmodifier.RequiresReplaceIfFuncResponse) {
+							// Only act when the spec block is being removed (plan has zero items).
+							if len(req.PlanValue.Elements()) != 0 {
+								return
+							}
+							// Check whether scopes was set in any existing spec item.
+							var state []ResourceQuotaSpecModel
+							req.State.GetAttribute(ctx, path.Root("spec"), &state)
+							for _, sp := range state {
+								if !sp.Scopes.IsNull() && len(sp.Scopes.Elements()) > 0 {
+									resp.RequiresReplace = true
+									return
+								}
+							}
+						},
+						"Replaces the quota when the spec block is removed and scopes was set; the Kubernetes API does not allow clearing immutable scopes via a patch.",
+						"Replaces the quota when the spec block is removed and scopes was set; the Kubernetes API does not allow clearing immutable scopes via a patch.",
+					),
+				},
 				NestedObject: schema.NestedBlockObject{
 					Attributes: map[string]schema.Attribute{
 						"hard": schema.MapAttribute{

@@ -445,7 +445,15 @@ func flattenResourceQuotaSpec(ctx context.Context, in api.ResourceQuotaSpec, pri
 		for i, e := range in.ScopeSelector.MatchExpressions {
 			values := types.SetNull(types.StringType)
 			if len(e.Values) > 0 || priorValuesEmpty(p, i) {
-				v, d := types.SetValueFrom(ctx, types.StringType, e.Values)
+				// When the API returns nil (e.g. operator = "Exists") but the prior state
+				// held an empty non-null set, pass []string{} rather than nil so that
+				// SetValueFrom produces an empty set instead of null, preventing a
+				// perpetual diff on every subsequent plan.
+				apiValues := e.Values
+				if apiValues == nil {
+					apiValues = []string{}
+				}
+				v, d := types.SetValueFrom(ctx, types.StringType, apiValues)
 				diags.Append(d...)
 				values = v
 			}

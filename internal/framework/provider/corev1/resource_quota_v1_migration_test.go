@@ -34,9 +34,9 @@ import (
 // from the SDKv2 implementation. It writes state with identity_schema_version 0 and no
 // identity, so upgrading from it also goes through UpgradeIdentity.
 //
-// Unlike namespace_v1, which migrated earlier, this resource was still SDKv2 in 3.4.0, so
+// Unlike namespace_v1, which migrated earlier, this resource was still SDKv2 in 3.6.0, so
 // the constant here is not shared with the namespace tests.
-const resourceQuotaSDKv2Version = "3.4.0"
+const resourceQuotaSDKv2Version = "3.6.0"
 
 // quotaOutcome is what the first plan after leaving SDKv2 must show.
 type quotaOutcome int

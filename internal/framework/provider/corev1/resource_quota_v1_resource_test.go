@@ -515,6 +515,41 @@ func TestResourceQuotaRead(t *testing.T) {
 		}
 	})
 
+	// operator = "Exists" with values = [] in prior state: the API returns nil for Values,
+	// which SetValueFrom turns into null. Without the nil→[]string{} coercion the diff
+	// reappears on every plan after the first apply.
+	t.Run("Exists with prior empty values stays empty, not null", func(t *testing.T) {
+		// Build prior state that already has values = [] (empty non-null) for the Exists expr.
+		prior := quotaFixture(t, s, map[string]string{})
+		prior.Spec[0].ScopeSelector = []corev1.ResourceQuotaScopeSelectorModel{{
+			MatchExpression: []corev1.ResourceQuotaMatchExpressionModel{{
+				ScopeName: types.StringValue("BestEffort"),
+				Operator:  types.StringValue("Exists"),
+				Values:    types.SetValueMust(types.StringType, []attr.Value{}), // empty, not null
+			}},
+		}}
+		state := quotaStateOf(t, s, prior)
+
+		// The API returns nil Values (as it does for Exists).
+		resp := read(serve(k8sv1.ResourceQuotaSpec{
+			ScopeSelector: &k8sv1.ScopeSelector{MatchExpressions: []k8sv1.ScopedResourceSelectorRequirement{
+				{ScopeName: "BestEffort", Operator: "Exists"}, // Values is nil
+			}},
+		}), state)
+		if resp.Diagnostics.HasError() {
+			t.Fatal(resp.Diagnostics)
+		}
+		var got corev1.ResourceQuotaV1Model
+		resp.State.Get(ctx, &got)
+		expr := got.Spec[0].ScopeSelector[0].MatchExpression[0]
+		if expr.Values.IsNull() {
+			t.Error("values must stay empty (non-null) after Read, not flip to null and cause a perpetual diff")
+		}
+		if len(expr.Values.Elements()) != 0 {
+			t.Errorf("values has %d elements, want 0", len(expr.Values.Elements()))
+		}
+	})
+
 	t.Run("generate_name is kept when the API omits it", func(t *testing.T) {
 		m := quotaFixture(t, s, map[string]string{})
 		m.Metadata[0].GenerateName = types.StringValue("quota-")
@@ -987,6 +1022,46 @@ func TestAccKubernetesResourceQuotaV1_withScopes(t *testing.T) {
 					testAccCheckResourceQuotaRecreated(&before, &after),
 					resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scopes.#", "1"),
 					resource.TestCheckTypeSetElemAttr(resourceQuotaResourceName, "spec.0.scopes.*", "NotBestEffort"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesResourceQuotaV1_removeScopedSpecReplaces covers the case where the whole spec
+// block is removed after scopes was set. The Kubernetes API rejects a patch that tries to clear
+// immutable scopes, so the provider must replace the quota instead of trying to update it.
+// The scopes attribute's RequiresReplaceIf cannot catch this: it is absent from the plan once
+// the block is gone, so the guard lives at the spec block level.
+func TestAccKubernetesResourceQuotaV1_removeScopedSpecReplaces(t *testing.T) {
+	var before, after k8sv1.ResourceQuota
+	name := testAccResourceQuotaName()
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesResourceQuotaV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesResourceQuotaV1Config_withScopes(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &before),
+					resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scopes.#", "1"),
+				),
+			},
+			{
+				// Removing the spec block entirely while scopes was set must replace the quota,
+				// not attempt an in-place patch that the API would reject as immutable.
+				Config: testAccKubernetesResourceQuotaV1Config_withSpecBlock(name, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &after),
+					testAccCheckResourceQuotaRecreated(&before, &after),
+					resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.#", "0"),
 				),
 			},
 		},

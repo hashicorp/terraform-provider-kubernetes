@@ -24,6 +24,10 @@ Use it for work that runs at a point of an apply or on demand, such as a schema 
 ### Run a migration from a CronJob template on each release
 
 ```terraform
+variable "release" {
+  type = string
+}
+
 resource "kubernetes_cron_job_v1" "migrate" {
   metadata {
     name      = "db-migrate"

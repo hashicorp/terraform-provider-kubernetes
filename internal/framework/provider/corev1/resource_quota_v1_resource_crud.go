@@ -43,12 +43,8 @@ func (r *ResourceQuotaV1) Create(ctx context.Context, req resource.CreateRequest
 	createTimeout, d := plan.Timeouts.Create(ctx, resourceQuotaDefaultTimeout)
 	resp.Diagnostics.Append(d...)
 
-	clients, _, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -113,12 +109,8 @@ func (r *ResourceQuotaV1) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 
-	clients, filters, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -129,7 +121,7 @@ func (r *ResourceQuotaV1) Read(ctx context.Context, req resource.ReadRequest, re
 		if apierrors.IsNotFound(err) {
 			// Terraform before 1.12 does not send identity on refresh, but the framework
 			// still requires it when Read removes a missing resource.
-			if resp.Identity.Raw.IsNull() {
+			if resp.Identity.Raw.IsFullyNull() {
 				resp.Diagnostics.Append(resp.Identity.Set(ctx, resourceQuotaIdentity(namespace, name))...)
 				if resp.Diagnostics.HasError() {
 					return
@@ -145,8 +137,9 @@ func (r *ResourceQuotaV1) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 
+	metaFilters := meta.(kubernetes.MetadataFilters)
 	metadata, diags := common.FlattenNamespacedMetadata(ctx, quota.ObjectMeta, state.Metadata,
-		filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
+		metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -184,12 +177,8 @@ func (r *ResourceQuotaV1) Update(ctx context.Context, req resource.UpdateRequest
 	updateTimeout, d := plan.Timeouts.Update(ctx, resourceQuotaDefaultTimeout)
 	resp.Diagnostics.Append(d...)
 
-	clients, _, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -266,12 +255,8 @@ func (r *ResourceQuotaV1) Delete(ctx context.Context, req resource.DeleteRequest
 		return
 	}
 
-	clients, _, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return

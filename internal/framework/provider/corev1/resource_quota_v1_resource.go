@@ -32,9 +32,6 @@ var (
 )
 
 type ResourceQuotaV1 struct {
-	// SDKv2Meta must stay func() any: that is the concrete type stored in ProviderData by
-	// internal/framework/provider/provider_configure.go. Asserting to a func returning
-	// kubernetes.KubeClientsets compiles but panics at runtime, so assert the result in meta().
 	SDKv2Meta func() any
 }
 
@@ -48,51 +45,11 @@ func (r *ResourceQuotaV1) Metadata(_ context.Context, req resource.MetadataReque
 }
 
 // Configure implements [resource.ResourceWithConfigure].
-func (r *ResourceQuotaV1) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+func (r *ResourceQuotaV1) Configure(_ context.Context, req resource.ConfigureRequest, _ *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
 	}
-
-	sdkv2Meta, ok := req.ProviderData.(func() any)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected provider data",
-			fmt.Sprintf("Expected func() any, got %T. This is a bug in the provider.", req.ProviderData),
-		)
-		return
-	}
-	r.SDKv2Meta = sdkv2Meta
-}
-
-// meta resolves the SDKv2 provider metadata into the two interfaces this resource needs. The
-// call is deferred until the request because the mux configures the SDKv2 provider
-// independently and its meta is not populated until then. Configure returns early when
-// ProviderData is nil, so SDKv2Meta can legitimately be nil here.
-func (r *ResourceQuotaV1) meta() (kubernetes.KubeClientsets, kubernetes.MetadataFilters, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	if r.SDKv2Meta == nil {
-		diags.AddError("Provider not configured",
-			"The SDKv2 provider metadata is unavailable. This is a bug in the provider.")
-		return nil, nil, diags
-	}
-
-	meta := r.SDKv2Meta()
-	clients, ok := meta.(kubernetes.KubeClientsets)
-	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected kubernetes.KubeClientsets, got %T. This is a bug in the provider.", meta))
-		return nil, nil, diags
-	}
-
-	filters, ok := meta.(kubernetes.MetadataFilters)
-	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected kubernetes.MetadataFilters, got %T. This is a bug in the provider.", meta))
-		return nil, nil, diags
-	}
-
-	return clients, filters, diags
+	r.SDKv2Meta = req.ProviderData.(func() any)
 }
 
 const (
@@ -148,43 +105,6 @@ func (r *ResourceQuotaV1) ImportState(ctx context.Context, req resource.ImportSt
 // which Read then fills in.
 func (r *ResourceQuotaV1) UpgradeIdentity(_ context.Context) map[int64]resource.IdentityUpgrader {
 	return common.UpgradeNamespacedIdentity(resourceQuotaKind, resourceQuotaAPIVersion)
-}
-
-// sdkv2ResourceQuotaStateV0 is kubernetes_resource_quota state as SDKv2 stores it at schema
-// version 0. It is frozen: it describes stored JSON, not this resource's schema.
-//
-// Types follow what SDKv2 3.4.0 wrote, checked against a live apply. Strings are "" when unset.
-// Collections keep their null-vs-empty distinction: an unset scopes is null with a configured
-// spec but [] when the whole spec is omitted, so they stay Go slices and maps, where nil and
-// empty differ.
-type sdkv2ResourceQuotaStateV0 struct {
-	ID       string                             `json:"id"`
-	Metadata []common.SDKv2NamespacedMetadataV0 `json:"metadata"`
-	Spec     []sdkv2ResourceQuotaSpecV0         `json:"spec"`
-	Timeouts *sdkv2ResourceQuotaTimeoutsV0      `json:"timeouts"`
-}
-
-type sdkv2ResourceQuotaSpecV0 struct {
-	Hard          map[string]string                   `json:"hard"`
-	Scopes        []string                            `json:"scopes"`
-	ScopeSelector []sdkv2ResourceQuotaScopeSelectorV0 `json:"scope_selector"`
-}
-
-type sdkv2ResourceQuotaScopeSelectorV0 struct {
-	MatchExpression []sdkv2ResourceQuotaMatchExpressionV0 `json:"match_expression"`
-}
-
-type sdkv2ResourceQuotaMatchExpressionV0 struct {
-	ScopeName string   `json:"scope_name"`
-	Operator  string   `json:"operator"`
-	Values    []string `json:"values"`
-}
-
-// Create and Update are "" when the stored value is null, which is what an empty
-// `timeouts {}` block produces. Both mean unset.
-type sdkv2ResourceQuotaTimeoutsV0 struct {
-	Create string `json:"create"`
-	Update string `json:"update"`
 }
 
 // MoveState implements [resource.ResourceWithMoveState] for

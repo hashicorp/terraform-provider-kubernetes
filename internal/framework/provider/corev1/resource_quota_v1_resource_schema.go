@@ -20,11 +20,20 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+
+	corev1api "k8s.io/api/core/v1"
 )
 
 // resourceQuotaScopes lists the scope names SDKv2 accepted for both spec.scopes and
-// match_expression.scope_name.
-var resourceQuotaScopes = []string{"Terminating", "NotTerminating", "BestEffort", "NotBestEffort", "PriorityClass"}
+// match_expression.scope_name. Upstream defines more scopes; accepting them would widen
+// validation beyond SDKv2, so the list stays as it was.
+var resourceQuotaScopes = []string{
+	string(corev1api.ResourceQuotaScopeTerminating),
+	string(corev1api.ResourceQuotaScopeNotTerminating),
+	string(corev1api.ResourceQuotaScopeBestEffort),
+	string(corev1api.ResourceQuotaScopeNotBestEffort),
+	string(corev1api.ResourceQuotaScopePriorityClass),
+}
 
 // Schema implements [resource.Resource].
 func (r *ResourceQuotaV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
@@ -122,7 +131,12 @@ func (r *ResourceQuotaV1) Schema(ctx context.Context, _ resource.SchemaRequest, 
 												"operator": schema.StringAttribute{
 													Description: "Represents a scope's relationship to a set of values.",
 													Required:    true,
-													Validators:  []validator.String{stringvalidator.OneOf("In", "NotIn", "Exists", "DoesNotExist")},
+													Validators: []validator.String{stringvalidator.OneOf(
+														string(corev1api.ScopeSelectorOpIn),
+														string(corev1api.ScopeSelectorOpNotIn),
+														string(corev1api.ScopeSelectorOpExists),
+														string(corev1api.ScopeSelectorOpDoesNotExist),
+													)},
 												},
 												"values": schema.SetAttribute{
 													Description: "A list of scope selector requirements by scope of the resources.",

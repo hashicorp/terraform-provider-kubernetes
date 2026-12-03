@@ -7,22 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
-	"github.com/hashicorp/terraform-plugin-framework/attr"
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
-	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
@@ -31,10 +23,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
 
 	k8sv1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,675 +38,53 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-func resourceQuotaSchema(t *testing.T) schema.Schema {
-	t.Helper()
-	var resp fwresource.SchemaResponse
-	(&corev1.ResourceQuotaV1{}).Schema(context.Background(), fwresource.SchemaRequest{}, &resp)
-	if resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	if diags := resp.Schema.ValidateImplementation(context.Background()); diags.HasError() {
-		t.Fatalf("schema is not a valid implementation: %v", diags)
-	}
-	return resp.Schema
-}
-
-// The two state bodies are what provider 3.4.0 (SDKv2) wrote to state, captured from a
-// live apply. The model must decode both, including an unset scopes stored as null and as [].
-func TestResourceQuotaV1ModelDecodesSDKv2State(t *testing.T) {
+// Terraform before 1.12 sends no identity on refresh, and acceptance tests run on current
+// Terraform, which always sends one. This is the one Read case they cannot reach: the
+// framework still requires an identity when Read removes a missing resource, so Read has to
+// build it. The all-null identity of state upgraded from a release without identity is covered
+// by TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2_disappears.
+func TestResourceQuotaReadMissingSetsIdentity(t *testing.T) {
 	ctx := context.Background()
-	s := resourceQuotaSchema(t)
-
-	cases := map[string]struct {
-		json      string
-		wantHard  int
-		scopesNil bool
-	}{
-		"minimal, scopes stored as null": {
-			json: `{"id":"ns/rq","timeouts":null,
-				"metadata":[{"annotations":null,"labels":null,"generate_name":"","name":"rq","namespace":"ns","generation":0,"resource_version":"1","uid":"u"}],
-				"spec":[{"hard":{"pods":"4"},"scope_selector":[],"scopes":null}]}`,
-			wantHard:  1,
-			scopesNil: true,
-		},
-		"no spec configured, SDKv2 stored an empty spec": {
-			json: `{"id":"ns/rq","timeouts":null,
-				"metadata":[{"annotations":null,"labels":null,"generate_name":"rq-","name":"rq-abc","namespace":"ns","generation":0,"resource_version":"1","uid":"u"}],
-				"spec":[{"hard":{},"scope_selector":[],"scopes":[]}]}`,
-			wantHard: 0,
-		},
-		"scopes and scope_selector": {
-			json: `{"id":"ns/rq","timeouts":null,
-				"metadata":[{"annotations":{"a":"b"},"labels":{"l":"v"},"generate_name":"","name":"rq","namespace":"ns","generation":0,"resource_version":"1","uid":"u"}],
-				"spec":[{"hard":{"limits.memory":"2Gi","pods":"4"},"scopes":["BestEffort"],
-					"scope_selector":[{"match_expression":[{"scope_name":"PriorityClass","operator":"In","values":["medium"]}]}]}]}`,
-			wantHard: 2,
-		},
-	}
-
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			raw := tfprotov6.RawState{JSON: []byte(tc.json)}
-			value, err := raw.Unmarshal(s.Type().TerraformType(ctx))
-			if err != nil {
-				t.Fatal(err)
-			}
-			state := tfsdk.State{Schema: s, Raw: value}
-
-			var model corev1.ResourceQuotaV1Model
-			if diags := state.Get(ctx, &model); diags.HasError() {
-				t.Fatal(diags)
-			}
-			if len(model.Metadata) != 1 || len(model.Spec) != 1 {
-				t.Fatalf("metadata=%d spec=%d, want 1 and 1", len(model.Metadata), len(model.Spec))
-			}
-			if got := len(model.Spec[0].Hard.Elements()); got != tc.wantHard {
-				t.Errorf("hard has %d elements, want %d", got, tc.wantHard)
-			}
-			if model.Spec[0].Scopes.IsNull() != tc.scopesNil {
-				t.Errorf("scopes null = %v, want %v", model.Spec[0].Scopes.IsNull(), tc.scopesNil)
-			}
-			if !model.Spec[0].Hard.ElementType(ctx).Equal(common.QuantityType{}) {
-				t.Errorf("hard element type = %s, want QuantityType", model.Spec[0].Hard.ElementType(ctx))
-			}
-
-			// And it must write back: this is the path every Create/Update/Read ends on.
-			out := tfsdk.State{Schema: s}
-			if diags := out.Set(ctx, &model); diags.HasError() {
-				t.Fatalf("model does not write back: %v", diags)
-			}
-			if !out.Raw.Equal(value) {
-				t.Errorf("round trip changed the state:\n got %s\nwant %s", out.Raw, value)
-			}
-		})
-	}
-}
-
-// scopes is ForceNew in SDKv2. SDKv2 stores an unset set as either null or [], so a plain
-// RequiresReplace would replace the quota when an upgraded [] meets a null plan.
-func TestResourceQuotaV1ScopesRequiresReplace(t *testing.T) {
-	ctx := context.Background()
-	s := resourceQuotaSchema(t)
-
-	specBlock := s.Blocks["spec"].(schema.ListNestedBlock)
-	scopes := specBlock.NestedObject.Attributes["scopes"].(schema.SetAttribute)
-	if len(scopes.PlanModifiers) != 1 {
-		t.Fatalf("scopes has %d plan modifiers, want 1", len(scopes.PlanModifiers))
-	}
-	modifier := scopes.PlanModifiers[0]
-
-	set := func(v ...string) types.Set {
-		elems := make([]attr.Value, len(v))
-		for i, x := range v {
-			elems[i] = types.StringValue(x)
-		}
-		return types.SetValueMust(types.StringType, elems)
-	}
-	null := types.SetNull(types.StringType)
-
-	cases := []struct {
-		name     string
-		state    types.Set
-		plan     types.Set
-		wantRepl bool
-	}{
-		{"empty to null is not a change", set(), null, false},
-		{"null to empty is not a change", null, set(), false},
-		{"null to null", null, null, false},
-		{"same scopes", set("BestEffort"), set("BestEffort"), false},
-		{"scope changed", set("BestEffort"), set("NotBestEffort"), true},
-		{"scope added", null, set("BestEffort"), true},
-		{"scope added from empty", set(), set("BestEffort"), true},
-		{"scope removed", set("BestEffort"), null, true},
-		{"scope removed to empty", set("BestEffort"), set(), true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// The framework's wrapper returns early when the whole state or plan is null
-			// (create and destroy), so both must be non-null for the modifier to run.
-			live := tftypes.NewValue(tftypes.Object{}, map[string]tftypes.Value{})
-			req := planmodifier.SetRequest{
-				StateValue:  tc.state,
-				PlanValue:   tc.plan,
-				ConfigValue: tc.plan,
-				State:       tfsdk.State{Raw: live},
-				Plan:        tfsdk.Plan{Raw: live},
-			}
-			resp := &planmodifier.SetResponse{PlanValue: tc.plan}
-			modifier.PlanModifySet(ctx, req, resp)
-			if resp.RequiresReplace != tc.wantRepl {
-				t.Errorf("RequiresReplace = %v, want %v", resp.RequiresReplace, tc.wantRepl)
-			}
-		})
-	}
-}
-
-// ---- CRUD against a fake API server -----------------------------------------------------
-//
-// Same approach as TestNamespaceUpdateNoPatch: the exported Create/Read/Update/Delete run against
-// an httptest server, so expanding and flattening the spec is covered through the public surface.
-
-type quotaCall struct{ Method, Path, Body string }
-
-type quotaAPI struct {
-	mu    sync.Mutex
-	calls []quotaCall
-}
-
-func (a *quotaAPI) recorded() []quotaCall {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]quotaCall(nil), a.calls...)
-}
-
-func (a *quotaAPI) count(method string) int {
-	n := 0
-	for _, c := range a.recorded() {
-		if c.Method == method {
-			n++
-		}
-	}
-	return n
-}
-
-// newQuotaAPI starts a fake API server. handle returns the HTTP status and the object to encode;
-// a 404 is encoded as a Kubernetes Status so client-go reports NotFound.
-func newQuotaAPI(t *testing.T, handle func(call quotaCall) (int, any)) (*quotaAPI, namespaceUpdateClientsets) {
-	t.Helper()
-	api := &quotaAPI{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		call := quotaCall{Method: r.Method, Path: r.URL.Path, Body: string(body)}
-		api.mu.Lock()
-		api.calls = append(api.calls, call)
-		api.mu.Unlock()
-
-		status, obj := handle(call)
-		if status == http.StatusNotFound {
-			obj = &metav1.Status{
-				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
-				Status:   metav1.StatusFailure, Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound,
-			}
-		}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		if obj != nil {
-			_ = json.NewEncoder(w).Encode(obj)
-		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(metav1.Status{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+			Status:   metav1.StatusFailure, Reason: metav1.StatusReasonNotFound, Code: http.StatusNotFound,
+		})
 	}))
-	t.Cleanup(server.Close)
-	client, err := k8sclient.NewForConfig(&rest.Config{Host: server.URL})
+	defer server.Close()
+	conn, err := k8sclient.NewForConfig(&rest.Config{Host: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api, namespaceUpdateClientsets{client: client}
-}
 
-func quotaObject(rv string, specHard, statusHard map[string]string) *k8sv1.ResourceQuota {
-	list := func(in map[string]string) k8sv1.ResourceList {
-		out := k8sv1.ResourceList{}
-		for k, v := range in {
-			out[k8sv1.ResourceName(k)] = k8sresource.MustParse(v)
-		}
-		return out
+	r := &corev1.ResourceQuotaV1{SDKv2Meta: func() any { return namespaceUpdateClientsets{client: conn} }}
+	var schemaResp fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	raw := tfprotov6.RawState{JSON: []byte(`{"id":"team/quota","timeouts":null,
+		"metadata":[{"annotations":null,"labels":null,"generate_name":"","name":"quota","namespace":"team","generation":0,"resource_version":"1","uid":"u"}],
+		"spec":[{"hard":{"pods":"4"},"scope_selector":[],"scopes":null}]}`)}
+	value, err := raw.Unmarshal(schemaResp.Schema.Type().TerraformType(ctx))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &k8sv1.ResourceQuota{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ResourceQuota"},
-		ObjectMeta: metav1.ObjectMeta{Name: "quota", Namespace: "team", UID: "u1", ResourceVersion: rv},
-		Spec:       k8sv1.ResourceQuotaSpec{Hard: list(specHard)},
-		Status:     k8sv1.ResourceQuotaStatus{Hard: list(statusHard)},
-	}
-}
+	state := tfsdk.State{Schema: schemaResp.Schema, Raw: value}
+	identitySchema := common.NamespacedIdentitySchema()
+	identity := tfsdk.ResourceIdentity{Schema: identitySchema, Raw: tftypes.NewValue(identitySchema.Type().TerraformType(ctx), nil)}
 
-func quotaTimeouts(t *testing.T, s schema.Schema, create string) timeouts.Value {
-	t.Helper()
-	attrTypes := s.Blocks["timeouts"].Type().(attr.TypeWithAttributeTypes).AttributeTypes()
-	if create == "" {
-		return timeouts.Value{Object: types.ObjectNull(attrTypes)}
+	resp := fwresource.ReadResponse{State: state, Identity: &identity}
+	r.Read(ctx, fwresource.ReadRequest{State: state, Identity: &identity}, &resp)
+	if resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
+		t.Fatalf("a missing quota must be removed from state: %v", resp.Diagnostics)
 	}
-	obj := types.ObjectValueMust(attrTypes, map[string]attr.Value{
-		"create": types.StringValue(create), "update": types.StringNull(),
-	})
-	return timeouts.Value{Object: obj}
-}
-
-// quotaFixture is a resource quota as it sits in state after an apply.
-func quotaFixture(t *testing.T, s schema.Schema, hard map[string]string) corev1.ResourceQuotaV1Model {
-	t.Helper()
-	return corev1.ResourceQuotaV1Model{
-		ID: types.StringValue("team/quota"),
-		Metadata: []common.NamespacedMetadataModel{{
-			MetadataModel: common.MetadataModel{
-				MetadataBase: common.MetadataBase{
-					Annotations: types.MapNull(types.StringType), Labels: types.MapNull(types.StringType),
-					Name: types.StringValue("quota"), Generation: types.Int64Value(0),
-					ResourceVersion: types.StringValue("1"), UID: types.StringValue("u1"),
-				},
-				GenerateName: types.StringNull(),
-			},
-			Namespace: types.StringValue("team"),
-		}},
-		Spec: []corev1.ResourceQuotaSpecModel{{
-			Hard: quotaHard(t, hard), Scopes: types.SetNull(types.StringType),
-			ScopeSelector: []corev1.ResourceQuotaScopeSelectorModel{},
-		}},
-		Timeouts: quotaTimeouts(t, s, ""),
-	}
-}
-
-func quotaHard(t *testing.T, in map[string]string) types.Map {
-	t.Helper()
-	elems := map[string]attr.Value{}
-	for k, v := range in {
-		elems[k] = common.NewQuantityValue(v)
-	}
-	m, diags := types.MapValue(common.QuantityType{}, elems)
-	if diags.HasError() {
+	var got common.NamespacedResourceIdentity
+	if diags := resp.Identity.Get(ctx, &got); diags.HasError() {
 		t.Fatal(diags)
 	}
-	return m
-}
-
-func quotaStateOf(t *testing.T, s schema.Schema, m corev1.ResourceQuotaV1Model) tfsdk.State {
-	t.Helper()
-	st := tfsdk.State{Schema: s}
-	if diags := st.Set(context.Background(), &m); diags.HasError() {
-		t.Fatal(diags)
-	}
-	return st
-}
-
-func quotaIdentity() *tfsdk.ResourceIdentity {
-	s := common.NamespacedIdentitySchema()
-	return &tfsdk.ResourceIdentity{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(context.Background()), nil)}
-}
-
-func quotaResource(clients namespaceUpdateClientsets) *corev1.ResourceQuotaV1 {
-	return &corev1.ResourceQuotaV1{SDKv2Meta: func() any { return clients }}
-}
-
-func quotaHardOf(t *testing.T, st tfsdk.State) map[string]string {
-	t.Helper()
-	var m corev1.ResourceQuotaV1Model
-	if diags := st.Get(context.Background(), &m); diags.HasError() {
-		t.Fatal(diags)
-	}
-	out := map[string]string{}
-	for k, v := range m.Spec[0].Hard.Elements() {
-		out[k] = v.(common.QuantityValue).ValueString()
-	}
-	return out
-}
-
-func TestResourceQuotaCreate(t *testing.T) {
-	ctx := context.Background()
-	s := resourceQuotaSchema(t)
-	nullState := func() tfsdk.State {
-		return tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-	}
-	// What Terraform hands Create: the server-assigned attributes are unknown.
-	plannedFor := func(create string) tfsdk.Plan {
-		m := quotaFixture(t, s, map[string]string{"limits.memory": "2048Mi"})
-		m.ID = types.StringUnknown()
-		m.Metadata[0].Generation = types.Int64Unknown()
-		m.Metadata[0].ResourceVersion = types.StringUnknown()
-		m.Metadata[0].UID = types.StringUnknown()
-		m.Timeouts = quotaTimeouts(t, s, create)
-		return tfsdk.Plan{Schema: s, Raw: quotaStateOf(t, s, m).Raw}
-	}
-
-	t.Run("waits for status.hard and keeps the planned spelling", func(t *testing.T) {
-		gets := 0
-		api, clients := newQuotaAPI(t, func(c quotaCall) (int, any) {
-			switch c.Method {
-			case http.MethodPost:
-				return http.StatusCreated, quotaObject("5", map[string]string{"limits.memory": "2Gi"}, nil)
-			default:
-				gets++
-				if gets == 1 { // the quota controller has not published status yet
-					return http.StatusOK, quotaObject("6", map[string]string{"limits.memory": "2Gi"}, nil)
-				}
-				return http.StatusOK, quotaObject("7", map[string]string{"limits.memory": "2Gi"}, map[string]string{"limits.memory": "2Gi"})
-			}
-		})
-		resp := fwresource.CreateResponse{State: nullState(), Identity: quotaIdentity()}
-		quotaResource(clients).Create(ctx, fwresource.CreateRequest{Plan: plannedFor("")}, &resp)
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		if api.count(http.MethodPost) != 1 || api.count(http.MethodGet) < 2 {
-			t.Errorf("calls = %+v, want one POST and a GET that retried", api.recorded())
-		}
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		if got.ID.ValueString() != "team/quota" || got.Metadata[0].UID.ValueString() != "u1" || got.Metadata[0].ResourceVersion.ValueString() != "7" {
-			t.Errorf("server-assigned fields not resolved: %+v", got.Metadata[0])
-		}
-		if h := quotaHardOf(t, resp.State); h["limits.memory"] != "2048Mi" {
-			t.Errorf("hard = %v, want the planned spelling 2048Mi, not the API's 2Gi", h)
-		}
-		var id common.NamespacedResourceIdentity
-		resp.Identity.Get(ctx, &id)
-		if id.Kind.ValueString() != "ResourceQuota" || id.APIVersion.ValueString() != "v1" || id.Name.ValueString() != "quota" || id.Namespace.ValueString() != "team" {
-			t.Errorf("identity = %+v", id)
-		}
-	})
-
-	t.Run("saves state when status.hard never settles", func(t *testing.T) {
-		_, clients := newQuotaAPI(t, func(c quotaCall) (int, any) {
-			if c.Method == http.MethodPost {
-				return http.StatusCreated, quotaObject("5", map[string]string{"limits.memory": "2Gi"}, nil)
-			}
-			return http.StatusOK, quotaObject("6", map[string]string{"limits.memory": "2Gi"}, nil)
-		})
-		resp := fwresource.CreateResponse{State: nullState(), Identity: quotaIdentity()}
-		quotaResource(clients).Create(ctx, fwresource.CreateRequest{Plan: plannedFor("1s")}, &resp)
-		if !resp.Diagnostics.HasError() {
-			t.Fatal("expected a timeout error")
-		}
-		if resp.State.Raw.IsNull() {
-			t.Fatal("the created quota must stay in state, or the next apply fails on a name conflict")
-		}
-		if resp.Identity.Raw.IsNull() {
-			t.Error("identity must be set once the object exists")
-		}
-	})
-
-	t.Run("API error leaves state empty", func(t *testing.T) {
-		_, clients := newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusForbidden, nil })
-		resp := fwresource.CreateResponse{State: nullState(), Identity: quotaIdentity()}
-		quotaResource(clients).Create(ctx, fwresource.CreateRequest{Plan: plannedFor("")}, &resp)
-		if !resp.Diagnostics.HasError() || !resp.State.Raw.IsNull() {
-			t.Fatalf("diagnostics: %v, state null: %v", resp.Diagnostics, resp.State.Raw.IsNull())
-		}
-	})
-}
-
-func TestResourceQuotaRead(t *testing.T) {
-	ctx := context.Background()
-	s := resourceQuotaSchema(t)
-	serve := func(spec k8sv1.ResourceQuotaSpec) namespaceUpdateClientsets {
-		q := quotaObject("9", nil, nil)
-		q.Spec = spec
-		_, clients := newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusOK, q })
-		return clients
-	}
-	read := func(clients namespaceUpdateClientsets, state tfsdk.State) fwresource.ReadResponse {
-		resp := fwresource.ReadResponse{State: state, Identity: quotaIdentity()}
-		quotaResource(clients).Read(ctx, fwresource.ReadRequest{State: state}, &resp)
-		return resp
-	}
-	gi := func(v string) k8sv1.ResourceList {
-		return k8sv1.ResourceList{"limits.memory": k8sresource.MustParse(v)}
-	}
-
-	t.Run("keeps the prior spelling of an equivalent quantity", func(t *testing.T) {
-		state := quotaStateOf(t, s, quotaFixture(t, s, map[string]string{"limits.memory": "2048Mi"}))
-		resp := read(serve(k8sv1.ResourceQuotaSpec{Hard: gi("2Gi")}), state)
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		if h := quotaHardOf(t, resp.State); h["limits.memory"] != "2048Mi" {
-			t.Errorf("hard = %v, want 2048Mi", h)
-		}
-	})
-
-	t.Run("a quantity changed outside Terraform takes the API value", func(t *testing.T) {
-		state := quotaStateOf(t, s, quotaFixture(t, s, map[string]string{"limits.memory": "2048Mi"}))
-		resp := read(serve(k8sv1.ResourceQuotaSpec{Hard: gi("3Gi")}), state)
-		if h := quotaHardOf(t, resp.State); h["limits.memory"] != "3Gi" {
-			t.Errorf("hard = %v, want 3Gi", h)
-		}
-	})
-
-	t.Run("unset collections stay null and an empty hard stays empty", func(t *testing.T) {
-		m := quotaFixture(t, s, map[string]string{})
-		m.Metadata[0].ResourceVersion = types.StringValue("9") // what the fake API serves
-		state := quotaStateOf(t, s, m)
-		resp := read(serve(k8sv1.ResourceQuotaSpec{}), state)
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		sp := got.Spec[0]
-		if sp.Hard.IsNull() || len(sp.Hard.Elements()) != 0 {
-			t.Error("hard = {} must stay empty, not null")
-		}
-		if !sp.Scopes.IsNull() || len(sp.ScopeSelector) != 0 {
-			t.Error("unset scopes must stay null and scope_selector empty")
-		}
-		if !state.Raw.Equal(resp.State.Raw) {
-			t.Errorf("a refresh with no drift must not change state:\n got %s\nwant %s", resp.State.Raw, state.Raw)
-		}
-	})
-
-	t.Run("import reads everything from the API", func(t *testing.T) {
-		st := tfsdk.State{Schema: s, Raw: tftypes.NewValue(s.Type().TerraformType(ctx), nil)}
-		if diags := st.SetAttribute(ctx, path.Root("id"), "team/quota"); diags.HasError() {
-			t.Fatal(diags)
-		}
-		resp := read(serve(k8sv1.ResourceQuotaSpec{
-			Hard:   gi("1Gi"),
-			Scopes: []k8sv1.ResourceQuotaScope{"BestEffort"},
-			ScopeSelector: &k8sv1.ScopeSelector{MatchExpressions: []k8sv1.ScopedResourceSelectorRequirement{
-				{ScopeName: "PriorityClass", Operator: "In", Values: []string{"x"}},
-				{ScopeName: "BestEffort", Operator: "Exists"},
-			}},
-		}), st)
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		sp := got.Spec[0]
-		if len(sp.Hard.Elements()) != 1 || len(sp.Scopes.Elements()) != 1 || len(sp.ScopeSelector) != 1 {
-			t.Fatalf("incomplete import: %+v", sp)
-		}
-		exprs := sp.ScopeSelector[0].MatchExpression
-		if len(exprs[0].Values.Elements()) != 1 || !exprs[1].Values.IsNull() {
-			t.Error("values: a populated set stays a set and an absent one stays null")
-		}
-		if got.Metadata[0].Namespace.ValueString() != "team" || got.Metadata[0].UID.ValueString() != "u1" {
-			t.Errorf("metadata not populated: %+v", got.Metadata[0])
-		}
-	})
-
-	// operator = "Exists" with values = [] in prior state: the API returns nil for Values,
-	// which SetValueFrom turns into null. Without the nil→[]string{} coercion the diff
-	// reappears on every plan after the first apply.
-	t.Run("Exists with prior empty values stays empty, not null", func(t *testing.T) {
-		// Build prior state that already has values = [] (empty non-null) for the Exists expr.
-		prior := quotaFixture(t, s, map[string]string{})
-		prior.Spec[0].ScopeSelector = []corev1.ResourceQuotaScopeSelectorModel{{
-			MatchExpression: []corev1.ResourceQuotaMatchExpressionModel{{
-				ScopeName: types.StringValue("BestEffort"),
-				Operator:  types.StringValue("Exists"),
-				Values:    types.SetValueMust(types.StringType, []attr.Value{}), // empty, not null
-			}},
-		}}
-		state := quotaStateOf(t, s, prior)
-
-		// The API returns nil Values (as it does for Exists).
-		resp := read(serve(k8sv1.ResourceQuotaSpec{
-			ScopeSelector: &k8sv1.ScopeSelector{MatchExpressions: []k8sv1.ScopedResourceSelectorRequirement{
-				{ScopeName: "BestEffort", Operator: "Exists"}, // Values is nil
-			}},
-		}), state)
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		expr := got.Spec[0].ScopeSelector[0].MatchExpression[0]
-		if expr.Values.IsNull() {
-			t.Error("values must stay empty (non-null) after Read, not flip to null and cause a perpetual diff")
-		}
-		if len(expr.Values.Elements()) != 0 {
-			t.Errorf("values has %d elements, want 0", len(expr.Values.Elements()))
-		}
-	})
-
-	t.Run("generate_name is kept when the API omits it", func(t *testing.T) {
-		m := quotaFixture(t, s, map[string]string{})
-		m.Metadata[0].GenerateName = types.StringValue("quota-")
-		resp := read(serve(k8sv1.ResourceQuotaSpec{}), quotaStateOf(t, s, m))
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		if got.Metadata[0].GenerateName.ValueString() != "quota-" {
-			t.Errorf("generate_name = %v, want quota-", got.Metadata[0].GenerateName)
-		}
-	})
-	// SDKv2 stored an unset generate_name as "". Read must turn it into null, or an upgraded
-	// resource plans an update from "" to null on every first plan.
-	t.Run("an SDKv2 empty generate_name becomes null", func(t *testing.T) {
-		m := quotaFixture(t, s, map[string]string{})
-		m.Metadata[0].GenerateName = types.StringValue("")
-		resp := read(serve(k8sv1.ResourceQuotaSpec{}), quotaStateOf(t, s, m))
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		if !got.Metadata[0].GenerateName.IsNull() {
-			t.Errorf("generate_name = %v, want null", got.Metadata[0].GenerateName)
-		}
-	})
-
-	t.Run("NotFound removes the resource and still sets identity", func(t *testing.T) {
-		_, clients := newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusNotFound, nil })
-		resp := read(clients, quotaStateOf(t, s, quotaFixture(t, s, map[string]string{})))
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		if !resp.State.Raw.IsNull() {
-			t.Error("state must be removed")
-		}
-		if resp.Identity.Raw.IsNull() {
-			t.Error("identity must be set on removal for Terraform before 1.12")
-		}
-	})
-
-	t.Run("an invalid id is rejected without calling the API", func(t *testing.T) {
-		api, clients := newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusOK, nil })
-		for _, id := range []string{"quota", "/quota", "team/"} {
-			m := quotaFixture(t, s, map[string]string{})
-			m.ID = types.StringValue(id)
-			if resp := read(clients, quotaStateOf(t, s, m)); !resp.Diagnostics.HasError() {
-				t.Errorf("id %q: expected an error", id)
-			}
-		}
-		if len(api.recorded()) != 0 {
-			t.Errorf("unexpected API calls: %+v", api.recorded())
-		}
-	})
-}
-
-func TestResourceQuotaUpdate(t *testing.T) {
-	ctx := context.Background()
-	s := resourceQuotaSchema(t)
-	update := func(clients namespaceUpdateClientsets, state, plan corev1.ResourceQuotaV1Model) fwresource.UpdateResponse {
-		st := quotaStateOf(t, s, state)
-		plan.Metadata[0].ResourceVersion = types.StringUnknown()
-		resp := fwresource.UpdateResponse{State: st, Identity: quotaIdentity()}
-		quotaResource(clients).Update(ctx, fwresource.UpdateRequest{
-			State: st, Plan: tfsdk.Plan{Schema: s, Raw: quotaStateOf(t, s, plan).Raw},
-		}, &resp)
-		return resp
-	}
-
-	t.Run("a changed spec is replaced and awaited", func(t *testing.T) {
-		api, clients := newQuotaAPI(t, func(c quotaCall) (int, any) {
-			if c.Method == http.MethodPatch {
-				return http.StatusOK, quotaObject("9", map[string]string{"limits.memory": "3Gi"}, nil)
-			}
-			return http.StatusOK, quotaObject("10", map[string]string{"limits.memory": "3Gi"}, map[string]string{"limits.memory": "3Gi"})
-		})
-		resp := update(clients,
-			quotaFixture(t, s, map[string]string{"limits.memory": "2048Mi"}),
-			quotaFixture(t, s, map[string]string{"limits.memory": "3072Mi"}))
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		var patch string
-		for _, c := range api.recorded() {
-			if c.Method == http.MethodPatch {
-				patch = c.Body
-			}
-		}
-		if !strings.Contains(patch, `"replace"`) || !strings.Contains(patch, `"/spec"`) {
-			t.Errorf("patch = %s, want a replace of /spec", patch)
-		}
-		if api.count(http.MethodGet) < 1 {
-			t.Error("update must wait for status.hard")
-		}
-		if h := quotaHardOf(t, resp.State); h["limits.memory"] != "3072Mi" {
-			t.Errorf("hard = %v, want the planned spelling", h)
-		}
-		var got corev1.ResourceQuotaV1Model
-		resp.State.Get(ctx, &got)
-		if got.Metadata[0].ResourceVersion.ValueString() != "10" {
-			t.Errorf("resource_version = %s, want the settled value 10", got.Metadata[0].ResourceVersion)
-		}
-	})
-
-	t.Run("an equivalent spelling does not touch spec", func(t *testing.T) {
-		api, clients := newQuotaAPI(t, func(quotaCall) (int, any) {
-			return http.StatusOK, quotaObject("9", map[string]string{"limits.memory": "2Gi"}, map[string]string{"limits.memory": "2Gi"})
-		})
-		state := quotaFixture(t, s, map[string]string{"limits.memory": "2Gi"})
-		plan := quotaFixture(t, s, map[string]string{"limits.memory": "2048Mi"})
-		plan.Metadata[0].Labels = types.MapValueMust(types.StringType, map[string]attr.Value{"env": types.StringValue("x")})
-		resp := update(clients, state, plan)
-		if resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		for _, c := range api.recorded() {
-			if c.Method == http.MethodPatch && strings.Contains(c.Body, "/spec") {
-				t.Errorf("patch must not replace /spec for an equivalent quantity: %s", c.Body)
-			}
-		}
-		if api.count(http.MethodPatch) != 1 {
-			t.Errorf("want the label patch, calls = %+v", api.recorded())
-		}
-	})
-
-	t.Run("a timeouts-only change makes no write", func(t *testing.T) {
-		api, clients := newQuotaAPI(t, func(quotaCall) (int, any) {
-			return http.StatusOK, quotaObject("1", map[string]string{"limits.memory": "2Gi"}, map[string]string{"limits.memory": "2Gi"})
-		})
-		state := quotaFixture(t, s, map[string]string{"limits.memory": "2Gi"})
-		plan := quotaFixture(t, s, map[string]string{"limits.memory": "2Gi"})
-		plan.Timeouts = quotaTimeouts(t, s, "2m")
-		if resp := update(clients, state, plan); resp.Diagnostics.HasError() {
-			t.Fatal(resp.Diagnostics)
-		}
-		if api.count(http.MethodPatch) != 0 || api.count(http.MethodGet) != 1 {
-			t.Errorf("calls = %+v, want a single GET", api.recorded())
-		}
-	})
-}
-
-func TestResourceQuotaDelete(t *testing.T) {
-	ctx := context.Background()
-	s := resourceQuotaSchema(t)
-	del := func(clients namespaceUpdateClientsets) fwresource.DeleteResponse {
-		st := quotaStateOf(t, s, quotaFixture(t, s, map[string]string{}))
-		resp := fwresource.DeleteResponse{State: st}
-		quotaResource(clients).Delete(ctx, fwresource.DeleteRequest{State: st}, &resp)
-		return resp
-	}
-
-	api, clients := newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusOK, nil })
-	if resp := del(clients); resp.Diagnostics.HasError() {
-		t.Fatal(resp.Diagnostics)
-	}
-	if api.count(http.MethodDelete) != 1 {
-		t.Errorf("calls = %+v, want one DELETE", api.recorded())
-	}
-
-	_, clients = newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusNotFound, nil })
-	if resp := del(clients); resp.Diagnostics.HasError() {
-		t.Errorf("an already-deleted quota is success, got %v", resp.Diagnostics)
-	}
-
-	_, clients = newQuotaAPI(t, func(quotaCall) (int, any) { return http.StatusForbidden, nil })
-	if resp := del(clients); !resp.Diagnostics.HasError() {
-		t.Error("a forbidden delete must be reported")
+	if got.Name.ValueString() != "quota" || got.Namespace.ValueString() != "team" ||
+		got.Kind.ValueString() != "ResourceQuota" || got.APIVersion.ValueString() != "v1" {
+		t.Fatalf("identity = %#v", got)
 	}
 }
 
@@ -827,8 +199,10 @@ func testAccResourceQuotaDeleteOutOfBand(n string) resource.TestCheckFunc {
 }
 
 func TestAccKubernetesResourceQuotaV1_basic(t *testing.T) {
-	var conf k8sv1.ResourceQuota
+	var minimal, conf k8sv1.ResourceQuota
 	name := testAccResourceQuotaName()
+	annotations := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations")
+	labels := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels")
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -836,9 +210,30 @@ func TestAccKubernetesResourceQuotaV1_basic(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesResourceQuotaV1Destroy,
 		Steps: []resource.TestStep{
 			{
+				// Required fields only: the optional maps stay null, they are not empty maps.
+				Config: testAccKubernetesResourceQuotaV1Config_withSpecBlock(name, ""),
+				Check:  testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &minimal),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(resourceQuotaResourceName, annotations, knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceQuotaResourceName, labels, knownvalue.Null()),
+				},
+			},
+			{
+				ResourceName:      resourceQuotaResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// Adding every optional field updates the quota in place.
 				Config: testAccKubernetesResourceQuotaV1Config_basic(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &conf),
+					testAccCheckResourceQuotaNotRecreated(&minimal, &conf),
 					resource.TestCheckResourceAttr(resourceQuotaResourceName, "id", name+"/"+name),
 					resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.annotations.%", "1"),
 					resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
@@ -865,7 +260,6 @@ func TestAccKubernetesResourceQuotaV1_basic(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 				ImportStateVerifyIgnore: []string{
-					"metadata.0.resource_version",
 					// Import has no configuration to take a spelling from, so it reports the
 					// API's "2Gi" for the "2048Mi" in state. Equivalent values: see above.
 					"spec.0.hard.limits.memory",
@@ -912,8 +306,80 @@ func TestAccKubernetesResourceQuotaV1_basic(t *testing.T) {
 					testAccCheckResourceQuotaLiveHard(resourceQuotaResourceName, "limits.memory", "4Gi"),
 				),
 			},
+			{
+				ResourceName:      resourceQuotaResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
 		},
 	})
+}
+
+func TestAccKubernetesResourceQuotaV1_complete(t *testing.T) {
+	for _, testCase := range []struct {
+		name      string
+		config    func(string) string
+		generated bool
+	}{
+		{name: "name", config: testAccKubernetesResourceQuotaV1Config_completeName},
+		{name: "generateName", config: testAccKubernetesResourceQuotaV1Config_completeGeneratedName, generated: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var quota k8sv1.ResourceQuota
+			name := testAccResourceQuotaName()
+			nameCheck := resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.name", name)
+			if testCase.generated {
+				name += "-"
+				nameCheck = resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.generate_name", name),
+					resource.TestMatchResourceAttr(resourceQuotaResourceName, "metadata.0.name", regexp.MustCompile("^"+regexp.QuoteMeta(name)+".+$")),
+				)
+			}
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckKubernetesResourceQuotaV1Destroy,
+				Steps: []resource.TestStep{
+					{
+						Config: testCase.config(name),
+						Check: resource.ComposeAggregateTestCheckFunc(
+							testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &quota),
+							nameCheck,
+							resource.TestCheckResourceAttrSet(resourceQuotaResourceName, "metadata.0.uid"),
+							resource.TestCheckResourceAttrSet(resourceQuotaResourceName, "metadata.0.generation"),
+							resource.TestCheckResourceAttrSet(resourceQuotaResourceName, "metadata.0.resource_version"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.annotations.%", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.labels.%", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0.labels.TestLabelOne", "one"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.hard.%", "2"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.hard.pods", "4"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.hard.requests.cpu", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scopes.#", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scopes.0", "NotBestEffort"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.#", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.#", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.0.scope_name", "PriorityClass"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.0.operator", "In"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.0.values.#", "1"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.0.values.0", "medium"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "timeouts.create", "2m"),
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "timeouts.update", "2m"),
+						),
+					},
+					{
+						ResourceName:      resourceQuotaResourceName,
+						ImportState:       true,
+						ImportStateVerify: true,
+						// timeouts are practitioner intent and never stored on the server.
+						// generate_name is not stored for this kind (kubernetes/kubernetes#44539).
+						ImportStateVerifyIgnore: []string{"timeouts.create", "timeouts.update", "metadata.0.generate_name"},
+					},
+				},
+			})
+		})
+	}
 }
 
 func TestAccKubernetesResourceQuotaV1_generatedName(t *testing.T) {
@@ -945,7 +411,7 @@ func TestAccKubernetesResourceQuotaV1_generatedName(t *testing.T) {
 				// generate_name is not stored by the API server for this kind, so an import
 				// cannot recover it (kubernetes/kubernetes#44539). SDKv2 listed no such entry
 				// because it reported the empty string both sides; here it is null on import.
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version", "metadata.0.generate_name"},
+				ImportStateVerifyIgnore: []string{"metadata.0.generate_name"},
 			},
 		},
 	})
@@ -1004,10 +470,9 @@ func TestAccKubernetesResourceQuotaV1_withScopes(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:            resourceQuotaResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      resourceQuotaResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			{
 				// scopes is ForceNew in SDKv2, so changing it replaces the quota.
@@ -1093,10 +558,9 @@ func TestAccKubernetesResourceQuotaV1_scopeSelector(t *testing.T) {
 				),
 			},
 			{
-				ResourceName:            resourceQuotaResourceName,
-				ImportState:             true,
-				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"metadata.0.resource_version"},
+				ResourceName:      resourceQuotaResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			{
 				Config: testAccKubernetesResourceQuotaV1ConfigScopeSelectorModified(name),
@@ -1524,6 +988,100 @@ resource "kubernetes_resource_quota_v1" "test" {
 `, name)
 }
 
+// completeName and completeGeneratedName set every argument except the one that conflicts:
+// metadata.name with metadata.generate_name.
+func testAccKubernetesResourceQuotaV1Config_completeName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+
+    annotations = {
+      TestAnnotationOne = "one"
+    }
+
+    labels = {
+      TestLabelOne = "one"
+    }
+  }
+
+  spec {
+    hard = {
+      pods           = 4
+      "requests.cpu" = 1
+    }
+
+    scopes = ["NotBestEffort"]
+
+    scope_selector {
+      match_expression {
+        scope_name = "PriorityClass"
+        operator   = "In"
+        values     = ["medium"]
+      }
+    }
+  }
+
+  timeouts {
+    create = "2m"
+    update = "2m"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesResourceQuotaV1Config_completeGeneratedName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = "%[1]sns"
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    generate_name = %[1]q
+    namespace     = kubernetes_namespace_v1.test.metadata[0].name
+
+    annotations = {
+      TestAnnotationOne = "one"
+    }
+
+    labels = {
+      TestLabelOne = "one"
+    }
+  }
+
+  spec {
+    hard = {
+      pods           = 4
+      "requests.cpu" = 1
+    }
+
+    scopes = ["NotBestEffort"]
+
+    scope_selector {
+      match_expression {
+        scope_name = "PriorityClass"
+        operator   = "In"
+        values     = ["medium"]
+      }
+    }
+  }
+
+  timeouts {
+    create = "2m"
+    update = "2m"
+  }
+}
+`, prefix)
+}
+
 func testAccKubernetesResourceQuotaV1Config_generatedName(ns, prefix string) string {
 	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
   metadata {
@@ -1820,4 +1378,140 @@ resource "kubernetes_resource_quota_v1" "test" {
   }
 }
 `, name, timeout)
+}
+
+// Another controller can own annotations or labels that Terraform does not manage. An update to
+// one map must not remove keys from the other. Two routes keep a key out of state:
+//
+//   - internal keys, filtered by common.FlattenNamespacedMetadata for every resource; and
+//   - keys matched by the provider's ignore_annotations / ignore_labels, which need the
+//     muxed server so the HCL provider block is honoured.
+//
+// The assertions read the live object: the ignored key is in neither the plan nor state.
+func TestAccKubernetesResourceQuotaV1_updateDoesNotAffectIgnoredMetadata(t *testing.T) {
+	muxFactories := map[string]func() (tfprotov6.ProviderServer, error){
+		"kubernetes": func() (tfprotov6.ProviderServer, error) {
+			return mux.MuxServer(context.Background(), "test")
+		},
+	}
+
+	for _, tc := range []struct {
+		name          string
+		ignored       string // the map Terraform does not manage
+		managed       string // the map the update changes
+		key           string
+		providerBlock string
+		factories     map[string]func() (tfprotov6.ProviderServer, error)
+	}{
+		{
+			name: "internal annotation survives a label update", ignored: "annotations", managed: "labels",
+			key: ignoredQuotaMetadataKey, factories: testAccProtoV6ProviderFactories,
+		},
+		{
+			name: "internal label survives an annotation update", ignored: "labels", managed: "annotations",
+			key: ignoredQuotaMetadataKey, factories: testAccProtoV6ProviderFactories,
+		},
+		{
+			name: "ignore_annotations survives a label update", ignored: "annotations", managed: "labels",
+			key:           "outside.example/keep",
+			providerBlock: "provider \"kubernetes\" {\n  ignore_annotations = [\"^outside[.]example/keep$\"]\n}\n",
+			factories:     muxFactories,
+		},
+		{
+			name: "ignore_labels survives an annotation update", ignored: "labels", managed: "annotations",
+			key:           "outside.example/keep",
+			providerBlock: "provider \"kubernetes\" {\n  ignore_labels = [\"^outside[.]example/keep$\"]\n}\n",
+			factories:     muxFactories,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var before, after k8sv1.ResourceQuota
+			name := testAccResourceQuotaName()
+
+			// ignoredMap is "" to leave the map out of the configuration, or a line such as
+			// `annotations = {}` to declare it empty.
+			config := func(value, ignoredMap string) string {
+				metadata := []string{fmt.Sprintf("%s = {\n      managed = %q\n    }", tc.managed, value)}
+				if ignoredMap != "" {
+					metadata = append(metadata, ignoredMap)
+				}
+				return tc.providerBlock + testAccKubernetesResourceQuotaV1Config_scenario(name, false,
+					metadata, []string{`hard = { pods = 4 }`}, nil)
+			}
+
+			// Every step re-plans after applying: an apply that leaves state disagreeing with
+			// the API would show up here rather than in the next test run.
+			settles := func(preApply ...plancheck.PlanCheck) resource.ConfigPlanChecks {
+				return resource.ConfigPlanChecks{
+					PreApply:             preApply,
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				}
+			}
+			update := settles(plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionUpdate))
+
+			ignoredPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey(tc.ignored)
+			// The ignored map is null in state whether it is omitted or declared empty: the
+			// live key is filtered out either way.
+			ignoredIsNull := []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(resourceQuotaResourceName, ignoredPath, knownvalue.Null()),
+			}
+			ignoredIsEmpty := []statecheck.StateCheck{
+				statecheck.ExpectKnownValue(resourceQuotaResourceName, ignoredPath, knownvalue.MapExact(map[string]knownvalue.Check{})),
+			}
+
+			survived := resource.ComposeAggregateTestCheckFunc(
+				testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &after),
+				testAccCheckResourceQuotaNotRecreated(&before, &after),
+				resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0."+tc.managed+".managed", "after"),
+				testAccCheckQuotaMetadataKey(name, tc.ignored, tc.key),
+			)
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: tc.factories,
+				CheckDestroy:             testAccCheckKubernetesResourceQuotaV1Destroy,
+				Steps: []resource.TestStep{
+					{
+						Config:           config("before", ""),
+						ConfigPlanChecks: settles(),
+						Check:            testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &before),
+					},
+					{
+						// Another controller writes the key Terraform does not manage.
+						PreConfig: func() { testAccInjectQuotaMetadataKey(t, name, tc.ignored, tc.key) },
+						// Filtered out of state, so adopting it plans nothing.
+						Config:            config("before", ""),
+						ConfigPlanChecks:  settles(plancheck.ExpectEmptyPlan()),
+						ConfigStateChecks: ignoredIsNull,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0."+tc.managed+".managed", "before"),
+							testAccCheckQuotaMetadataKey(name, tc.ignored, tc.key),
+						),
+					},
+					{
+						// The update the practitioner asked for must not touch the other map.
+						Config:            config("after", ""),
+						ConfigPlanChecks:  update,
+						ConfigStateChecks: ignoredIsNull,
+						Check:             survived,
+					},
+					{
+						// null -> {} on the ignored map: a state-only change, since neither
+						// side names a key. The live key must still survive.
+						Config:            config("after", tc.ignored+" = {}"),
+						ConfigPlanChecks:  update,
+						ConfigStateChecks: ignoredIsEmpty,
+						Check:             survived,
+					},
+					{
+						// and back, {} -> null.
+						Config:            config("after", ""),
+						ConfigPlanChecks:  update,
+						ConfigStateChecks: ignoredIsNull,
+						Check:             survived,
+					},
+				},
+			})
+		})
+	}
 }

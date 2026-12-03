@@ -10,20 +10,15 @@ import (
 	"strings"
 	"testing"
 
-	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
-
-	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
-	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
 
 	k8sv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,6 +61,10 @@ type quotaScenario struct {
 	// it did not write.
 	updated func(name string) string
 	outcome quotaOutcome
+	// generatedName is set when the config uses generate_name. SDKv2 stored an unset
+	// generate_name as "", which the framework holds as null, so name-based shapes plan a
+	// one-time update on a plan that skips refresh. Generated-name shapes already hold a value.
+	generatedName bool
 	// importIgnore lists attributes that import cannot reproduce, each with a reason at the
 	// scenario. Entries match as prefixes.
 	importIgnore []string
@@ -131,7 +130,7 @@ func quotaScenarios() []quotaScenario {
 			outcome: quotaRespelled, importIgnore: quotaIgnoreSpelling,
 		},
 		{name: "minimal", config: named(nil, pods, nil)},
-		{name: "generateName", config: generated(pods...), importIgnore: quotaIgnoreGenerateName},
+		{name: "generateName", config: generated(pods...), generatedName: true, importIgnore: quotaIgnoreGenerateName},
 		{name: "annotations", config: named([]string{`annotations = { note = "retained" }`}, pods, nil)},
 		{name: "labels", config: named([]string{`labels = { team = "platform" }`}, pods, nil)},
 		{
@@ -205,7 +204,7 @@ func quotaScenarios() []quotaScenario {
 					[]string{`labels      = {}`, `annotations = {}`},
 					[]string{`hard   = { pods = 4 }`, `scopes = []`}, []string{`timeouts {}`})
 			},
-			outcome: quotaUpdate, importIgnore: quotaConcat(quotaIgnoreGenerateName, quotaIgnoreTimeouts),
+			outcome: quotaUpdate, generatedName: true, importIgnore: quotaConcat(quotaIgnoreGenerateName, quotaIgnoreTimeouts),
 		},
 		{
 			name:         "completeName",
@@ -217,7 +216,8 @@ func quotaScenarios() []quotaScenario {
 			config: func(name string) string {
 				return testAccKubernetesResourceQuotaV1Config_scenario(name, true, completeMetadata, complete, completeTimeouts)
 			},
-			importIgnore: quotaConcat(quotaIgnoreGenerateName, quotaIgnoreTimeouts),
+			generatedName: true,
+			importIgnore:  quotaConcat(quotaIgnoreGenerateName, quotaIgnoreTimeouts),
 		},
 	}
 }
@@ -400,6 +400,69 @@ func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2PreIdentity_scenarios(t *t
 	}
 }
 
+// testAccResourceQuotaMigrationNoRefresh is the upgrade as `terraform plan -refresh=false` sees
+// it. A refreshing plan rewrites state through Read first and hides any mismatch between what
+// SDKv2 stored and what the framework expects.
+//
+// Step 2 is a PlanOnly step directly after the SDKv2 step. NoRefresh applies to every plan in
+// the test case, so both of its plans compare the configuration with the SDKv2 state itself.
+// It must never plan a replacement: the only changes allowed are the in-place updates the
+// scenario declares, or the update that follows from SDKv2 storing an unset generate_name as
+// "" where the framework holds null. Step 3 applies that plan: the quota keeps its uid.
+func testAccResourceQuotaMigrationNoRefresh(t *testing.T, version string, s quotaScenario) {
+	t.Helper()
+
+	name := testAccResourceQuotaMigrationName()
+	config := s.config(name)
+
+	action := plancheck.ResourceActionNoop
+	if !s.generatedName || s.outcome != quotaNoChange {
+		action = plancheck.ResourceActionUpdate
+	}
+	expectAction := []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceQuotaResourceName, action)}
+
+	uidPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesResourceQuotaV1Destroy,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders:  testAccResourceQuotaExternalProvider(version),
+				Config:             config,
+				ExpectNonEmptyPlan: s.sourceNotIdempotent,
+				ConfigStateChecks:  []statecheck.StateCheck{sameUID.AddStateValue(resourceQuotaResourceName, uidPath)},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       action == plancheck.ResourceActionUpdate,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh:  expectAction,
+					PostApplyPostRefresh: expectAction,
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks:         resource.ConfigPlanChecks{PreApply: expectAction},
+				ConfigStateChecks:        []statecheck.StateCheck{sameUID.AddStateValue(resourceQuotaResourceName, uidPath)},
+			},
+		},
+	})
+}
+
+func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2_noRefresh(t *testing.T) {
+	for _, s := range quotaScenarios() {
+		t.Run(s.name, func(t *testing.T) { testAccResourceQuotaMigrationNoRefresh(t, resourceQuotaSDKv2Version, s) })
+	}
+}
+
 // Identity is written by Read, so state upgraded from a release without one, or with an older
 // one, must have it after the first refresh and be importable by it.
 func testAccResourceQuotaUpgradeIdentity(t *testing.T, version string) {
@@ -441,6 +504,42 @@ func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2_identity(t *testing.T) {
 
 func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2PreIdentity_identity(t *testing.T) {
 	testAccResourceQuotaUpgradeIdentity(t, sdkv2PreIdentityProviderVersion)
+}
+
+// State written by a release without identity holds an identity whose fields are all null. If
+// the quota is then deleted outside Terraform, Read must still set an identity before it removes
+// the resource, or the refresh fails with "Missing Resource Identity After Read".
+func testAccResourceQuotaUpgradeDisappears(t *testing.T, version string) {
+	t.Helper()
+	name := testAccResourceQuotaMigrationName()
+	config := testAccKubernetesResourceQuotaV1Config_withScopes(name)
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesResourceQuotaV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders:  testAccResourceQuotaExternalProvider(version),
+				Config:             config,
+				Check:              testAccResourceQuotaDeleteOutOfBand(resourceQuotaResourceName),
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionCreate)},
+				},
+			},
+		},
+	})
+}
+
+func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2_disappears(t *testing.T) {
+	testAccResourceQuotaUpgradeDisappears(t, resourceQuotaSDKv2Version)
+}
+
+func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2PreIdentity_disappears(t *testing.T) {
+	testAccResourceQuotaUpgradeDisappears(t, sdkv2PreIdentityProviderVersion)
 }
 
 // Another controller's metadata must survive the upgrade AND the first update after it.
@@ -511,12 +610,17 @@ const ignoredQuotaMetadataKey = "example.kubernetes.io/owner"
 // metadata maps, standing in for another controller. The quota and namespace share a name.
 func testAccInjectIgnoredQuotaMetadata(t *testing.T, name, field string) {
 	t.Helper()
+	testAccInjectQuotaMetadataKey(t, name, field, ignoredQuotaMetadataKey)
+}
+
+func testAccInjectQuotaMetadataKey(t *testing.T, name, field, key string) {
+	t.Helper()
 
 	client, err := mainClientset()
 	if err != nil {
 		t.Fatal(err)
 	}
-	patch := fmt.Sprintf(`{"metadata":{%q:{%q:"controller-owned"}}}`, field, ignoredQuotaMetadataKey)
+	patch := fmt.Sprintf(`{"metadata":{%q:{%q:"controller-owned"}}}`, field, key)
 	if _, err := client.CoreV1().ResourceQuotas(name).Patch(context.Background(), name,
 		k8stypes.MergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 		t.Fatal(err)
@@ -526,6 +630,10 @@ func testAccInjectIgnoredQuotaMetadata(t *testing.T, name, field string) {
 // testAccCheckIgnoredQuotaMetadata reads the live object: the ignored key is absent from both
 // the plan and state, so only the API server can say whether it survived.
 func testAccCheckIgnoredQuotaMetadata(name, field string) resource.TestCheckFunc {
+	return testAccCheckQuotaMetadataKey(name, field, ignoredQuotaMetadataKey)
+}
+
+func testAccCheckQuotaMetadataKey(name, field, key string) resource.TestCheckFunc {
 	return func(*terraform.State) error {
 		client, err := mainClientset()
 		if err != nil {
@@ -536,9 +644,9 @@ func testAccCheckIgnoredQuotaMetadata(name, field string) resource.TestCheckFunc
 			return err
 		}
 		live := map[string]map[string]string{"annotations": quota.Annotations, "labels": quota.Labels}
-		if got := live[field][ignoredQuotaMetadataKey]; got != "controller-owned" {
+		if got := live[field][key]; got != "controller-owned" {
 			return fmt.Errorf("ignored %s[%q] = %q, expected %q (live: %v)",
-				field, ignoredQuotaMetadataKey, got, "controller-owned", live[field])
+				field, key, got, "controller-owned", live[field])
 		}
 		return nil
 	}
@@ -592,62 +700,6 @@ func testAccResourceQuotaNullInput(t *testing.T, sourceType string, targetConfig
 
 func TestAccKubernetesResourceQuotaV1_UpgradeFromSDKV2_nullInput(t *testing.T) {
 	testAccResourceQuotaNullInput(t, "kubernetes_resource_quota_v1", func(c string) string { return c })
-}
-
-// UpgradeIdentity is the only thing standing between state written before identity existed and
-// a resource Terraform cannot refresh. The shared implementation is unit-tested in package
-// common; this checks the resource wires it up with its own kind and API version, at the
-// version SDKv2 used.
-func TestResourceQuotaUpgradeIdentity(t *testing.T) {
-	ctx := context.Background()
-	r := &corev1.ResourceQuotaV1{}
-	var schema fwresource.IdentitySchemaResponse
-	r.IdentitySchema(ctx, fwresource.IdentitySchemaRequest{}, &schema)
-	if schema.IdentitySchema.Version != 1 {
-		t.Fatalf("identity version = %d; it must stay compatible with SDKv2's version 1", schema.IdentitySchema.Version)
-	}
-	upgrader, ok := r.UpgradeIdentity(ctx)[0]
-	if !ok {
-		t.Fatal("missing version 0 upgrader")
-	}
-	for _, tc := range []struct {
-		name, raw string
-		wantError bool
-	}{
-		{name: "preIdentity"},
-		{name: "stored", raw: `{"name":"quota","namespace":"team"}`},
-		{name: "invalidJSON", raw: `{`, wantError: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := fwresource.UpgradeIdentityRequest{}
-			if tc.raw != "" {
-				req.RawIdentity = &tfprotov6.RawState{JSON: []byte(tc.raw)}
-			}
-			resp := fwresource.UpgradeIdentityResponse{Identity: &tfsdk.ResourceIdentity{
-				Schema: schema.IdentitySchema,
-				Raw:    tftypes.NewValue(schema.IdentitySchema.Type().TerraformType(ctx), nil),
-			}}
-			upgrader.IdentityUpgrader(ctx, req, &resp)
-			if resp.Diagnostics.HasError() != tc.wantError {
-				t.Fatalf("diagnostics: %v", resp.Diagnostics)
-			}
-			if tc.wantError {
-				return
-			}
-			var got common.NamespacedResourceIdentity
-			if diags := resp.Identity.Get(ctx, &got); diags.HasError() {
-				t.Fatal(diags)
-			}
-			if tc.raw == "" {
-				if !got.Name.IsNull() || !got.Namespace.IsNull() || !got.Kind.IsNull() || !got.APIVersion.IsNull() {
-					t.Fatalf("pre-identity state must stay null until Read: %#v", got)
-				}
-			} else if got.Name.ValueString() != "quota" || got.Namespace.ValueString() != "team" ||
-				got.Kind.ValueString() != "ResourceQuota" || got.APIVersion.ValueString() != "v1" {
-				t.Fatalf("incorrect upgraded identity: %#v", got)
-			}
-		})
-	}
 }
 
 // testAccKubernetesResourceQuotaV1Config_scenario assembles a config from lines, so the

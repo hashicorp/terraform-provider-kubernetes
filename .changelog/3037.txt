@@ -1,5 +1,5 @@
 ```release-note:note
-`resource/kubernetes_resource_quota_v1`: Migrated from terraform-plugin-sdk/v2 to terraform-plugin-framework, retaining the existing resource name and configuration block syntax, and adding resource identity. `moved` blocks from the deprecated `kubernetes_resource_quota` resource are supported with Terraform 1.8 or later. The first plan after upgrading may show a one-time in-place update that does not replace the resource quota or change the Kubernetes object. Import IDs require a non-empty namespace and name. See the resource documentation for details.
+`resource/kubernetes_resource_quota_v1`: Migrated from terraform-plugin-sdk/v2 to terraform-plugin-framework, retaining the existing resource name and configuration block syntax, and adding resource identity, including upgrades from versions before identity support. `moved` blocks from the deprecated `kubernetes_resource_quota` resource are supported with Terraform 1.8 or later, and importing by identity in an `import` block needs Terraform 1.12 or later. The first plan after upgrading or moving can show a one-time in-place update.
 ```
 
 ```release-note:breaking-change

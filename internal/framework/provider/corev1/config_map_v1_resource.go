@@ -76,24 +76,32 @@ func (c *ConfigMapV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 		return
 	}
 
-	var state, plan ConfigMapV1Model
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	// Read only the attributes compared here. The full model holds metadata as a slice,
+	// which cannot hold an unknown block (a dynamic metadata block whose for_each is not
+	// yet known), so decoding the whole plan would fail where SDKv2 planned.
+	var stateImmutable, planImmutable types.Bool
+	var stateData, planData, stateBinaryData, planBinaryData types.Map
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("immutable"), &stateImmutable)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("immutable"), &planImmutable)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("data"), &stateData)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("data"), &planData)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("binary_data"), &stateBinaryData)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("binary_data"), &planBinaryData)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if !state.Immutable.ValueBool() {
+	if !stateImmutable.ValueBool() {
 		return
 	}
 
-	if !configMapMapsEquivalent(state.Data, plan.Data) {
+	if !configMapMapsEquivalent(stateData, planData) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("data"))
 	}
-	if !configMapMapsEquivalent(state.BinaryData, plan.BinaryData) {
+	if !configMapMapsEquivalent(stateBinaryData, planBinaryData) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("binary_data"))
 	}
-	if !plan.Immutable.IsUnknown() && plan.Immutable.ValueBool() != state.Immutable.ValueBool() {
+	if !planImmutable.IsUnknown() && planImmutable.ValueBool() != stateImmutable.ValueBool() {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("immutable"))
 	}
 }

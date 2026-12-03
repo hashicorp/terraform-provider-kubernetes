@@ -29,9 +29,11 @@ non-null strings; omit an entry to remove it.
 
 Upgrading SDKv2 state preserves the Config Map and its `namespace/name` ID, including
 state from provider 2.36.0 and earlier, before resource identity was introduced.
-The first plan may show a one-time in-place update from `null` to `{}` for `labels`,
-`annotations`, `data` or `binary_data` if you explicitly configure an empty map. It
-does not replace the Config Map, even when it is immutable.
+The first plan may show a one-time in-place update between `null` and `{}` for
+`labels`, `annotations`, `data` or `binary_data`: from `null` to `{}` if you explicitly
+configure an empty map, or from `{}` to `null` if you omit a map that an earlier
+provider version stored as `{}`. It does not replace the Config Map, even when it is
+immutable.
 
 With Terraform 1.8 or later, migrate the deprecated resource name without recreating
 the Config Map:

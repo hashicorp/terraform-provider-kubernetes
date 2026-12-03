@@ -203,7 +203,7 @@ Moved state shows the same one-time update for empty metadata maps. Verify that 
 ## Resource: kubernetes_config_map_v1
 
 - **Existing state:** Upgrading does not require re-importing objects or manually editing state, including state written by provider 2.36.0 or earlier, before resource identity was introduced.
-- **Empty maps:** For `metadata.labels`, `metadata.annotations`, `data` or `binary_data`, the first plan may show `null` to `{}` when you explicitly configure `{}`, because SDKv2 stored it as `null`. This is a one-time, in-place change to Terraform state, not a replacement, even when `immutable = true`.
+- **Empty maps:** For `metadata.labels`, `metadata.annotations`, `data` and `binary_data`, the first plan after upgrading may show a one-time in-place update between `null` and `{}`. SDKv2 stored these maps inconsistently: a newly created Config Map held `null` for a map, while any later refresh saved `{}` for every map that was empty. So an explicitly configured `{}` can show `null` to `{}`, and an omitted map can show `{}` to `null`. Either change only affects Terraform state. It is not a replacement, even when `immutable = true`, and applying it does not modify the Kubernetes object.
 - **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
 - **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a Config Map configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the Config Map, even when it is immutable, and applying it does not modify the Kubernetes object.
 - **Immutable Config Maps:** Replacement rules are unchanged. Once `immutable = true` is in state, changing `data`, `binary_data` or `immutable` replaces the Config Map; turning `immutable` on is an in-place update; metadata changes stay in place.
@@ -212,12 +212,9 @@ Moved state shows the same one-time update for empty metadata maps. Verify that 
 
 ### Configurations with both name and generate_name
 
-Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning, including `generate_name = ""`. For an existing Config Map previously managed with both arguments:
+Setting both `metadata.name` and a non-empty `metadata.generate_name` is now rejected during planning. Earlier versions accepted it, and the Kubernetes API used `name` and ignored `generate_name`. For an existing Config Map previously managed with both arguments, remove `name` and keep the original `generate_name`. The current Config Map keeps its name, and a future replacement can receive a new name generated from that prefix.
 
-- If `generate_name = ""`, remove `generate_name` and keep `name`.
-- If `generate_name` is non-empty, remove `name` and keep the original `generate_name`. The current Config Map keeps its name; a future replacement can receive a new name generated from that prefix.
-
-Removing or changing a stored non-empty `generate_name` replaces the Config Map. Review the plan before applying either correction.
+Removing or changing a stored non-empty `generate_name` replaces the Config Map, so do not remove `generate_name` instead. Review the plan before applying the correction.
 
 ### Moving from kubernetes_config_map
 

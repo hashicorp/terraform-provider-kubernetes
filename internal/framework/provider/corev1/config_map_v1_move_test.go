@@ -145,6 +145,69 @@ func TestAccConfigMapV1_MoveStateFromUnversioned_emptyMapsImmutable(t *testing.T
 	testAccConfigMapMoveStateExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
 }
 
+// testAccConfigMapMoveStateAfterRefresh is testAccConfigMapMigrationAfterRefresh for the
+// moved block: the deprecated type's state is refreshed by SDKv2, so its empty maps are {}
+// when MoveState copies them across. Step 2 is the same no-op SDKv2 apply.
+func testAccConfigMapMoveStateAfterRefresh(t *testing.T, config string, preApply plancheck.PlanCheck) {
+	t.Helper()
+
+	sdkv2 := map[string]resource.ExternalProvider{
+		"kubernetes": {VersionConstraint: configMapSDKv2ProviderVersion, Source: "hashicorp/kubernetes"},
+	}
+	aliasUIDPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sourceConfig := testAccConfigMapMoveStateSource(config)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() { testAccPreCheck(t) },
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		CheckDestroy: testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: sdkv2,
+				Config:            sourceConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapAliasResourceName, aliasUIDPath),
+				},
+			},
+			{
+				ExternalProviders: sdkv2,
+				Config:            sourceConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   testAccConfigMapMoveStateTarget(config),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{preApply},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+			},
+		},
+	})
+}
+
+func TestAccConfigMapV1_MoveStateFromUnversionedRefreshed_noData(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_noData(name)
+	update := plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate)
+	testAccConfigMapMoveStateAfterRefresh(t, config, update)
+}
+
+func TestAccConfigMapV1_MoveStateFromUnversionedRefreshed_immutable(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_immutable(name, true, "second")
+	update := plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate)
+	testAccConfigMapMoveStateAfterRefresh(t, config, update)
+}
+
 // After moving a generate_name object, an update must keep id and metadata.name known in
 // the plan, and must not replace the object.
 func TestAccConfigMapV1_MoveStateFromUnversioned_generateNameUpdate(t *testing.T) {

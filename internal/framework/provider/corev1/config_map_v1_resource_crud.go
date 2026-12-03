@@ -175,8 +175,9 @@ func (c *ConfigMapV1) Update(ctx context.Context, req resource.UpdateRequest, re
 			common.ExpandMapForPatch(state.Data), common.ExpandMapForPatch(plan.Data))...)
 	}
 	if plan.Immutable.ValueBool() != state.Immutable.ValueBool() {
-		// "add" rather than SDKv2's "replace": identical when the field exists, and it also
-		// works on an imported ConfigMap whose immutable is unset, where "replace" fails.
+		// "add" rather than SDKv2's "replace": RFC 6902 defines "add" for a member that may
+		// be absent, as immutable is on a ConfigMap created without it. The API server also
+		// accepts "replace" there, so the result is the same either way.
 		ops = append(ops, &kubernetes.AddOperation{
 			Path:  "/immutable",
 			Value: plan.Immutable.ValueBool(),

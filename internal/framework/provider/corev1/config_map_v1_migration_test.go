@@ -82,6 +82,56 @@ func testAccConfigMapMigrationName() string {
 	return fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 }
 
+// testAccConfigMapMigrationAfterRefresh persists a refresh with the released SDKv2 provider
+// before upgrading. Real state has almost always been refreshed, and an SDKv2 refresh saves
+// every empty map as {} where Create saved null, so an omitted map then plans a one-time
+// {} to null update. That update must stay in place, never replace (not even an immutable
+// ConfigMap), keep the UID, and converge after one apply.
+//
+// Step 2 re-applies the unchanged config with SDKv2: a no-op apply still saves the
+// refreshed state. A RefreshState step cannot be used, because its follow-up plan runs
+// without configuration and plans a destroy.
+func testAccConfigMapMigrationAfterRefresh(t *testing.T, config string, preApply plancheck.PlanCheck) {
+	t.Helper()
+
+	sdkv2 := map[string]resource.ExternalProvider{
+		"kubernetes": {VersionConstraint: configMapSDKv2ProviderVersion, Source: "hashicorp/kubernetes"},
+	}
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: sdkv2,
+				Config:            config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+			},
+			{
+				ExternalProviders: sdkv2,
+				Config:            config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{preApply},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+			},
+		},
+	})
+}
+
 // testAccConfigMapMigrationNoRefresh plans and applies with -refresh=false straight after the
 // upgrade, so the Framework sees raw SDKv2 state instead of state Read has already normalised.
 // SDKv2 stored an unset generate_name as "", which the Framework holds as null: a ConfigMap
@@ -257,6 +307,32 @@ func TestAccConfigMapV1_UpgradeFromSDKV2_emptyMapsImmutable(t *testing.T) {
 	name := testAccConfigMapMigrationName()
 	config := testAccConfigMapV1Config_emptyMaps(name, true)
 	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
+}
+
+// Name only, after an SDKv2 refresh: labels, annotations, data and binary_data are stored
+// as {} and omitted in config, so the first plan is the one-time {} to null update.
+func TestAccConfigMapV1_UpgradeFromSDKV2Refreshed_noData(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_noData(name)
+	update := plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate)
+	testAccConfigMapMigrationAfterRefresh(t, config, update)
+}
+
+// binary_data is omitted and stored as {} after the refresh. On an immutable ConfigMap
+// that must be an in-place update: ModifyPlan treats {} and null as the same content.
+func TestAccConfigMapV1_UpgradeFromSDKV2Refreshed_immutable(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_immutable(name, true, "second")
+	update := plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate)
+	testAccConfigMapMigrationAfterRefresh(t, config, update)
+}
+
+// Every map is configured with entries, so the refresh stores nothing empty and the
+// upgrade plans clean.
+func TestAccConfigMapV1_UpgradeFromSDKV2Refreshed_completeName(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_completeName(name)
+	testAccConfigMapMigrationAfterRefresh(t, config, plancheck.ExpectEmptyPlan())
 }
 
 // Metadata written by another controller to the map Terraform does not manage must survive

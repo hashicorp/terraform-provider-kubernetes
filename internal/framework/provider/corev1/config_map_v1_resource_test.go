@@ -805,6 +805,111 @@ func TestAccConfigMapV1_immutableBinaryDataRequiresReplace(t *testing.T) {
 	})
 }
 
+// Removing immutable from the config after it was true plans false through the default,
+// which replaces the object, as SDKv2's CustomizeDiff did for an unset Optional bool.
+func TestAccConfigMapV1_immutableRemovedRequiresReplace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_immutable(name, true, "second")
+	configWithoutImmutable := testAccConfigMapV1Config_immutableOmitted(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  resource.TestCheckResourceAttr(configMapResourceName, "immutable", "true"),
+			},
+			{
+				Config: configWithoutImmutable,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr(configMapResourceName, "immutable", "false"),
+			},
+		},
+	})
+}
+
+// A dynamic metadata block whose for_each is unknown at plan time leaves the whole block
+// unknown. SDKv2 planned an in-place update for it; ModifyPlan must not fail decoding it.
+// immutable = true keeps ModifyPlan past its early return, and a metadata-only change on
+// an immutable ConfigMap stays in place.
+func TestAccConfigMapV1_unknownMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_dynamicMetadata(name, "first")
+	configUpdated := testAccConfigMapV1Config_dynamicMetadata(name, "second")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.revision", "first"),
+			},
+			{
+				Config: configUpdated,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectUnknownValue(configMapResourceName, tfjsonpath.New("metadata")),
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.labels.revision", "second"),
+			},
+		},
+	})
+}
+
+// SDKv2 declared metadata Required with MaxItems 1. Omitting the block must fail at plan,
+// not reach Create, which indexes the first element.
+func TestAccConfigMapV1_missingMetadata(t *testing.T) {
+	config := testAccConfigMapV1Config_missingMetadata()
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`Invalid Block`),
+			},
+		},
+	})
+}
+
+func TestAccConfigMapV1_multipleMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccConfigMapV1Config_multipleMetadata(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`must contain at most 1 elements`),
+			},
+		},
+	})
+}
+
 func TestAccConfigMapV1_namespace(t *testing.T) {
 	var conf k8sv1.ConfigMap
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -1972,6 +2077,74 @@ func testAccConfigMapV1Config_emptyStringValues(name string) string {
 
   data = {
     empty = ""
+  }
+}
+`, name)
+}
+
+// testAccConfigMapV1Config_immutableOmitted is testAccConfigMapV1Config_immutable(name, _, "second")
+// with immutable left out of the configuration.
+func testAccConfigMapV1Config_immutableOmitted(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+%s
+  data = {
+    one = "first"
+    two = "second"
+  }
+}
+`, testAccConfigMapV1Metadata(name))
+}
+
+// testAccConfigMapV1Config_dynamicMetadata derives the metadata block's for_each from
+// terraform_data, so changing revision leaves the whole block unknown until apply.
+func testAccConfigMapV1Config_dynamicMetadata(name, revision string) string {
+	return fmt.Sprintf(`resource "terraform_data" "revision" {
+  input = "%s"
+}
+
+resource "kubernetes_config_map_v1" "test" {
+  dynamic "metadata" {
+    for_each = terraform_data.revision.output != "" ? ["metadata"] : []
+
+    content {
+      labels = {
+        revision = terraform_data.revision.output
+      }
+
+      name = "%s"
+    }
+  }
+
+  immutable = true
+
+  data = {
+    one = "first"
+  }
+}
+`, revision, name)
+}
+
+func testAccConfigMapV1Config_missingMetadata() string {
+	return `resource "kubernetes_config_map_v1" "test" {
+  data = {
+    one = "first"
+  }
+}
+`
+}
+
+func testAccConfigMapV1Config_multipleMetadata(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%[1]s-a"
+  }
+
+  metadata {
+    name = "%[1]s-b"
+  }
+
+  data = {
+    one = "first"
   }
 }
 `, name)

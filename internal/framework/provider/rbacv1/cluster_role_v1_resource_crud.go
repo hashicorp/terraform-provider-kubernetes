@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -24,7 +25,27 @@ import (
 const (
 	clusterRoleAPIVersion = "rbac.authorization.k8s.io/v1"
 	clusterRoleKind       = "ClusterRole"
+
+	// aggregatedRulesTrackedKey is the private state key that records that the `rule`
+	// blocks were applied next to an `aggregation_rule`. Read then returns the rules the
+	// API holds, as SDKv2 did, so a rule the controller manager leaves alone plans clean
+	// and one it overwrites plans an update. Without the key Read leaves `rule` empty:
+	// state written by SDKv2 holds the rules the controller copied in, and a block cannot
+	// be Computed, so tracking them would plan their removal on every run.
+	aggregatedRulesTrackedKey = "aggregated_rules_tracked"
 )
+
+// setAggregatedRulesTracked records, from the planned configuration, whether Read should
+// track the rules of an aggregated ClusterRole. A nil value removes the key.
+func setAggregatedRulesTracked(ctx context.Context, plan ClusterRoleModel, private interface {
+	SetKey(context.Context, string, []byte) diag.Diagnostics
+}) diag.Diagnostics {
+	var value []byte
+	if len(plan.AggregationRule) > 0 && len(plan.Rule) > 0 {
+		value = []byte("true")
+	}
+	return private.SetKey(ctx, aggregatedRulesTrackedKey, value)
+}
 
 func (r *ClusterRoleV1) conn() (kubernetes.KubeClientsets, error) {
 	if r.SDKv2Meta == nil {
@@ -108,6 +129,7 @@ func (r *ClusterRoleV1) Create(ctx context.Context, req resource.CreateRequest, 
 	applyClusterRolePlanResult(&plan, out)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, r.identity(out.Name))...)
+	resp.Diagnostics.Append(setAggregatedRulesTracked(ctx, plan, resp.Private)...)
 }
 
 func (r *ClusterRoleV1) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -168,14 +190,25 @@ func (r *ClusterRoleV1) Read(ctx context.Context, req resource.ReadRequest, resp
 
 	if out.AggregationRule != nil {
 		// With an aggregation rule the Kubernetes controller manager owns .rules and
-		// rewrites them from the selected ClusterRoles, discarding anything configured.
-		// A framework block cannot be Computed, so reading them back would plan their
-		// removal on every run. Keep rule empty, which also drops the rules that SDKv2
-		// recorded in state, and let aggregation_rule describe the object.
+		// rewrites them from the selected ClusterRoles when any match. A framework
+		// block cannot be Computed, so reading the controller's rules back would plan
+		// their removal on every run for a role configured without `rule` blocks. Keep
+		// rule empty, which also drops the rules that SDKv2 recorded in state, unless
+		// the `rule` blocks were applied next to the aggregation rule. Then read the
+		// API's rules, as SDKv2 did: unchanged rules plan clean, and rules the
+		// controller overwrites plan an update.
 		aggregation, diags := flattenAggregationRule(out.AggregationRule, state.AggregationRule)
 		resp.Diagnostics.Append(diags...)
 		state.AggregationRule = aggregation
 		state.Rule = []ClusterRoleRuleModel{}
+
+		tracked, diags := req.Private.GetKey(ctx, aggregatedRulesTrackedKey)
+		resp.Diagnostics.Append(diags...)
+		if len(tracked) > 0 {
+			rules, diags := flattenClusterRoleRules(out.Rules)
+			resp.Diagnostics.Append(diags...)
+			state.Rule = rules
+		}
 	} else {
 		rules, diags := flattenClusterRoleRules(out.Rules)
 		resp.Diagnostics.Append(diags...)
@@ -264,6 +297,7 @@ func (r *ClusterRoleV1) Update(ctx context.Context, req resource.UpdateRequest, 
 		applyClusterRolePlanResult(&plan, out)
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 		resp.Diagnostics.Append(resp.Identity.Set(ctx, r.identity(out.Name))...)
+		resp.Diagnostics.Append(setAggregatedRulesTracked(ctx, plan, resp.Private)...)
 		return
 	}
 
@@ -287,6 +321,7 @@ func (r *ClusterRoleV1) Update(ctx context.Context, req resource.UpdateRequest, 
 	applyClusterRolePlanResult(&plan, out)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, r.identity(out.Name))...)
+	resp.Diagnostics.Append(setAggregatedRulesTracked(ctx, plan, resp.Private)...)
 }
 
 func (r *ClusterRoleV1) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

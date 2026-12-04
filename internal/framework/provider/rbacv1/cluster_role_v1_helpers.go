@@ -69,7 +69,7 @@ func flattenClusterRoleRules(rules []rbacv1api.PolicyRule) ([]ClusterRoleRuleMod
 }
 
 // expandStringList mirrors expandStringSet for the ordered rule attributes, which stay lists
-// as in SDKv2. Null elements are rejected by the schema, so none reach this point.
+// as in SDKv2. Null elements are rejected by the schema and by Terraform core, so none reach this point.
 func expandStringList(list types.List) ([]string, diag.Diagnostics) {
 	if list.IsNull() || list.IsUnknown() {
 		return nil, nil

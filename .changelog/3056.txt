@@ -7,11 +7,7 @@
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_cluster_role_v1`: `null` elements are now rejected in the `api_groups`, `non_resource_urls`, `resource_names`, `resources` and `verbs` attributes of `rule`, which remain lists. Earlier versions accepted them and stored an empty string.
-```
-
-```release-note:breaking-change
-`resource/kubernetes_cluster_role_v1`: For a ClusterRole with an `aggregation_rule`, `rule` is no longer read from the API into state, because the Kubernetes controller manager owns the rules of an aggregated role. A `rule` block configured next to an `aggregation_rule` is sent to the API but never read back, so it plans an in-place update on every run. Earlier versions planned that update only when the selectors matched a ClusterRole. Remove such `rule` blocks and grant the permissions through a ClusterRole that the `aggregation_rule` selects.
+`resource/kubernetes_cluster_role_v1`: For a ClusterRole with an `aggregation_rule` and no `rule` blocks, `rule` is no longer read from the API into state, because the Kubernetes controller manager owns the rules of an aggregated role. State written by earlier versions held the rules the controller copied in, and upgrading does not plan their removal. A `rule` block configured next to an `aggregation_rule` is still read back, as before; the first plan after upgrading shows a one-time in-place update for that shape.
 ```
 
 ```release-note:breaking-change

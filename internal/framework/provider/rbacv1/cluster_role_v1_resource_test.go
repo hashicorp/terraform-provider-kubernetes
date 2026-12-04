@@ -597,6 +597,64 @@ func TestAccClusterRole_ruleAggregationTransitions(t *testing.T) {
 	})
 }
 
+// TestAccClusterRole_ruleWithAggregationRule configures `rule` blocks next to an
+// `aggregation_rule` whose selector matches no ClusterRole, so the controller manager
+// leaves the rules alone. SDKv2 planned nothing after the apply; the rules must be read
+// back for that to hold. Removing the blocks then plans an update and returns to the
+// untracked, empty-rule shape of an ordinary aggregated role.
+func TestAccClusterRole_ruleWithAggregationRule(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	var uid string
+	update := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate)},
+	}
+	empty := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccClusterRoleConfig_ruleWithAggregation(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "1"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.#", "1"),
+				),
+			},
+			{
+				Config:           testAccClusterRoleConfig_ruleWithAggregation(name),
+				ConfigPlanChecks: empty,
+			},
+			{
+				// Rules are tracked after an update as well as after create.
+				Config:           testAccClusterRoleConfig_ruleWithAggregationVerbs(name),
+				ConfigPlanChecks: update,
+				Check:            resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.#", "2"),
+			},
+			{
+				Config:           testAccClusterRoleConfig_ruleWithAggregationVerbs(name),
+				ConfigPlanChecks: empty,
+			},
+			{
+				Config:           testAccClusterRoleConfig_aggregationOnly(name),
+				ConfigPlanChecks: update,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
+				),
+			},
+			{
+				Config:           testAccClusterRoleConfig_aggregationOnly(name),
+				ConfigPlanChecks: empty,
+			},
+		},
+	})
+}
+
 // TestAccClusterRole_noOpUpdate verifies an update that changes nothing the API stores
 // (null -> {} labels) issues no patch: the resource version is unchanged.
 func TestAccClusterRole_noOpUpdate(t *testing.T) {
@@ -682,8 +740,8 @@ func TestAccClusterRole_disappears(t *testing.T) {
 
 // TestAccClusterRole_ruleValidation checks plan-time validation of the rule attributes.
 // SDKv2 required at least one api_groups item when it was set, and let every other
-// attribute be empty. Null elements are rejected here: SDKv2 stored them as "", which the
-// Framework cannot return without an inconsistent-result error.
+// attribute be empty. Null elements are rejected, as they are by SDKv2 and every released
+// provider version, because Terraform core rejects null list elements for these attributes.
 func TestAccClusterRole_ruleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, rule, expectError string
@@ -1144,6 +1202,39 @@ resource "kubernetes_cluster_role_v1" "test" {
   }
 }
 `, name)
+}
+
+func testAccClusterRoleConfig_ruleWithAggregation(name string) string {
+	return testAccClusterRoleConfig_ruleWithAggregationVerbsList(name, `["get"]`)
+}
+
+func testAccClusterRoleConfig_ruleWithAggregationVerbs(name string) string {
+	return testAccClusterRoleConfig_ruleWithAggregationVerbsList(name, `["get", "list"]`)
+}
+
+// The selector label is derived from the random name, so it matches no ClusterRole.
+func testAccClusterRoleConfig_ruleWithAggregationVerbsList(name, verbs string) string {
+	return fmt.Sprintf(`
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  aggregation_rule {
+    cluster_role_selectors {
+      match_labels = {
+        "rbac.example.com/aggregate-to-%[1]s" = "true"
+      }
+    }
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = %[2]s
+  }
+}
+`, name, verbs)
 }
 
 func testAccClusterRoleConfig_aggregationOnly(name string) string {

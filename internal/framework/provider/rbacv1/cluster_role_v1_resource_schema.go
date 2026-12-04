@@ -46,7 +46,7 @@ func (r *ClusterRoleV1) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			"rule": schema.ListNestedBlock{
 				MarkdownDescription: "List of PolicyRules for this ClusterRole. The `rule` blocks are authoritative: " +
 					"omitting them removes every rule from a ClusterRole that has some. " +
-					"For a ClusterRole with an `aggregation_rule` the Kubernetes controller manager owns the rules, so they are not read into state.",
+					"For a ClusterRole with an `aggregation_rule` the Kubernetes controller manager owns the rules, so they are not read into state unless `rule` blocks are configured next to it.",
 				NestedObject: schema.NestedBlockObject{
 					Attributes: map[string]schema.Attribute{
 						"api_groups": schema.ListAttribute{

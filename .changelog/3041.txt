@@ -1,5 +1,5 @@
 ```release-note:note
-`resource/kubernetes_config_map_v1`: Migrated from SDKv2 to the Plugin Framework, preserving configuration syntax and resource identity, including upgrades from versions before identity support. `moved` blocks from the deprecated `kubernetes_config_map` resource are supported with Terraform 1.8 or later. After upgrading or moving, omitted or explicitly empty `labels`, `annotations`, `data` and `binary_data` maps may show a one-time in-place update between `{}` and `null`, because SDKv2 stored these maps inconsistently; this does not replace the Config Map, even when it is immutable. Immediately after upgrading, `terraform plan -refresh=false` may also show a one-time in-place update that normalizes an unset `generate_name` from `""` to null; this does not replace the Config Map either. Identity imports default an omitted namespace to `default`. See the Plugin Framework upgrade guide for details.
+`resource/kubernetes_config_map_v1`: Migrated from SDKv2 to the Plugin Framework, preserving configuration syntax and resource identity, including upgrades from versions before identity support. `moved` blocks from the deprecated `kubernetes_config_map` resource are supported with Terraform 1.8 or later. After upgrading or moving, omitted or explicitly empty `labels`, `annotations`, `data` and `binary_data` maps may show a one-time in-place update between `{}` and `null`, because SDKv2 stored these maps inconsistently; this does not replace the Config Map, even when it is immutable. Expressions that read an omitted map must handle `null`, for example `keys(coalesce(kubernetes_config_map_v1.example.binary_data, {}))`. Immediately after upgrading, `terraform plan -refresh=false` may also show a one-time in-place update that normalizes an unset `generate_name` from `""` to null; this does not replace the Config Map either. Identity imports default an omitted namespace to `default`. See the Plugin Framework upgrade guide for details.
 ```
 
 ```release-note:breaking-change
@@ -7,9 +7,9 @@
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_config_map_v1`: `null` is no longer accepted as a value in `metadata.labels`, `metadata.annotations`, `data` or `binary_data`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported.
+`resource/kubernetes_config_map_v1`: `null` is no longer accepted as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported. A `null` entry in `data` or `binary_data` is still accepted and left out of the Config Map, as in earlier versions; after upgrading, the first plan records it in state with a one-time in-place update.
 ```
 
 ```release-note:note
-`resource/kubernetes_config_map_v1`: Import IDs require a non-empty namespace and name, and identity imports require a non-empty `name`.
+`resource/kubernetes_config_map_v1`: Import IDs require a non-empty namespace and name. Identity imports require a non-empty `name`, `kind = "ConfigMap"` and `api_version = "v1"`; earlier versions ignored `kind` and `api_version`. After an import, a map configured as `{}` shows a one-time in-place update from `null` to `{}` that does not change the Config Map.
 ```

@@ -24,8 +24,11 @@ replaces the Config Map, because the Kubernetes API rejects those updates. Turni
 ## Metadata and upgrades
 
 Exactly one `metadata` block is required. Set either `name` or `generate_name` in
-`metadata`, not both. Label, annotation, `data` and `binary_data` values must be
-non-null strings; omit an entry to remove it.
+`metadata`, not both. Label and annotation values must be non-null strings; omit an
+entry to remove it. A `null` entry in `data` or `binary_data` is left out of the Config
+Map, as in earlier provider versions; Terraform state records it as `null`, so removing the
+entry from the configuration shows a one-time in-place update that does not change the
+Config Map.
 
 Upgrading SDKv2 state preserves the Config Map and its `namespace/name` ID, including
 state from provider 2.36.0 and earlier, before resource identity was introduced.
@@ -33,7 +36,8 @@ The first plan may show a one-time in-place update between `null` and `{}` for
 `labels`, `annotations`, `data` or `binary_data`: from `null` to `{}` if you explicitly
 configure an empty map, or from `{}` to `null` if you omit a map that an earlier
 provider version stored as `{}`. It does not replace the Config Map, even when it is
-immutable.
+immutable. An omitted map is `null` in expressions, so make references to it null-safe,
+for example `keys(coalesce(kubernetes_config_map_v1.example.binary_data, {}))`.
 
 With Terraform 1.8 or later, migrate the deprecated resource name without recreating
 the Config Map:
@@ -57,7 +61,8 @@ $ terraform import kubernetes_config_map_v1.example default/my-config
 ```
 
 With Terraform 1.12 or later, it can also be imported by resource identity. When
-`namespace` is omitted, `default` is used:
+`namespace` is omitted, `default` is used. `kind` must be `"ConfigMap"` and `api_version`
+must be `"v1"`; other values are rejected:
 
 ```terraform
 import {
@@ -73,3 +78,7 @@ import {
 
 To import a Config Map created with `generate_name`, configure `generate_name` with its
 original prefix and omit `name`; configuring `name` instead plans a replacement.
+
+After an import, `labels`, `annotations`, `data` or `binary_data` configured as `{}` show a
+one-time in-place update from `null` to `{}`. It only records the empty map in Terraform
+state and does not change the Config Map.

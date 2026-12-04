@@ -11,10 +11,13 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+	k8sv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 )
@@ -51,8 +54,13 @@ func testAccConfigMapMigrationExpectingUpdate(t *testing.T, sdkv2Version, config
 		plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate))
 }
 
+// testAccConfigMapMigrationWithPlanCheck also asserts that the UID and resource_version do not
+// change: any one-time update after an upgrade is state-only, never a write or a replacement.
 func testAccConfigMapMigrationWithPlanCheck(t *testing.T, sdkv2Version, config string, preApply plancheck.PlanCheck) {
 	t.Helper()
+
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) },
@@ -65,6 +73,10 @@ func testAccConfigMapMigrationWithPlanCheck(t *testing.T, sdkv2Version, config s
 					"kubernetes": {VersionConstraint: sdkv2Version, Source: "hashicorp/kubernetes"},
 				},
 				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+					sameResourceVersion.AddStateValue(configMapResourceName, configMapResourceVersionPath),
+				},
 			},
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -73,9 +85,114 @@ func testAccConfigMapMigrationWithPlanCheck(t *testing.T, sdkv2Version, config s
 					PreApply:             []plancheck.PlanCheck{preApply},
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+					sameResourceVersion.AddStateValue(configMapResourceName, configMapResourceVersionPath),
+				},
 			},
 		},
 	})
+}
+
+// configMapResourceVersionPath is metadata.0.resource_version: unchanged across steps means
+// Terraform sent no write to the API server.
+var configMapResourceVersionPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
+
+// testAccConfigMapMigrationIdentity upgrades and asserts the resource identity the framework
+// writes, from an identity-era and a pre-identity release.
+func testAccConfigMapMigrationIdentity(t *testing.T, sdkv2Version, name, config string) {
+	t.Helper()
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() { testAccPreCheck(t) },
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		CheckDestroy: testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {VersionConstraint: sdkv2Version, Source: "hashicorp/kubernetes"},
+				},
+				Config: config,
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectIdentity(configMapResourceName, map[string]knownvalue.Check{
+						"namespace":   knownvalue.StringExact("default"),
+						"name":        knownvalue.StringExact(name),
+						"api_version": knownvalue.StringExact("v1"),
+						"kind":        knownvalue.StringExact("ConfigMap"),
+					}),
+				},
+			},
+		},
+	})
+}
+
+// testAccConfigMapMigrationAfterImport imports an existing object with the released SDKv2
+// provider, then upgrades. An SDKv2 import stores every unset map as {}; the framework plans a
+// one-time {} to null update for them that writes nothing to the API server.
+func testAccConfigMapMigrationAfterImport(t *testing.T, name, config string) {
+	t.Helper()
+
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesConfigMapV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { testAccCreateConfigMapV1DataOnlyOutOfBand(t, name) },
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {VersionConstraint: configMapSDKv2ProviderVersion, Source: "hashicorp/kubernetes"},
+				},
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+					sameResourceVersion.AddStateValue(configMapResourceName, configMapResourceVersionPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(configMapResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(configMapResourceName, configMapUIDPath),
+					sameResourceVersion.AddStateValue(configMapResourceName, configMapResourceVersionPath),
+					statecheck.ExpectKnownValue(configMapResourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+			},
+		},
+	})
+}
+
+// testAccCreateConfigMapV1DataOnlyOutOfBand creates a ConfigMap with only data, so labels,
+// annotations and binary_data are unset when it is imported.
+func testAccCreateConfigMapV1DataOnlyOutOfBand(t *testing.T, name string) {
+	t.Helper()
+	conn, err := mainClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := &k8sv1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		Data:       map[string]string{"one": "first"},
+	}
+	if _, err := conn.CoreV1().ConfigMaps("default").Create(context.Background(), obj, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create ConfigMap %q: %v", name, err)
+	}
 }
 
 func testAccConfigMapMigrationName() string {
@@ -309,6 +426,62 @@ func TestAccConfigMapV1_UpgradeFromSDKV2_emptyMapsImmutable(t *testing.T) {
 	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
 }
 
+// A data entry set to null (an unset variable, in practice). SDKv2 dropped it and never stored
+// it; the Framework keeps `missing = null` in state to match the config, so the first plan is
+// a one-time in-place update that changes nothing on the API object.
+func TestAccConfigMapV1_UpgradeFromSDKV2_nullDataValue(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_nullDataValue(name)
+	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
+}
+
+// The same on an immutable ConfigMap: a null entry is not content, so it must not replace.
+func TestAccConfigMapV1_UpgradeFromSDKV2_nullDataValueImmutable(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_nullDataValueImmutable(name)
+	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
+}
+
+// The empty-map shapes split so each plan check sees one kind of change: metadata maps only
+// (the accepted labels/annotations normalisation) and data maps only.
+func TestAccConfigMapV1_UpgradeFromSDKV2_emptyMetadataMaps(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_emptyMetadataMaps(name)
+	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
+}
+
+func TestAccConfigMapV1_UpgradeFromSDKV2_emptyDataMaps(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_emptyDataMaps(name, false)
+	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
+}
+
+func TestAccConfigMapV1_UpgradeFromSDKV2_emptyDataMapsImmutable(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_emptyDataMaps(name, true)
+	testAccConfigMapMigrationExpectingUpdate(t, configMapSDKv2ProviderVersion, config)
+}
+
+// Identity after upgrading from an identity-era release and from one before identity existed.
+func TestAccConfigMapV1_UpgradeFromSDKV2_identity(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_basic(name)
+	testAccConfigMapMigrationIdentity(t, configMapSDKv2ProviderVersion, name, config)
+}
+
+func TestAccConfigMapV1_UpgradeFromSDKV2PreIdentity_identity(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_basic(name)
+	testAccConfigMapMigrationIdentity(t, configMapPreIdentityProviderVersion, name, config)
+}
+
+// Imported with the released SDKv2 provider, then upgraded.
+func TestAccConfigMapV1_UpgradeFromSDKV2_imported(t *testing.T) {
+	name := testAccConfigMapMigrationName()
+	config := testAccConfigMapV1Config_importDataOnly(name)
+	testAccConfigMapMigrationAfterImport(t, name, config)
+}
+
 // Name only, after an SDKv2 refresh: labels, annotations, data and binary_data are stored
 // as {} and omitted in config, so the first plan is the one-time {} to null update.
 func TestAccConfigMapV1_UpgradeFromSDKV2Refreshed_noData(t *testing.T) {
@@ -436,6 +609,52 @@ func testAccCheckIgnoredConfigMapMetadata(name, field string) resource.TestCheck
 
 // testAccConfigMapV1Config_emptyMaps writes every optional map as an explicit {}. SDKv2 stored
 // each one as null, so upgraded or moved state differs from this config until the first apply.
+func testAccConfigMapV1Config_emptyMetadataMaps(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    annotations = {}
+    labels      = {}
+    name        = "%s"
+  }
+
+  data = {
+    one = "first"
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1Config_emptyDataMaps(name string, immutable bool) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  binary_data = {}
+  data        = {}
+  immutable   = %t
+}
+`, name, immutable)
+}
+
+func testAccConfigMapV1Config_importDataOnly(name string) string {
+	return fmt.Sprintf(`import {
+  to = kubernetes_config_map_v1.test
+  id = "default/%[1]s"
+}
+
+resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name = "%[1]s"
+  }
+
+  data = {
+    one = "first"
+  }
+}
+`, name)
+}
+
 func testAccConfigMapV1Config_emptyMaps(name string, immutable bool) string {
 	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
   metadata {

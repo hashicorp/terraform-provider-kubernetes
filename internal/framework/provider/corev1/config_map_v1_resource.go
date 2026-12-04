@@ -68,6 +68,7 @@ func (c *ConfigMapV1) Configure(_ context.Context, req resource.ConfigureRequest
 //
 // The test is on the *prior* value of immutable, as in SDKv2 (`diff.GetChange` old side), so
 // turning immutable on is an ordinary update while changing anything afterwards replaces.
+// Unknown planned values count as changes, as in SDKv2.
 // Null and {} compare equal: SDKv2 state cannot distinguish them, and replacing an
 // immutable ConfigMap because of that would destroy data the user did not touch.
 func (c *ConfigMapV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -101,7 +102,10 @@ func (c *ConfigMapV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReq
 	if !configMapMapsEquivalent(stateBinaryData, planBinaryData) {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("binary_data"))
 	}
-	if !planImmutable.IsUnknown() && planImmutable.ValueBool() != stateImmutable.ValueBool() {
+	// An unknown immutable counts as a change, as in SDKv2 (HasChange) and the framework's own
+	// RequiresReplace. Planning it in place would fail the final plan once it resolves to
+	// false, with "Provider produced inconsistent final plan".
+	if planImmutable.IsUnknown() || planImmutable.ValueBool() != stateImmutable.ValueBool() {
 		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("immutable"))
 	}
 }

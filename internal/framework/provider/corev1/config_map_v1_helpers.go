@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	v1 "k8s.io/api/core/v1"
@@ -18,13 +19,21 @@ import (
 )
 
 // configMapExpandStringMap converts a types.Map of strings into a Go map. Null and unknown give nil.
-func configMapExpandStringMap(ctx context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
+// Null entries are skipped, as SDKv2 did: `key = null` (typically an unset variable) leaves the
+// key out of the ConfigMap rather than failing the apply.
+func configMapExpandStringMap(_ context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
 	if m.IsNull() || m.IsUnknown() {
 		return nil, nil
 	}
 	out := make(map[string]string, len(m.Elements()))
-	diags := m.ElementsAs(ctx, &out, false)
-	return out, diags
+	for k, v := range m.Elements() {
+		s, ok := v.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			continue
+		}
+		out[k] = s.ValueString()
+	}
+	return out, nil
 }
 
 // configMapExpandBase64Map is expandBase64MapToByteMap from kubernetes/structures.go. The schema
@@ -50,14 +59,26 @@ func configMapExpandBase64Map(ctx context.Context, m types.Map) (map[string][]by
 // configMapFlattenStringMap converts an API map into state. An empty API map stays null when the
 // prior value was null, because data and binary_data are Optional without Computed: a
 // known {} there would be inconsistent with a null plan. A prior known {} is preserved.
-func configMapFlattenStringMap(ctx context.Context, in map[string]string, prior types.Map) (types.Map, diag.Diagnostics) {
+//
+// A configured `key = null` is never sent to the API, but Terraform requires state to keep it:
+// dropping it fails the apply with "element has vanished". So a null entry in prior state is
+// kept while the API has no such key; if the key appears on the API, its value wins (drift).
+func configMapFlattenStringMap(_ context.Context, in map[string]string, prior types.Map) (types.Map, diag.Diagnostics) {
 	if len(in) == 0 && prior.IsNull() {
 		return types.MapNull(types.StringType), nil
 	}
-	if in == nil {
-		in = map[string]string{}
+	elems := make(map[string]attr.Value, len(in))
+	for k, v := range in {
+		elems[k] = types.StringValue(v)
 	}
-	return types.MapValueFrom(ctx, types.StringType, in)
+	if !prior.IsNull() && !prior.IsUnknown() {
+		for k, v := range prior.Elements() {
+			if _, inAPI := in[k]; !inAPI && v.IsNull() {
+				elems[k] = types.StringNull()
+			}
+		}
+	}
+	return types.MapValue(types.StringType, elems)
 }
 
 // configMapFlattenBase64Map is flattenByteMapToBase64Map from kubernetes/structures.go with the
@@ -74,14 +95,34 @@ func configMapFlattenBase64Map(ctx context.Context, in map[string][]byte, prior 
 // empty map as equal. SDKv2 could not tell them apart, so state written by it holds null
 // where the configuration may say {}. Treating that as a change would patch needlessly and,
 // for an immutable ConfigMap, would plan a replacement.
+//
+// Null entries are ignored for the same reason: they are never sent to the API, and SDKv2
+// state never recorded them, so `key = null` alone is not a content change.
 func configMapMapsEquivalent(a, b types.Map) bool {
 	if a.IsUnknown() || b.IsUnknown() {
 		return a.IsUnknown() && b.IsUnknown()
 	}
-	if len(a.Elements()) == 0 && len(b.Elements()) == 0 {
-		return true
+	ea, eb := configMapNonNullElements(a), configMapNonNullElements(b)
+	if len(ea) != len(eb) {
+		return false
 	}
-	return a.Equal(b)
+	for k, v := range ea {
+		w, ok := eb[k]
+		if !ok || !v.Equal(w) {
+			return false
+		}
+	}
+	return true
+}
+
+func configMapNonNullElements(m types.Map) map[string]attr.Value {
+	out := make(map[string]attr.Value, len(m.Elements()))
+	for k, v := range m.Elements() {
+		if !v.IsNull() {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // parseConfigMapID parses "namespace/name". kubernetes.IdParts only checks the separator,

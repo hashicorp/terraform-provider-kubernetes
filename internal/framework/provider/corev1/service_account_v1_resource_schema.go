@@ -20,12 +20,10 @@ import (
 )
 
 func (r *ServiceAccountV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
-	resp.Schema = serviceAccountSchema(ctx, false)
-}
-
-func serviceAccountSchema(ctx context.Context, defaultAccount bool) schema.Schema {
-	metadata := common.NamespacedMetadataSchema("service account", !defaultAccount)
-	if defaultAccount {
+	// SDKv2 builds kubernetes_default_service_account_v1 from this schema and
+	// replaces only the metadata block.
+	metadata := common.NamespacedMetadataSchema("service account", !r.defaultAccount)
+	if r.defaultAccount {
 		name := metadata.NestedObject.Attributes["name"].(schema.StringAttribute)
 		name.Default = stringdefault.StaticString("default")
 		name.Validators = []validator.String{stringvalidator.OneOf("default")}
@@ -37,16 +35,7 @@ func serviceAccountSchema(ctx context.Context, defaultAccount bool) schema.Schem
 		generateName.PlanModifiers = append([]planmodifier.String{serviceAccountGenerateNamePlanModifier{}}, generateName.PlanModifiers...)
 		metadata.NestedObject.Attributes["generate_name"] = generateName
 	}
-	for _, key := range []string{"annotations", "labels"} {
-		field := metadata.NestedObject.Attributes[key].(schema.MapAttribute)
-		// SDKv2 imports may store {} while omitted configuration is null. Computed
-		// permits retaining that empty representation; removing managed keys still
-		// plans null rather than inheriting their prior values.
-		field.Computed = true
-		field.PlanModifiers = []planmodifier.Map{serviceAccountMetadataMapPlanModifier{}}
-		metadata.NestedObject.Attributes[key] = field
-	}
-	return schema.Schema{
+	resp.Schema = schema.Schema{
 		Description: "A service account provides an identity for processes that run in a Pod. More info: https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -101,26 +90,6 @@ func (serviceAccountGenerateNamePlanModifier) PlanModifyString(_ context.Context
 	}
 	resp.PlanValue = types.StringValue("")
 	if !req.State.Raw.IsNull() && req.StateValue.IsNull() {
-		resp.PlanValue = req.StateValue
-	}
-}
-
-type serviceAccountMetadataMapPlanModifier struct{}
-
-func (serviceAccountMetadataMapPlanModifier) Description(context.Context) string {
-	return "Preserves empty SDKv2 metadata maps without retaining removed managed keys."
-}
-
-func (m serviceAccountMetadataMapPlanModifier) MarkdownDescription(ctx context.Context) string {
-	return m.Description(ctx)
-}
-
-func (serviceAccountMetadataMapPlanModifier) PlanModifyMap(_ context.Context, req planmodifier.MapRequest, resp *planmodifier.MapResponse) {
-	if !req.ConfigValue.IsNull() || req.Plan.Raw.IsNull() {
-		return
-	}
-	resp.PlanValue = types.MapNull(types.StringType)
-	if !req.StateValue.IsNull() && !req.StateValue.IsUnknown() && len(req.StateValue.Elements()) == 0 {
 		resp.PlanValue = req.StateValue
 	}
 }

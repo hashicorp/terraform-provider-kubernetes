@@ -6,12 +6,13 @@ package corev1
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
@@ -21,12 +22,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	clientset "k8s.io/client-go/kubernetes"
 )
 
 const serviceAccountCreateTimeout = 30 * time.Second
 
-func serviceAccountCreate(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse, callback func() any, defaultAccount bool) {
-	plan, diags := serviceAccountReadModel(ctx, req.Plan, defaultAccount)
+func (r *ServiceAccountV1) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	plan, diags := serviceAccountReadModel(ctx, req.Plan, r.defaultAccount)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -44,7 +46,7 @@ func serviceAccountCreate(ctx context.Context, req resource.CreateRequest, resp 
 	// shares one deadline.
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	conn, filters, diags := serviceAccountClient(callback)
+	conn, _, diags := serviceAccountClient(r.SDKv2Meta)
 	resp.Diagnostics.Append(diags...)
 	metadata, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
 	resp.Diagnostics.Append(diags...)
@@ -63,7 +65,7 @@ func serviceAccountCreate(ctx context.Context, req resource.CreateRequest, resp 
 	}
 	var out *corev1.ServiceAccount
 	var err error
-	if defaultAccount {
+	if r.defaultAccount {
 		if metadata.Name != "default" {
 			resp.Diagnostics.AddError("Invalid default service account", "The default service account must be named \"default\".")
 			return
@@ -97,7 +99,7 @@ func serviceAccountCreate(ctx context.Context, req resource.CreateRequest, resp 
 			serviceAccountAPIError(&resp.Diagnostics, "Error reading default service account before adoption", "read", serviceAccountRef(metadata), err)
 			return
 		}
-		ops, d := serviceAccountAdoptionPatch(ctx, plan, out, filters)
+		ops, d := serviceAccountAdoptionPatch(ctx, plan, out)
 		resp.Diagnostics.Append(d...)
 		if resp.Diagnostics.HasError() {
 			return
@@ -125,11 +127,11 @@ func serviceAccountCreate(ctx context.Context, req resource.CreateRequest, resp 
 
 	serviceAccountSetComputed(&plan, out)
 	// Persist the remote identity before discovery can fail or time out.
-	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, plan, defaultAccount)...)
+	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, plan, r.defaultAccount)...)
 	if resp.Identity != nil {
 		resp.Diagnostics.Append(resp.Identity.Set(ctx, serviceAccountIdentity(out.ObjectMeta))...)
 	}
-	if resp.Diagnostics.HasError() || defaultAccount {
+	if resp.Diagnostics.HasError() || r.defaultAccount {
 		return
 	}
 	secret, err := serviceAccountWaitForDefaultSecret(ctx, conn, out.Name, config, timeout)
@@ -152,8 +154,8 @@ func serviceAccountCreate(ctx context.Context, req resource.CreateRequest, resp 
 	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, plan, false)...)
 }
 
-func serviceAccountRead(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse, callback func() any, defaultAccount bool) {
-	state, diags := serviceAccountReadModel(ctx, req.State, defaultAccount)
+func (r *ServiceAccountV1) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	state, diags := serviceAccountReadModel(ctx, req.State, r.defaultAccount)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -171,7 +173,7 @@ func serviceAccountRead(ctx context.Context, req resource.ReadRequest, resp *res
 			return
 		}
 	}
-	conn, filters, diags := serviceAccountClient(callback)
+	conn, filters, diags := serviceAccountClient(r.SDKv2Meta)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -199,16 +201,16 @@ func serviceAccountRead(ctx context.Context, req resource.ReadRequest, resp *res
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, state, defaultAccount)...)
+	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, state, r.defaultAccount)...)
 	if resp.Identity != nil {
 		resp.Diagnostics.Append(resp.Identity.Set(ctx, serviceAccountIdentity(out.ObjectMeta))...)
 	}
 }
 
-func serviceAccountUpdate(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse, callback func() any, defaultAccount bool) {
-	plan, diags := serviceAccountReadModel(ctx, req.Plan, defaultAccount)
+func (r *ServiceAccountV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	plan, diags := serviceAccountReadModel(ctx, req.Plan, r.defaultAccount)
 	resp.Diagnostics.Append(diags...)
-	state, diags := serviceAccountReadModel(ctx, req.State, defaultAccount)
+	state, diags := serviceAccountReadModel(ctx, req.State, r.defaultAccount)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -222,7 +224,7 @@ func serviceAccountUpdate(ctx context.Context, req resource.UpdateRequest, resp 
 		resp.Diagnostics.AddError("Invalid service account identifier", err.Error())
 		return
 	}
-	conn, _, diags := serviceAccountClient(callback)
+	conn, _, diags := serviceAccountClient(r.SDKv2Meta)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -251,14 +253,14 @@ func serviceAccountUpdate(ctx context.Context, req resource.UpdateRequest, resp 
 		}
 	}
 	serviceAccountSetComputed(&plan, out)
-	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, plan, defaultAccount)...)
+	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, plan, r.defaultAccount)...)
 	if resp.Identity != nil {
 		resp.Diagnostics.Append(resp.Identity.Set(ctx, serviceAccountIdentity(out.ObjectMeta))...)
 	}
 }
 
-func serviceAccountDelete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse, callback func() any, defaultAccount bool) {
-	state, diags := serviceAccountReadModel(ctx, req.State, defaultAccount)
+func (r *ServiceAccountV1) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	state, diags := serviceAccountReadModel(ctx, req.State, r.defaultAccount)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -268,7 +270,7 @@ func serviceAccountDelete(ctx context.Context, req resource.DeleteRequest, resp 
 		resp.Diagnostics.AddError("Invalid service account identifier", err.Error())
 		return
 	}
-	conn, _, diags := serviceAccountClient(callback)
+	conn, _, diags := serviceAccountClient(r.SDKv2Meta)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -294,50 +296,19 @@ func serviceAccountRef(meta metav1.ObjectMeta) string {
 	return meta.Namespace + "/" + meta.Name
 }
 
-func serviceAccountAdoptionPatch(ctx context.Context, plan ServiceAccountV1Model, current *corev1.ServiceAccount, filters kubernetes.MetadataFilters) (kubernetes.PatchOperations, diag.Diagnostics) {
-	// Adoption has no managed prior references. Using the API object as the
-	// baseline would interpret omitted blocks as instructions to delete them.
+func serviceAccountAdoptionPatch(ctx context.Context, plan ServiceAccountV1Model, current *corev1.ServiceAccount) (kubernetes.PatchOperations, diag.Diagnostics) {
+	// Adoption has no managed prior values. As in SDKv2, a configured label or
+	// annotation map replaces the live map, and omitted collections are left alone.
 	empty := ServiceAccountV1Model{
-		Metadata:                     []common.NamespacedMetadataModel{{}},
+		Metadata: []common.NamespacedMetadataModel{{MetadataModel: common.MetadataModel{MetadataBase: common.MetadataBase{
+			Annotations: types.MapNull(types.StringType),
+			Labels:      types.MapNull(types.StringType),
+		}}}},
 		Secret:                       types.SetNull(serviceAccountReferenceType),
 		ImagePullSecret:              types.SetNull(serviceAccountReferenceType),
 		AutomountServiceAccountToken: types.BoolNull(),
 	}
-	if len(plan.Metadata) == 1 {
-		var ignoreAnnotations, ignoreLabels []string
-		if filters != nil {
-			ignoreAnnotations, ignoreLabels = filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels()
-		}
-		empty.Metadata[0].Annotations = serviceAccountAdoptionBaseline(plan.Metadata[0].Annotations, current.Annotations, ignoreAnnotations)
-		empty.Metadata[0].Labels = serviceAccountAdoptionBaseline(plan.Metadata[0].Labels, current.Labels, ignoreLabels)
-	}
 	return serviceAccountPatch(ctx, empty, plan, current)
-}
-
-// serviceAccountAdoptionBaseline treats the keys Read would store in state as
-// previously managed, so adopting with a configured map removes unmanaged keys
-// and converges in one apply. SDKv2 replaced the whole map in that case; ignored
-// and Kubernetes-internal keys are kept here, as in Update. An omitted or empty
-// map leaves the live map untouched, matching SDKv2.
-func serviceAccountAdoptionBaseline(desired types.Map, live map[string]string, ignore []string) types.Map {
-	if desired.IsNull() || desired.IsUnknown() || len(desired.Elements()) == 0 {
-		return types.MapNull(types.StringType)
-	}
-	declared := make(map[string]interface{}, len(desired.Elements()))
-	for key := range desired.Elements() {
-		declared[key] = nil
-	}
-	owned := maps.Clone(live)
-	if owned == nil {
-		owned = map[string]string{}
-	}
-	kubernetes.RemoveInternalKeys(owned, declared)
-	kubernetes.RemoveKeys(owned, declared, ignore)
-	elements := make(map[string]attr.Value, len(owned))
-	for key, value := range owned {
-		elements[key] = types.StringValue(value)
-	}
-	return types.MapValueMust(types.StringType, elements)
 }
 
 func serviceAccountPatch(ctx context.Context, state, plan ServiceAccountV1Model, current *corev1.ServiceAccount) (kubernetes.PatchOperations, diag.Diagnostics) {
@@ -347,8 +318,7 @@ func serviceAccountPatch(ctx context.Context, state, plan ServiceAccountV1Model,
 		diags.AddError("Invalid service account metadata", "Exactly one metadata block is required in plan and state.")
 		return ops, diags
 	}
-	ops = append(ops, serviceAccountMetadataPatch("annotations", state.Metadata[0].Annotations, plan.Metadata[0].Annotations, current.Annotations)...)
-	ops = append(ops, serviceAccountMetadataPatch("labels", state.Metadata[0].Labels, plan.Metadata[0].Labels, current.Labels)...)
+	ops = append(ops, common.MetadataPatchOps("/metadata/", state.Metadata[0].MetadataModel, plan.Metadata[0].MetadataModel)...)
 	oldSecrets, d := serviceAccountReferenceNames(ctx, state.Secret)
 	diags.Append(d...)
 	newSecrets, d := serviceAccountReferenceNames(ctx, plan.Secret)
@@ -371,36 +341,6 @@ func serviceAccountPatch(ctx context.Context, state, plan ServiceAccountV1Model,
 		ops = append(ops, &kubernetes.AddOperation{Path: "/automountServiceAccountToken", Value: plan.AutomountServiceAccountToken.ValueBool()})
 	}
 	return ops, diags
-}
-
-func serviceAccountMetadataPatch(field string, old, desired types.Map, current map[string]string) kubernetes.PatchOperations {
-	before, after := common.ExpandMapForPatch(old), common.ExpandMapForPatch(desired)
-	if maps.Equal(before, after) {
-		return nil
-	}
-	remote := make(map[string]interface{}, len(current))
-	for key, value := range current {
-		remote[key] = value
-	}
-	merged := maps.Clone(remote)
-	for key := range before {
-		if _, retained := after[key]; !retained {
-			delete(merged, key)
-		}
-	}
-	// As in SDKv2, write only keys the plan changed, so a concurrent edit to an
-	// unchanged managed key is not reverted.
-	for key, value := range after {
-		if prior, ok := before[key]; !ok || prior != value {
-			merged[key] = value
-		}
-	}
-	if maps.Equal(remote, merged) {
-		return nil
-	}
-	// Diff against the actual map so adding the first managed key cannot replace
-	// controller-owned keys. Existing SDKv2 helpers escape JSON Pointer keys.
-	return kubernetes.DiffStringMap("/metadata/"+field, remote, merged)
 }
 
 func serviceAccountSecrets(names []string, defaultName string, current []corev1.ObjectReference) []corev1.ObjectReference {
@@ -429,4 +369,125 @@ func serviceAccountImageSecrets(names []string) []corev1.LocalObjectReference {
 		result = append(result, corev1.LocalObjectReference{Name: name})
 	}
 	return result
+}
+
+func (r *ServiceAccountV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	id := req.ID
+	if id == "" {
+		if req.Identity == nil {
+			resp.Diagnostics.AddError("Missing service account identifier", "Supply a namespace/name identifier or a resource identity.")
+			return
+		}
+		var identity common.NamespacedResourceIdentity
+		resp.Diagnostics.Append(req.Identity.Get(ctx, &identity)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if identity.APIVersion.ValueString() != serviceAccountAPIVersion || identity.Kind.ValueString() != serviceAccountKind {
+			resp.Diagnostics.AddError("Invalid service account identity", "Expected api_version \"v1\" and kind \"ServiceAccount\".")
+			return
+		}
+		namespace := identity.Namespace.ValueString()
+		if identity.Namespace.IsNull() {
+			namespace = "default"
+		}
+		id = namespace + "/" + identity.Name.ValueString()
+	}
+	// Import validates the identifier only; Read fetches the object, discovers
+	// default_secret_name and sets identity, as for the other migrated resources.
+	if _, _, err := serviceAccountIDParts(id, r.defaultAccount); err != nil {
+		resp.Diagnostics.AddError("Invalid service account identifier", err.Error())
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+}
+
+func serviceAccountAutomaticTokens(conn *clientset.Clientset) (bool, error) {
+	server, err := conn.ServerVersion()
+	if err != nil {
+		return false, err
+	}
+	actual, err := version.NewVersion(server.String())
+	if err != nil {
+		return false, err
+	}
+	return actual.LessThan(version.Must(version.NewVersion("1.24.0"))), nil
+}
+
+func serviceAccountWaitForDefaultSecret(ctx context.Context, conn *clientset.Clientset, name string, config corev1.ServiceAccount, timeout time.Duration) (string, error) {
+	automatic, err := serviceAccountAutomaticTokens(conn)
+	if err != nil || !automatic {
+		return "", err
+	}
+	configured := make(map[string]bool, len(config.Secrets))
+	for _, reference := range config.Secrets {
+		configured[reference.Name] = true
+	}
+	var tokenName string
+	err = retry.RetryContext(ctx, timeout, func() *retry.RetryError {
+		account, err := conn.CoreV1().ServiceAccounts(config.Namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return retry.NonRetryableError(err)
+		}
+		if len(account.Secrets) == len(config.Secrets) {
+			return retry.RetryableError(fmt.Errorf("waiting for default secret of %q to appear", config.Namespace+"/"+name))
+		}
+		candidates := make(map[string]bool)
+		for _, reference := range account.Secrets {
+			if !configured[reference.Name] {
+				candidates[reference.Name] = true
+			}
+		}
+		secrets, err := conn.CoreV1().Secrets(config.Namespace).List(ctx, metav1.ListOptions{FieldSelector: fmt.Sprintf("type=%s", corev1.SecretTypeServiceAccountToken)})
+		if err != nil {
+			return retry.NonRetryableError(err)
+		}
+		var matches []string
+		for _, secret := range secrets.Items {
+			if candidates[secret.Name] && secret.Type == corev1.SecretTypeServiceAccountToken {
+				matches = append(matches, secret.Name)
+			}
+		}
+		switch len(matches) {
+		case 0:
+			return retry.RetryableError(fmt.Errorf("expected 1 generated service account token, 0 found"))
+		case 1:
+			tokenName = matches[0]
+			return nil
+		default:
+			return retry.NonRetryableError(fmt.Errorf("expected 1 generated service account token, %d found", len(matches)))
+		}
+	})
+	return tokenName, err
+}
+
+func serviceAccountDiscoverDefaultSecret(ctx context.Context, conn *clientset.Clientset, account *corev1.ServiceAccount) (string, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	// Disabling automatic token creation does not remove tokens retained from
+	// older clusters. Import must discover those references regardless of version.
+	var matches []string
+	for _, reference := range account.Secrets {
+		if !strings.HasPrefix(reference.Name, account.Name+"-token-") {
+			continue
+		}
+		secret, err := conn.CoreV1().Secrets(account.Namespace).Get(ctx, reference.Name, metav1.GetOptions{})
+		if err != nil {
+			diags.AddWarning("Unable to discover default service account token", fmt.Sprintf("Unable to fetch secret %s/%s: %s", account.Namespace, reference.Name, err))
+			return "", diags
+		}
+		if secret.Type == corev1.SecretTypeServiceAccountToken &&
+			secret.Annotations[corev1.ServiceAccountNameKey] == account.Name &&
+			secret.Annotations[corev1.ServiceAccountUIDKey] == string(account.UID) {
+			matches = append(matches, reference.Name)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], diags
+	case 0:
+		// Token Secrets are not created automatically on modern Kubernetes clusters.
+	default:
+		diags.AddWarning("Unable to discover default secret name.", "There is more than one service account token associated to the service account.")
+	}
+	return "", diags
 }

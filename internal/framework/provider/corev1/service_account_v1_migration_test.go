@@ -341,27 +341,19 @@ func serviceAccountCheckMetadataKey(namespace, name, field, key string) resource
 // another controller writes it before the upgrade, and the first update afterwards must patch
 // around it rather than replace the live map. ignoredMetadataKey is filtered like a key
 // matching ignore_labels, without provider configuration. Both maps are covered, plus the
-// case where the managed and ignored keys share a map. With firstKey the map starts
-// unmanaged and the update adds its first managed key, the case where 3.5.0 replaced the
-// whole live map and dropped the ignored key.
+// case where the managed and ignored keys share a map.
 func testAccServiceAccountIgnoredMetadataSurvivesUpdate(t *testing.T, move bool) {
 	t.Helper()
 	kind := serviceAccountTypes[0]
 	const name = "account"
 	for _, tc := range []struct {
 		ignored, managed string
-		firstKey         bool
 	}{
 		{ignored: "annotations", managed: "labels"},
 		{ignored: "labels", managed: "annotations"},
 		{ignored: "labels", managed: "labels"},
-		{ignored: "labels", managed: "labels", firstKey: true},
-		{ignored: "annotations", managed: "annotations", firstKey: true},
 	} {
 		testName := tc.ignored + "-ignored-" + tc.managed + "-managed"
-		if tc.firstKey {
-			testName += "-first-key"
-		}
 		t.Run(testName, func(t *testing.T) {
 			dir := serviceAccountLiveMigrationEnvironment(t)
 			namespace := "tf-acc-sa-ignored-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
@@ -375,9 +367,6 @@ func testAccServiceAccountIgnoredMetadataSurvivesUpdate(t *testing.T, move bool)
 				return scenario
 			}
 			initial := managed("before")
-			if tc.firstKey {
-				initial = serviceAccountScenario{name: "unmanaged"}
-			}
 			before, upgraded, source, target := serviceAccountUpgradeConfigs(kind, move, namespace, name, initial)
 			_, updated, _, _ := serviceAccountUpgradeConfigs(kind, move, namespace, name, managed("after"))
 			ignoredKept := serviceAccountCheckMetadataKey(namespace, name, tc.ignored, ignoredMetadataKey)

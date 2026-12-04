@@ -17,11 +17,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const (
-	serviceAccountKind       = "ServiceAccount"
-	serviceAccountAPIVersion = "v1"
-)
-
 type ServiceAccountV1Model struct {
 	ID                           types.String                     `tfsdk:"id"`
 	Metadata                     []common.NamespacedMetadataModel `tfsdk:"metadata"`
@@ -180,4 +175,35 @@ func serviceAccountFlatten(ctx context.Context, model *ServiceAccountV1Model, ac
 	diags.Append(d...)
 	model.ImagePullSecret = value
 	return diags
+}
+
+// Frozen schema-0 JSON, independent of the target schema. Pointers and nil
+// collections retain the distinction between null and explicit zero/empty.
+type serviceAccountSDKStateV0 struct {
+	ID                string                             `json:"id"`
+	Metadata          []common.SDKv2NamespacedMetadataV0 `json:"metadata"`
+	Secret            []serviceAccountSDKReferenceV0     `json:"secret"`
+	ImagePullSecret   []serviceAccountSDKReferenceV0     `json:"image_pull_secret"`
+	Automount         *bool                              `json:"automount_service_account_token"`
+	DefaultSecretName *string                            `json:"default_secret_name"`
+	Timeouts          *serviceAccountSDKTimeoutsV0       `json:"timeouts"`
+}
+
+type serviceAccountSDKReferenceV0 struct {
+	Name *string `json:"name"`
+}
+
+type serviceAccountSDKTimeoutsV0 struct {
+	Create *string `json:"create"`
+}
+
+func serviceAccountSDKReferences(ctx context.Context, prior []serviceAccountSDKReferenceV0) (types.Set, diag.Diagnostics) {
+	if prior == nil {
+		return types.SetNull(serviceAccountReferenceType), nil
+	}
+	references := make([]serviceAccountReferenceModel, 0, len(prior))
+	for _, reference := range prior {
+		references = append(references, serviceAccountReferenceModel{Name: types.StringPointerValue(reference.Name)})
+	}
+	return types.SetValueFrom(ctx, serviceAccountReferenceType, references)
 }

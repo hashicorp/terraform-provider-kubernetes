@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-version"
+
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	tfjson "github.com/hashicorp/terraform-json"
@@ -187,86 +189,6 @@ func serviceAccountValue(typ tftypes.Type, overrides map[string]tftypes.Value) t
 	return tftypes.NewValue(typ, values)
 }
 
-func TestServiceAccountImportEmptyMetadata(t *testing.T) {
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(name, "KUBE") {
-			t.Setenv(name, "")
-		}
-	}
-	for _, kind := range serviceAccountTypes {
-		t.Run(kind.name, func(t *testing.T) {
-			name := "account"
-			if kind.adopt {
-				name = "default"
-			}
-			api := newServiceAccountAPI(t, kind.adopt)
-			api.object = &coreapi.ServiceAccount{
-				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},
-				ObjectMeta: metav1.ObjectMeta{
-					Name: name, Namespace: serviceAccountCLINamespace, UID: "import-uid", ResourceVersion: "1",
-				},
-				AutomountServiceAccountToken: ptr.To(true),
-			}
-			api.setPhase("import")
-			server, schemas := serviceAccountServer(t)
-			providerType := schemas.Provider.ValueType()
-			config, err := tfprotov6.NewDynamicValue(providerType, serviceAccountValue(providerType, map[string]tftypes.Value{
-				"host": tftypes.NewValue(tftypes.String, api.server.URL),
-			}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			configured, err := server.ConfigureProvider(context.Background(), &tfprotov6.ConfigureProviderRequest{Config: &config})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if serviceAccountDiagnosticError(configured.Diagnostics) {
-				t.Fatalf("configure: %v", configured.Diagnostics)
-			}
-			imported, err := server.ImportResourceState(context.Background(), &tfprotov6.ImportResourceStateRequest{
-				TypeName: kind.name, ID: serviceAccountCLINamespace + "/" + name,
-			})
-			if err != nil || serviceAccountDiagnosticError(imported.Diagnostics) || len(imported.ImportedResources) != 1 {
-				t.Fatalf("import: %v, %#v", err, imported)
-			}
-			value, err := imported.ImportedResources[0].State.Unmarshal(schemas.ResourceSchemas[kind.name].ValueType())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var fields map[string]tftypes.Value
-			if err := value.As(&fields); err != nil {
-				t.Fatal(err)
-			}
-			var metadata []tftypes.Value
-			if err := fields["metadata"].As(&metadata); err != nil || len(metadata) != 1 {
-				t.Fatalf("metadata: %v, %v", err, metadata)
-			}
-			if err := metadata[0].As(&fields); err != nil {
-				t.Fatal(err)
-			}
-			for _, field := range []string{"annotations", "labels"} {
-				want := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{})
-				if !fields[field].Equal(want) {
-					t.Errorf("imported %s = %s; want empty map for no-op empty/omitted configuration", field, fields[field])
-				}
-			}
-			api.setPhase("cleanup")
-			typ := schemas.ResourceSchemas[kind.name].ValueType()
-			destroy, err := tfprotov6.NewDynamicValue(typ, tftypes.NewValue(typ, nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			deleted, err := server.ApplyResourceChange(context.Background(), &tfprotov6.ApplyResourceChangeRequest{
-				TypeName: kind.name, PriorState: imported.ImportedResources[0].State, PlannedState: &destroy, Config: &destroy,
-			})
-			if err != nil || serviceAccountDiagnosticError(deleted.Diagnostics) {
-				t.Fatalf("delete: %v, %#v", err, deleted)
-			}
-		})
-	}
-}
-
 func TestServiceAccountValidateConfig(t *testing.T) {
 	server, schemas := serviceAccountServer(t)
 	for _, kind := range serviceAccountTypes {
@@ -351,7 +273,8 @@ func TestServiceAccountStateProtocol(t *testing.T) {
 				"annotations": map[string]string{"annotation": "value"}, "labels": map[string]string{"label": "value"},
 			}
 			if !kind.adopt {
-				metadata["generate_name"] = nil
+				// SDKv2 stores an unset prefix as "".
+				metadata["generate_name"] = ""
 			}
 			raw, err := json.Marshal(map[string]any{
 				"id": serviceAccountCLINamespace + "/" + name, "metadata": []any{metadata},
@@ -629,95 +552,773 @@ func serviceAccountIdentity(address, namespace, name string) statecheck.StateChe
 	})
 }
 
-// The SDK scenarios are shared between both resources, with stronger exact API
-// reference checks (the old helper accepted any one matching secret).
-func TestAccKubernetesServiceAccountV1_lifecycle(t *testing.T) {
-	for _, kind := range serviceAccountTypes {
-		t.Run(kind.name, func(t *testing.T) {
-			namespace := "tf-acc-sa-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
-			name := "account"
-			if kind.adopt {
-				name = "default"
-			}
-			address := kind.name + ".test"
-			fixture := serviceAccountLiveFixture(namespace)
-			full := serviceAccountScenarios()[1]
-			full.automount, full.timeout = "", false
-			updated := serviceAccountScenario{
-				name: "updated", annotations: map[string]string{"TestAnnotationOne": "one", "Different": "1234"},
-				labels:  map[string]string{"TestLabelOne": "one", "TestLabelThree": "three"},
-				secrets: []string{"one"}, pullSecrets: []string{"two", "three", "four"}, automount: "false",
-			}
-			var uid k8stypes.UID
-			steps := []resource.TestStep{{
-				Config: fixture,
-				Check: func(_ *terraform.State) error {
-					if !kind.adopt {
-						return nil
-					}
-					client, err := mainClientset()
-					if err != nil {
-						return err
-					}
-					sa, err := client.CoreV1().ServiceAccounts(namespace).Get(context.Background(), name, metav1.GetOptions{})
-					if err == nil {
-						uid = sa.UID
-					}
-					return err
+// The tests below port kubernetes/resource_kubernetes_service_account_v1_test.go and
+// resource_kubernetes_default_service_account_v1_test.go with the same configurations,
+// steps and assertions. They use the mux because the configurations also create SDKv2
+// resources (kubernetes_secret_v1, kubernetes_namespace). Import steps verify every
+// attribute: SDKv2 ignored metadata.0.resource_version and automount_service_account_token.
+
+func TestAccKubernetesServiceAccountV1_basic(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesServiceAccountV1Config_basic(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "true"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-three$"),
+						regexp.MustCompile("^" + name + "-four$"),
+					}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-one$"),
+						regexp.MustCompile("^" + name + "-two$"),
+						regexp.MustCompile("^" + name + "-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func TestAccKubernetesServiceAccountV1_identity(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		CheckDestroy: serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesServiceAccountV1Config_basic(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectIdentity(
+						resourceName, map[string]knownvalue.Check{
+							"namespace":   knownvalue.StringExact("default"),
+							"name":        knownvalue.StringExact(name),
+							"api_version": knownvalue.StringExact("v1"),
+							"kind":        knownvalue.StringExact("ServiceAccount"),
+						},
+					),
 				},
-			}}
-			fullFalse := full
-			fullFalse.automount = "false"
-			scenarios := []serviceAccountScenario{full, fullFalse, updated, serviceAccountScenarios()[0], serviceAccountScenarios()[2]}
-			if kind.adopt {
-				basic := full
-				basic.secrets, basic.pullSecrets = nil, nil
-				scenarios = append([]serviceAccountScenario{
-					basic,
-					{name: "secrets", secrets: []string{"one"}, pullSecrets: []string{"two"}},
-					{name: "automount", automount: "false"},
-				}, scenarios...)
-			}
-			for _, scenario := range scenarios {
-				config := fixture + serviceAccountConfig(kind.name, "test", "kubernetes_namespace.test.metadata[0].name", name, scenario, true) +
-					serviceAccountSDKConsumer(address)
-				steps = append(steps, resource.TestStep{
-					Config: config,
-					Check: func(state *terraform.State) error {
-						client, err := mainClientset()
-						if err != nil {
-							return err
-						}
-						sa, err := client.CoreV1().ServiceAccounts(namespace).Get(context.Background(), name, metav1.GetOptions{})
-						if err != nil {
-							return err
-						}
-						if uid != "" && sa.UID != uid {
-							return fmt.Errorf("adoption/update replaced ServiceAccount UID %s with %s", uid, sa.UID)
-						}
-						uid = sa.UID
-						if err := serviceAccountCheckSDKConsumer(state, address, sa); err != nil {
-							return err
-						}
-						return serviceAccountCheckValues(state, address, sa, scenario)
-					},
-					ConfigStateChecks: []statecheck.StateCheck{serviceAccountIdentity(address, namespace, name)},
-				}, resource.TestStep{
-					ResourceName: address, ImportState: true, ImportStateVerify: true,
-				}, resource.TestStep{
-					Config: config, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
-				})
-			}
-			steps = append(steps, resource.TestStep{
-				ResourceName: address, ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity,
-			})
-			resource.ParallelTest(t, resource.TestCase{
-				PreCheck: func() { testAccPreCheck(t) }, ProtoV6ProviderFactories: serviceAccountMuxFactories,
-				TerraformVersionChecks: []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)},
-				CheckDestroy:           serviceAccountLiveDestroy, Steps: steps,
-			})
-		})
+			},
+			{
+				ResourceName:    resourceName,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithResourceIdentity,
+			},
+		},
+	})
+}
+
+func TestAccKubernetesServiceAccountV1_default_secret(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccServiceAccountV1SkipIfClusterVersionGreaterThanOrEqual(t, "1.24.0")
+		},
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesServiceAccountV1Config_default_secret(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "default_secret_name"),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func TestAccKubernetesServiceAccountV1_automount(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesServiceAccountV1Config_automount(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "false"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-three$"),
+						regexp.MustCompile("^" + name + "-four$"),
+					}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-one$"),
+						regexp.MustCompile("^" + name + "-two$"),
+						regexp.MustCompile("^" + name + "-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+		},
+	})
+}
+
+func TestAccKubernetesServiceAccountV1_update(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesServiceAccountV1Config_basic(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "2"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "true"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-three$"),
+						regexp.MustCompile("^" + name + "-four$"),
+					}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-one$"),
+						regexp.MustCompile("^" + name + "-two$"),
+						regexp.MustCompile("^" + name + "-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+			{
+				Config: testAccKubernetesServiceAccountV1Config_modified(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.Different", "1234"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "1"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "3"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "false"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-three$"),
+						regexp.MustCompile("^" + name + "-four$"),
+					}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-one$"),
+						regexp.MustCompile("^" + name + "-two$"),
+						regexp.MustCompile("^" + name + "-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+			{
+				Config: testAccKubernetesServiceAccountV1Config_noAttributes(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "0"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "0"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "true"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+		},
+	})
+}
+
+func TestAccKubernetesServiceAccountV1_generatedName(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	prefix := "tf-acc-test-gen-"
+	resourceName := "kubernetes_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesServiceAccountV1Config_generatedName(prefix),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.generate_name", prefix),
+					resource.TestMatchResourceAttr(resourceName, "metadata.0.name", regexp.MustCompile("^"+prefix)),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "true"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + prefix + "[a-z0-9]+-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+		},
+	})
+}
+
+func TestAccKubernetesDefaultServiceAccountV1_basic(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_default_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesDefaultServiceAccountV1Config_basic(namespace),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", "default"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "0"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "0"),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func TestAccKubernetesDefaultServiceAccountV1_secrets(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_default_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesDefaultServiceAccountV1Config_secrets(namespace, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", "default"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "secret.#", "1"),
+					resource.TestCheckResourceAttr(resourceName, "image_pull_secret.#", "1"),
+					testAccCheckServiceAccountV1ImagePullSecrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "-two$"),
+					}),
+					testAccCheckServiceAccountV1Secrets(&conf, []*regexp.Regexp{
+						regexp.MustCompile("^" + name + "one$"),
+						regexp.MustCompile("^default-token-[a-z0-9]+$"),
+					}),
+				),
+			},
+		},
+	})
+}
+
+func TestAccKubernetesDefaultServiceAccountV1_automountServiceAccountToken(t *testing.T) {
+	var conf coreapi.ServiceAccount
+	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_default_service_account_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccountMuxFactories,
+		CheckDestroy:             serviceAccountLiveDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesDefaultServiceAccountV1Config_automountServiceAccountToken(namespace),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", "default"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "automount_service_account_token", "false"),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+func testAccCheckKubernetesServiceAccountV1Exists(n string, obj *coreapi.ServiceAccount) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[n]
+		if !ok {
+			return fmt.Errorf("Not found: %s", n)
+		}
+		namespace, name, err := kubernetes.IdParts(rs.Primary.ID)
+		if err != nil {
+			return err
+		}
+		out, err := serviceAccountLiveGet(namespace, name)
+		if err != nil {
+			return err
+		}
+		*obj = *out
+		return nil
 	}
+}
+
+func testAccCheckServiceAccountV1ImagePullSecrets(m *coreapi.ServiceAccount, expected []*regexp.Regexp) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		if len(expected) == 0 && len(m.ImagePullSecrets) == 0 {
+			return nil
+		}
+		names := make([]string, 0, len(m.ImagePullSecrets))
+		for _, ref := range m.ImagePullSecrets {
+			names = append(names, ref.Name)
+		}
+		if !testAccServiceAccountV1MatchAnyName(names, expected) {
+			return fmt.Errorf("%s image pull secrets don't match.\nExpected: %q\nGiven: %q",
+				m.Name, expected, m.ImagePullSecrets)
+		}
+		return nil
+	}
+}
+
+func testAccCheckServiceAccountV1Secrets(m *coreapi.ServiceAccount, expected []*regexp.Regexp) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		if testAccServiceAccountV1ClusterVersionGreaterThanOrEqual("1.24.0") {
+			return nil
+		}
+		if len(expected) == 0 && len(m.Secrets) == 0 {
+			return nil
+		}
+		names := make([]string, 0, len(m.Secrets))
+		for _, ref := range m.Secrets {
+			names = append(names, ref.Name)
+		}
+		if !testAccServiceAccountV1MatchAnyName(names, expected) {
+			return fmt.Errorf("%s secrets don't match.\nExpected: %q\nGiven: %q",
+				m.Name, expected, m.Secrets)
+		}
+		return nil
+	}
+}
+
+// testAccServiceAccountV1MatchAnyName reports whether any expected pattern matches any
+// name, as SDKv2's matchLocalObjectReferenceName and matchObjectReferenceName did.
+func testAccServiceAccountV1MatchAnyName(names []string, expected []*regexp.Regexp) bool {
+	for _, r := range expected {
+		for _, name := range names {
+			if r.MatchString(name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func testAccServiceAccountV1ClusterVersionGreaterThanOrEqual(vs string) bool {
+	conn, err := mainClientset()
+	if err != nil {
+		return false
+	}
+	info, err := conn.ServerVersion()
+	if err != nil {
+		return false
+	}
+	cv, err := version.NewVersion(info.GitVersion)
+	if err != nil {
+		return false
+	}
+	v, err := version.NewVersion(vs)
+	if err != nil {
+		return false
+	}
+	return cv.GreaterThanOrEqual(v)
+}
+
+func testAccServiceAccountV1SkipIfClusterVersionGreaterThanOrEqual(t *testing.T, vs string) {
+	if testAccServiceAccountV1ClusterVersionGreaterThanOrEqual(vs) {
+		t.Skipf("This test does not run on cluster versions %v and above", vs)
+	}
+}
+
+func testAccKubernetesServiceAccountV1Config_basic(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  secret {
+    name = "${kubernetes_secret_v1.one.metadata.0.name}"
+  }
+
+  secret {
+    name = "${kubernetes_secret_v1.two.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.three.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.four.metadata.0.name}"
+  }
+}
+
+resource "kubernetes_secret_v1" "one" {
+  metadata {
+    name = "%s-one"
+  }
+}
+
+resource "kubernetes_secret_v1" "two" {
+  metadata {
+    name = "%s-two"
+  }
+}
+
+resource "kubernetes_secret_v1" "three" {
+  metadata {
+    name = "%s-three"
+  }
+}
+
+resource "kubernetes_secret_v1" "four" {
+  metadata {
+    name = "%s-four"
+  }
+}
+`, name, name, name, name, name)
+}
+
+func testAccKubernetesServiceAccountV1Config_default_secret(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+}`, name)
+}
+
+func testAccKubernetesServiceAccountV1Config_modified(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      Different         = "1234"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  secret {
+    name = "${kubernetes_secret_v1.one.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.two.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.three.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.four.metadata.0.name}"
+  }
+
+  automount_service_account_token = false
+}
+
+resource "kubernetes_secret_v1" "one" {
+  metadata {
+    name = "%s-one"
+  }
+}
+
+resource "kubernetes_secret_v1" "two" {
+  metadata {
+    name = "%s-two"
+  }
+}
+
+resource "kubernetes_secret_v1" "three" {
+  metadata {
+    name = "%s-three"
+  }
+}
+
+resource "kubernetes_secret_v1" "four" {
+  metadata {
+    name = "%s-four"
+  }
+}
+`, name, name, name, name, name)
+}
+
+func testAccKubernetesServiceAccountV1Config_noAttributes(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesServiceAccountV1Config_generatedName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    generate_name = "%s"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesServiceAccountV1Config_automount(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  secret {
+    name = "${kubernetes_secret_v1.one.metadata.0.name}"
+  }
+
+  secret {
+    name = "${kubernetes_secret_v1.two.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.three.metadata.0.name}"
+  }
+
+  image_pull_secret {
+    name = "${kubernetes_secret_v1.four.metadata.0.name}"
+  }
+
+  automount_service_account_token = false
+}
+
+resource "kubernetes_secret_v1" "one" {
+  metadata {
+    name = "%s-one"
+  }
+}
+
+resource "kubernetes_secret_v1" "two" {
+  metadata {
+    name = "%s-two"
+  }
+}
+
+resource "kubernetes_secret_v1" "three" {
+  metadata {
+    name = "%s-three"
+  }
+}
+
+resource "kubernetes_secret_v1" "four" {
+  metadata {
+    name = "%s-four"
+  }
+}
+`, name, name, name, name, name)
+}
+
+func testAccKubernetesDefaultServiceAccountV1Config_basic(namespace string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace" "test" {
+  metadata {
+    name = "%s"
+  }
+}
+
+resource "kubernetes_default_service_account_v1" "test" {
+  metadata {
+    namespace = kubernetes_namespace.test.metadata.0.name
+
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+  }
+}
+`, namespace)
+}
+
+func testAccKubernetesDefaultServiceAccountV1Config_secrets(namespace string, name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace" "test" {
+  metadata {
+    name = "%s"
+  }
+}
+
+resource "kubernetes_default_service_account_v1" "test" {
+  metadata {
+    namespace = kubernetes_namespace.test.metadata.0.name
+  }
+
+  secret {
+    name = kubernetes_secret_v1.one.metadata[0].name
+  }
+
+  image_pull_secret {
+    name = kubernetes_secret_v1.two.metadata[0].name
+  }
+}
+
+resource "kubernetes_secret_v1" "one" {
+  metadata {
+    name      = "%s-one"
+    namespace = kubernetes_namespace.test.metadata.0.name
+  }
+}
+
+resource "kubernetes_secret_v1" "two" {
+  metadata {
+    name      = "%s-two"
+    namespace = kubernetes_namespace.test.metadata.0.name
+  }
+}
+`, namespace, name, name)
+}
+
+func testAccKubernetesDefaultServiceAccountV1Config_automountServiceAccountToken(namespace string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace" "test" {
+  metadata {
+    name = "%s"
+  }
+}
+
+resource "kubernetes_default_service_account_v1" "test" {
+  metadata {
+    namespace = kubernetes_namespace.test.metadata.0.name
+  }
+
+  automount_service_account_token = false
+}
+`, namespace)
 }
 
 // Identity import accepts only kind ServiceAccount and api_version v1, like the released
@@ -951,13 +1552,11 @@ func TestAccKubernetesServiceAccountV1_generateName_disappears(t *testing.T) {
 }
 
 // Adopting a default ServiceAccount that already carries metadata must converge
-// in one apply: unmanaged keys are removed, as SDKv2 did, while keys hidden by
-// ignore_labels survive.
+// in one apply. As in SDKv2, configured labels and annotations replace the live maps.
 func TestAccKubernetesDefaultServiceAccountV1_adoptExistingMetadata(t *testing.T) {
 	namespace := "tf-acc-sa-adopt-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 	address := "kubernetes_default_service_account_v1.test"
-	provider := "provider \"kubernetes\" {\n  ignore_labels = [\"^owner$\"]\n}\n"
-	fixture := provider + fmt.Sprintf(`
+	fixture := fmt.Sprintf(`
 resource "kubernetes_namespace" "test" {
   metadata {
     name = %q
@@ -987,7 +1586,7 @@ resource "kubernetes_default_service_account_v1" "test" {
 						t.Fatal(err)
 					}
 					patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{
-						"labels":      map[string]string{"preexisting": "yes", "owner": "controller"},
+						"labels":      map[string]string{"preexisting": "yes"},
 						"annotations": map[string]string{"example.com/pre": "yes"},
 					}})
 					object, err := client.CoreV1().ServiceAccounts(namespace).Patch(context.Background(), "default",
@@ -1010,7 +1609,7 @@ resource "kubernetes_default_service_account_v1" "test" {
 					if object.UID != uid {
 						return fmt.Errorf("default ServiceAccount was replaced: UID %s -> %s", uid, object.UID)
 					}
-					wantLabels := map[string]string{"managed": "tf", "owner": "controller"}
+					wantLabels := map[string]string{"managed": "tf"}
 					wantAnnotations := map[string]string{"example.com/tf": "1"}
 					if !reflect.DeepEqual(object.Labels, wantLabels) || !reflect.DeepEqual(object.Annotations, wantAnnotations) {
 						return fmt.Errorf("labels %v annotations %v, want %v and %v", object.Labels, object.Annotations, wantLabels, wantAnnotations)
@@ -2404,7 +3003,15 @@ func TestServiceAccountImportTokenDiscovery(t *testing.T) {
 				if err != nil || serviceAccountDiagnosticError(imported.Diagnostics) || len(imported.ImportedResources) != 1 {
 					t.Fatalf("import: %v %#v", err, imported)
 				}
-				state, err := imported.ImportedResources[0].State.Unmarshal(schemas.ResourceSchemas[kind.name].ValueType())
+				// Import sets only the ID; Terraform's following Read discovers the token.
+				read, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{
+					TypeName: kind.name, CurrentState: imported.ImportedResources[0].State,
+					CurrentIdentity: imported.ImportedResources[0].Identity,
+				})
+				if err != nil || serviceAccountDiagnosticError(read.Diagnostics) || read.NewState == nil {
+					t.Fatalf("read after import: %v %#v", err, read)
+				}
+				state, err := read.NewState.Unmarshal(schemas.ResourceSchemas[kind.name].ValueType())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -2423,7 +3030,7 @@ func TestServiceAccountImportTokenDiscovery(t *testing.T) {
 					t.Fatal("import changed account ID")
 				}
 				warnings := 0
-				for _, d := range imported.Diagnostics {
+				for _, d := range read.Diagnostics {
 					if d.Severity == tfprotov6.DiagnosticSeverityWarning {
 						warnings++
 					}
@@ -2433,7 +3040,7 @@ func TestServiceAccountImportTokenDiscovery(t *testing.T) {
 					wantWarnings = 1
 				}
 				if warnings != wantWarnings {
-					t.Fatalf("warnings=%d, want %d: %#v", warnings, wantWarnings, imported.Diagnostics)
+					t.Fatalf("warnings=%d, want %d: %#v", warnings, wantWarnings, read.Diagnostics)
 				}
 			})
 		}

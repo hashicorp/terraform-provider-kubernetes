@@ -1,4 +1,8 @@
 name: Deferred Actions
+# Must match RUN_TITLE in changelog-only-update.yaml: that workflow finds the
+# previous run by this title to decide whether a changelog-only push can skip tests.
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} on {1}', github.event.number, github.event.pull_request.base.sha) || github.workflow }}
 
 on:
   pull_request:
@@ -13,6 +17,7 @@ on:
       - "go.mod"
       - "go.sum"
       - ".github/workflows/acceptance_test_dfa.yaml"
+      - ".github/workflows/changelog-only-update.yaml"
   workflow_dispatch:
     inputs:
       terraformVersion:
@@ -23,8 +28,17 @@ env:
   TERRAFORM_VERSION: ${{ github.event.inputs.terraformVersion || '1.13.0-alpha20250521' }}
 
 jobs:
+  changelog_update:
+    if: github.repository_owner == 'hashicorp' && github.event.action == 'synchronize' && github.run_attempt == '1'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/changelog-only-update.yaml
+    with:
+      workflow: acceptance_test_dfa.yaml
   acceptance_tests:
-    if: ${{ github.repository_owner == 'hashicorp' }}
+    needs: changelog_update
+    if: ${{ !cancelled() && github.repository_owner == 'hashicorp' && needs.changelog_update.outputs.skip != 'true' }}
     runs-on: custom-linux-medium
     steps:
       - name: Checkout repository

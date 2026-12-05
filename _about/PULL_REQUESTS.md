@@ -19,6 +19,9 @@ expect:
    You are welcome to submit your pull request for commentary or review before
    it is fully completed by creating a [draft pull request](https://help.github.com/en/articles/about-pull-requests#draft-pull-requests).
    Please include specific questions or items you'd like feedback on.
+   Acceptance tests do not run on draft pull requests; they run when the pull request
+   is marked ready for review. To run them on a draft, ask a maintainer to add the
+   `pr/run-acc-tests` label.
 
 1. Once you believe your pull request is ready to be reviewed, ensure the
    pull request is not a draft pull request by [marking it ready for review](https://help.github.com/en/articles/changing-the-stage-of-a-pull-request) and a

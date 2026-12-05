@@ -270,6 +270,9 @@ func GetProviderConfigSchema() *tfprotov5.Schema {
 							Description:     "Enable the `kubernetes_manifest` resource.",
 							DescriptionKind: 0,
 							Deprecated:      true,
+							// Must match the SDKv2 and Framework schemas exactly: the mux
+							// server rejects provider schemas that differ across servers.
+							DeprecationMessage: "The kubernetes_manifest resource is now permanently enabled and no longer considered an experiment. This flag has no effect and will be removed in the near future.",
 						},
 					},
 				},

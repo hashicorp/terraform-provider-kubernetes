@@ -200,6 +200,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
 		rbacv1.NewClusterRoleBindingV1,
 		corev1.NewNamespaceV1,
+		corev1.NewResourceQuotaV1,
 		rbacv1.NewRoleBindingV1,
 		rbacv1.NewRoleV1,
 		schedulingv1.NewPriorityClassV1,

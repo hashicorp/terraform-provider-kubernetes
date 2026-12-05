@@ -15,6 +15,50 @@ description: |-
 
 {{tffile "examples/resources/resource_quota_v1/example_1.tf"}}
 
+## Migration to Plugin Framework
+
+`kubernetes_resource_quota_v1` is implemented using the Terraform Plugin Framework. Existing state written by the SDKv2 implementation is supported without re-importing the resource quota or manually editing state. If you already use `kubernetes_resource_quota_v1`, a `moved` block is not needed for the provider upgrade.
+
+No changes to the configuration syntax are required. References such as `kubernetes_resource_quota_v1.example.metadata[0].name` remain valid. See the behavior notes below for plan-time differences.
+
+Review the following behavior notes. Before upgrading, run `terraform plan` with your current provider version and confirm it reports no changes.
+
+## Behavior notes
+
+- **One-time in-place update:** The first plan after upgrading or moving state can show an in-place update. `metadata[0].generate_name` changes from `""` to `null` when it is not set, and `metadata[0].generation` and `metadata[0].resource_version` can appear as `(known after apply)`. This does not replace the resource quota and settles after applying the update. The update also appears if you plan with `-refresh=false` right after upgrading.
+- **Quantity spelling:** State keeps the spelling you wrote in `spec[0].hard`. For example `2048Mi` is stored by Kubernetes as `2Gi`, and state now keeps `2048Mi`. State written by SDKv2 holds the API spelling, so the first plan can show an in-place update to the spelling in your configuration. The Kubernetes object does not change.
+- **Empty maps and collections:** The framework distinguishes an omitted or `null` map from an explicitly empty map (`{}`). SDKv2 could store `annotations = {}` or `labels = {}` as `null`, and could store an omitted `spec` as a `spec` with empty collections. The first plan after upgrading or moving state can show an in-place update to reconcile these values. This does not require replacing the resource quota.
+- **Null map entries:** Values in `metadata[0].annotations`, `metadata[0].labels` and `spec[0].hard` must be non-null. For example, `labels = { owner = null }` is rejected during validation, although SDKv2 accepted null entries and silently dropped them. Configurations with these entries must omit them or provide values before planning, applying, or destroying the resource. Omitting the entire map or setting the entire map to `null` remains supported.
+
+## Migration from `kubernetes_resource_quota`
+
+To migrate an existing resource quota managed by the deprecated `kubernetes_resource_quota` resource, change its resource type to `kubernetes_resource_quota_v1` and add a `moved` block (requires Terraform 1.8+).
+
+Keep the resource's configuration unchanged. For example, for an existing resource quota named `terraform-example`:
+
+```terraform
+moved {
+  from = kubernetes_resource_quota.example
+  to   = kubernetes_resource_quota_v1.example
+}
+
+resource "kubernetes_resource_quota_v1" "example" {
+  metadata {
+    name = "terraform-example"
+  }
+
+  spec {
+    hard = {
+      pods = 10
+    }
+  }
+}
+```
+
+Replace the old resource block rather than keeping both declarations, and update references to its Terraform address.
+
+Run `terraform plan` to verify the address move and review any in-place updates described in the [behavior notes](#behavior-notes). Investigate any proposed replacement before applying the plan to record the move.
+
 ## Import
 
 Resource Quota can be imported using its namespace and name, e.g.
@@ -22,3 +66,5 @@ Resource Quota can be imported using its namespace and name, e.g.
 ```
 $ terraform import kubernetes_resource_quota_v1.example default/terraform-example
 ```
+
+With Terraform 1.12 or later, an `import` block can also use the resource's identity (`namespace`, `name`, `api_version` and `kind`) instead of an ID string.

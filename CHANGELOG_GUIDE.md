@@ -28,8 +28,8 @@ be linked when the CHANGELOG is generated. So for example, if your pull request 
 To get the pull request number before your change is ready for review, open the pull
 request as a [draft](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-pull-requests#draft-pull-requests),
 add `.changelog/<PR number>.txt`, push it, and then mark the pull request ready for review.
-The changelog check does not run on draft pull requests; it runs when the pull request
-is marked ready for review.
+The changelog check does not run on draft pull requests; it runs once the pull request
+is ready for review.
 
 While for git commit messages, we expect the leading subject to be more specific
 as to the section it updates, for example a change with k8s might be:

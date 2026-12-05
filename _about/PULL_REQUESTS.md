@@ -23,7 +23,7 @@ expect:
    A draft also gives you the pull request number you need for the changelog entry file,
    `.changelog/<PR number>.txt` (see the [ChangeLog Guide](../CHANGELOG_GUIDE.md)).
    The changelog check and the acceptance tests do not run on draft pull requests; they
-   run when the pull request is marked ready for review. To run the acceptance tests on a
+   run once the pull request is ready for review. To run the acceptance tests on a
    draft, ask a maintainer to add the `pr/run-acc-tests` label.
 
 1. Once you believe your pull request is ready to be reviewed, ensure the

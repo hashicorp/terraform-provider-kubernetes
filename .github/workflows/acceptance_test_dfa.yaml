@@ -2,6 +2,8 @@ name: Deferred Actions
 
 on:
   pull_request:
+    # ready_for_review: run when a draft is marked ready. labeled: run when `pr/run-acc-tests` is added.
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     branches:
       - main
       - v3-major-release
@@ -24,7 +26,11 @@ env:
 
 jobs:
   acceptance_tests:
-    if: ${{ github.repository_owner == 'hashicorp' }}
+    # Skipped on draft PRs unless they have the `pr/run-acc-tests` label. Adding other labels does not re-run it.
+    if: >-
+      ${{ github.repository_owner == 'hashicorp' && (
+        (github.event.action != 'labeled' && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'pr/run-acc-tests'))) ||
+        (github.event.action == 'labeled' && github.event.label.name == 'pr/run-acc-tests')) }}
     runs-on: custom-linux-medium
     steps:
       - name: Checkout repository

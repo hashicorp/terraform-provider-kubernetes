@@ -20,6 +20,12 @@ expect:
    it is fully completed by creating a [draft pull request](https://help.github.com/en/articles/about-pull-requests#draft-pull-requests).
    Please include specific questions or items you'd like feedback on.
 
+   A draft also gives you the pull request number you need for the changelog entry file,
+   `.changelog/<PR number>.txt` (see the [ChangeLog Guide](../CHANGELOG_GUIDE.md)).
+   The changelog check and the acceptance tests do not run on draft pull requests; they
+   run once the pull request is ready for review. To run the acceptance tests on a
+   draft, ask a maintainer to add the `pr/run-acc-tests` label.
+
 1. Once you believe your pull request is ready to be reviewed, ensure the
    pull request is not a draft pull request by [marking it ready for review](https://help.github.com/en/articles/changing-the-stage-of-a-pull-request) and a
    maintainer will review it. Adding [tests](https://github.com/hashicorp/terraform-provider-kubernetes/blob/master/_about/CONTRIBUTING.md#tests) will help speed up our acceptance of your PR.

@@ -25,6 +25,12 @@ CHANGELOG entries are expected to be txt files created inside this folder
 be linked when the CHANGELOG is generated. So for example, if your pull request is
 \#1234, your file name would be `.changelog/1234.txt`.
 
+To get the pull request number before your change is ready for review, open the pull
+request as a [draft](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-pull-requests#draft-pull-requests),
+add `.changelog/<PR number>.txt`, push it, and then mark the pull request ready for review.
+The changelog check does not run on draft pull requests; it runs once the pull request
+is ready for review.
+
 While for git commit messages, we expect the leading subject to be more specific
 as to the section it updates, for example a change with k8s might be:
 
@@ -37,18 +43,21 @@ This commit adds support for feature Y....
 The changelog entry should be more user facing friendly, so it would instead read:
 
 ~~~
-```release-note:improvement
+```release-note:enhancement
 plugin/k8s: Add support for feature Y
 ```
 ~~~
 
 Below are some examples of how to generate a CHANGELOG entry with your pull
-request.
+request. Only the types that `.changelog/changelog.tmpl` renders appear in the release
+notes: `breaking-change`, `security`, `feature`, `new-resource`, `new-data-source`,
+`new-guide`, `enhancement`, `deprecation`, `bug`, `doc` and `note`. Any other type is
+silently dropped.
 
-### Improvement
+### Enhancement
 
 ~~~
-```release-note:improvement
+```release-note:enhancement
 server: Add new option for configs
 ```
 ~~~
@@ -116,6 +125,9 @@ changelog-build -last-release v0.5.0 -entries-dir .changelog/ -changelog-templat
 ```
 ## Changes that should not have a changelog entry
 
-Testing updates
-Resource and provider documentation updates
-Code refactoring 
+* Testing updates
+* Resource and provider documentation updates
+* Code refactoring
+* CI and repository tooling changes
+
+Use the `pr/no-changelog` label on such pull requests instead of adding a changelog entry.

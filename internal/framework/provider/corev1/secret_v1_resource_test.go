@@ -1,0 +1,5626 @@
+// Copyright IBM Corp. 2017, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package corev1_test
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/terraform-plugin-testing/compare"
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+
+	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
+
+	k8sv1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Every test here uses testAccMuxProtoV6ProviderFactories: until the switch the muxed server
+// serves kubernetes_secret_v1 from SDKv2, afterwards from the framework, so each test shows
+// the framework keeps the SDKv2 behaviour it describes.
+
+const secretV1Address = "kubernetes_secret_v1.test"
+
+// State paths compared across steps with statecheck.CompareValue: the same uid means the
+// object was not replaced, and the same resource_version means it was not modified. It does
+// not show that no request was sent: a PATCH that changes nothing leaves resource_version as
+// it was.
+var (
+	secretV1UIDPath             = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+	secretV1ResourceVersionPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
+	secretV1NamePath            = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("name")
+	secretV1LabelsPath          = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels")
+	secretV1AnnotationsPath     = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations")
+)
+
+// secretV1EmptyMap is a map that is known and has no keys, as opposed to null.
+var secretV1EmptyMap = knownvalue.MapExact(map[string]knownvalue.Check{})
+
+// TestAccKubernetesSecretV1_basic ports the SDKv2 test with its steps, configurations and
+// assertions. Each in-place update also asserts the update action and the unchanged uid, and
+// an import after each step shows the API holds what state says. The last step changes
+// type, which replaces the Secret.
+func TestAccKubernetesSecretV1_basic(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_emptyData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					// data = {} is stored as {}; binary_data, not configured, is null.
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data"), secretV1EmptyMap),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+				// SDKv2 Read never sets wait_for_service_account_token, so an import leaves it
+				// unset while state holds the configured or default value.
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_basic(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(resourceName, "data.two", "second"),
+					resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "first", "two": "second"}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_modified(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.Different", "1234"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelThree", "three"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "data.one", "first"),
+					resource.TestCheckResourceAttr(resourceName, "data.two", "second"),
+					resource.TestCheckResourceAttr(resourceName, "data.nine", "ninth"),
+					resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "first", "two": "second", "nine": "ninth"}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_noData(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data"), secretV1EmptyMap),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					// The removed labels and annotations: SDKv2 stores {} after an update and
+					// the framework null, an accepted difference, so only "no keys" is checked
+					// here; TestAccKubernetesSecretV1_metadataMapsAsConfigured checks the shape.
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			// type is ForceNew: the Secret is replaced.
+			{
+				Config: testAccKubernetesSecretV1Config_typeSpecified(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.username", "admin"),
+					resource.TestCheckResourceAttr(resourceName, "data.password", "password"),
+					resource.TestCheckResourceAttr(resourceName, "type", "kubernetes.io/basic-auth"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin", "password": "password"}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_completeName goes from the required arguments only, to every
+// argument that can be set with name, then changes each mutable one, then returns to the
+// required arguments. Every step is an in-place update of the same object.
+func TestAccKubernetesSecretV1_completeName(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			// Required arguments only: type, immutable and wait_for_service_account_token take
+			// their defaults, and data is computed from the empty Secret.
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnly(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					// Omitted maps are null; data (Optional+Computed) holds the empty map Read
+					// returned.
+					statecheck.ExpectKnownValue(resourceName, secretV1LabelsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, secretV1AnnotationsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data"), secretV1EmptyMap),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "id", "default/"+name),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.namespace", "default"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "true"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			// Every argument except generate_name (conflicts with name) and the write-only
+			// ones (they conflict with data and binary_data).
+			{
+				Config: testAccKubernetesSecretV1Config_completeName(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.example.com/team", "a"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "one"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.example.com/note", "first"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.username", "admin"),
+					resource.TestCheckResourceAttr(resourceName, "data.password", "s3cr3t"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "1"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.raw.bin", "3q2+7w=="),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+					resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "false"),
+					resource.TestCheckResourceAttr(resourceName, "timeouts.create", "2m"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"username": "admin",
+						"password": "s3cr3t",
+						"raw.bin":  "\xde\xad\xbe\xef",
+					}),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+				// Read never sets wait_for_service_account_token, and an import cannot tell
+				// binary_data keys from data keys: every live key lands in data.
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token", "binary_data", "data.%", "data.raw.bin"},
+			},
+			// Each mutable argument changes: a label and an annotation change value, one key of
+			// each map is replaced by another, data and binary_data change, wait and timeouts.
+			{
+				Config: testAccKubernetesSecretV1Config_completeNameUpdated(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "updated"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelTwo", "two"),
+					resource.TestCheckNoResourceAttr(resourceName, "metadata.0.labels.example.com/team"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "updated"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationTwo", "two"),
+					resource.TestCheckNoResourceAttr(resourceName, "metadata.0.annotations.example.com/note"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.username", "root"),
+					resource.TestCheckResourceAttr(resourceName, "data.token", "abc"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.raw.bin", "AQID"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.extra.bin", "aGVsbG8="),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "true"),
+					resource.TestCheckResourceAttr(resourceName, "timeouts.create", "3m"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"username":  "root",
+						"token":     "abc",
+						"raw.bin":   "\x01\x02\x03",
+						"extra.bin": "hello",
+					}),
+				),
+			},
+			{
+				ResourceName:      resourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+				// As above: Read never sets wait, and an import puts every key in data.
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token", "binary_data", "data.%", "data.raw.bin", "data.extra.bin"},
+			},
+			// Back to the required arguments: labels, annotations and binary_data are removed,
+			// data is Optional+Computed and keeps its value, the rest return to defaults.
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnly(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					// SDKv2 stores {} for the removed labels and annotations and the framework
+					// null (accepted difference); _metadataMapsAsConfigured checks the shape.
+					// SDKv2 also stores {} for the removed binary_data, where a framework
+					// attribute that is not computed stores null, so only "no keys" is checked.
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.username", "root"),
+					resource.TestCheckResourceAttr(resourceName, "data.token", "abc"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "true"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "root", "token": "abc"}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_completeGenerateName is _completeName with generate_name. The
+// server-assigned name must stay known in the update plans, and no update replaces the
+// object.
+func TestAccKubernetesSecretV1_completeGenerateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-acc-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	namePattern := regexp.MustCompile("^" + prefix)
+	nameMatchesPrefix := knownvalue.StringRegexp(namePattern)
+	idMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^default/" + prefix))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameName := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameName.AddStateValue(resourceName, secretV1NamePath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr(resourceName, "metadata.0.name", namePattern),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.generate_name", prefix),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_completeGenerateName(prefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(resourceName, tfjsonpath.New("id"), idMatchesPrefix),
+						plancheck.ExpectKnownValue(resourceName, secretV1NamePath, nameMatchesPrefix),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameName.AddStateValue(resourceName, secretV1NamePath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.generate_name", prefix),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.example.com/team", "a"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.example.com/note", "first"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "1"),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "false"),
+					resource.TestCheckResourceAttr(resourceName, "timeouts.create", "2m"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"username": "admin",
+						"password": "s3cr3t",
+						"raw.bin":  "\xde\xad\xbe\xef",
+					}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token", "binary_data", "data.%", "data.raw.bin"}, // see _completeName
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(resourceName, tfjsonpath.New("id"), idMatchesPrefix),
+						plancheck.ExpectKnownValue(resourceName, secretV1NamePath, nameMatchesPrefix),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameName.AddStateValue(resourceName, secretV1NamePath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.TestLabelOne", "updated"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.TestAnnotationOne", "updated"),
+					resource.TestCheckResourceAttr(resourceName, "data.username", "root"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "true"),
+					resource.TestCheckResourceAttr(resourceName, "timeouts.create", "3m"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"username":  "root",
+						"token":     "abc",
+						"raw.bin":   "\x01\x02\x03",
+						"extra.bin": "hello",
+					}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token", "binary_data", "data.%", "data.raw.bin", "data.extra.bin"}, // see _completeName
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_updateSingleArgument changes one argument per step, with name and
+// with generate_name: an annotation, then timeouts.create, then wait_for_service_account_token.
+// Each is an in-place update of the same object with the name known in the plan; the last two
+// are state-only, so the object's resource_version does not change.
+func TestAccKubernetesSecretV1_updateSingleArgument(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		nameField string
+	}{
+		{name: "name", nameField: "name"},
+		{name: "generateName", nameField: "generate_name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+			namePattern := regexp.MustCompile("^" + value + "$")
+			if tc.nameField == "generate_name" {
+				value += "-"
+				namePattern = regexp.MustCompile("^" + value)
+			}
+			resourceName := secretV1Address
+			liveData := map[string]string{"text": "value", "blob": "\x00\xff"}
+			sameUID := statecheck.CompareValue(compare.ValuesSame())
+			sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+			expectUpdate := []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+				plancheck.ExpectKnownValue(resourceName, secretV1NamePath, knownvalue.StringRegexp(namePattern)),
+			}
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+				Steps: []resource.TestStep{
+					{
+						Config: testAccKubernetesSecretV1Config_singleArgument(tc.nameField, value, "first", "2m", false),
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(resourceName, secretV1UIDPath),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(resourceName, "metadata.0."+tc.nameField, value),
+							resource.TestCheckResourceAttr(resourceName, "type", "example.com/fixture"),
+							resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "false"),
+							resource.TestCheckResourceAttr(resourceName, "timeouts.create", "2m"),
+							testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+							testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+						),
+					},
+					{
+						Config: testAccKubernetesSecretV1Config_singleArgument(tc.nameField, value, "second", "2m", false),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: expectUpdate,
+						},
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(resourceName, secretV1UIDPath),
+							sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.note", "second"),
+							testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+							testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+						),
+					},
+					{
+						Config: testAccKubernetesSecretV1Config_singleArgument(tc.nameField, value, "second", "3m", false),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: expectUpdate,
+						},
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(resourceName, secretV1UIDPath),
+							sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(resourceName, "timeouts.create", "3m"),
+							testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+						),
+					},
+					{
+						Config: testAccKubernetesSecretV1Config_singleArgument(tc.nameField, value, "second", "3m", true),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: expectUpdate,
+						},
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(resourceName, secretV1UIDPath),
+							sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "true"),
+							testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestAccKubernetesSecretV1_immutable ports the SDKv2 test: with immutable = true a data
+// change or immutable back to false replaces the Secret; false to true is in place.
+func TestAccKubernetesSecretV1_immutable(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			// create an immutable secret
+			{
+				Config: testAccKubernetesSecretV1Config_immutable(name, true, "password"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "true"),
+				),
+			},
+			// import the secret
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			// changing the data for the immutable secret will force recreate
+			{
+				Config: testAccKubernetesSecretV1Config_immutable(name, true, "newpassword"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "true"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"SECRET": "newpassword"}),
+				),
+			},
+			// change immutable back to false will force recreate
+			{
+				Config: testAccKubernetesSecretV1Config_immutable(name, false, "password"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"SECRET": "password"}),
+				),
+			},
+			// change immutable from false to true wont force recreate
+			{
+				Config: testAccKubernetesSecretV1Config_immutable(name, true, "password"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "true"),
+					testAccCheckKubernetesSecretV1Immutable(resourceName, true),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_immutableRequiresReplace covers the other CustomizeDiff cases:
+// with immutable = true, a binary_data change and removing immutable (unset is false) each
+// replace the Secret.
+func TestAccKubernetesSecretV1_immutableRequiresReplace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_immutableBinaryData(name, "aGVsbG8gd29ybGQ="),
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "immutable", "true"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin", "greeting.bin": "hello world"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_immutableBinaryData(name, "Z29vZGJ5ZQ=="),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin", "greeting.bin": "goodbye"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_immutableRemoved(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+					testAccCheckKubernetesSecretV1Immutable(resourceName, false),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_immutableMetadataUpdate: with immutable = true, omitting data
+// (Optional+Computed) plans nothing, and a label or annotation change is an in-place update
+// that must not write data (the API refuses any data write to an immutable Secret).
+func TestAccKubernetesSecretV1_immutableMetadataUpdate(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	liveData := map[string]string{"username": "admin", "password": "s3cr3t", "greeting.bin": "hello world"}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_immutableWithData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_immutableDataOmitted(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.username", "admin"),
+					testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_immutableDataOmittedWithMetadata(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.app", "mig"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.note", "first"),
+					resource.TestCheckResourceAttr(resourceName, "immutable", "true"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_immutableSetWithDataChange: CustomizeDiff looks at the prior value
+// of immutable. Setting immutable = true together with a data change, on a Secret that is not
+// immutable yet, is one in-place update that writes the new data and then locks it.
+func TestAccKubernetesSecretV1_immutableSetWithDataChange(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_immutable(name, false, "password"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "immutable", "false"),
+					testAccCheckKubernetesSecretV1Immutable(resourceName, false),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_immutable(name, true, "newpassword"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "immutable", "true"),
+					resource.TestCheckResourceAttr(resourceName, "data.SECRET", "newpassword"),
+					testAccCheckKubernetesSecretV1Immutable(resourceName, true),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"SECRET": "newpassword"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_dotInName ports the SDKv2 test. The name is random here (the SDKv2
+// test uses the fixed "dot.test"), so it cannot collide with the SDKv2 test on a shared
+// cluster. A data change on the dotted name is then an in-place update.
+func TestAccKubernetesSecretV1_dotInName(t *testing.T) {
+	name := fmt.Sprintf("dot.test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dotInSecretName(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dotInSecretNameWithData(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin"}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_generatedName ports the SDKv2 test, then adds a label: the update
+// must be in place, with the server-assigned name known in the plan. A new
+// generate_name then replaces the Secret.
+func TestAccKubernetesSecretV1_generatedName(t *testing.T) {
+	prefix := "tf-acc-test-gen-"
+	newPrefix := "tf-acc-test-regen-"
+	resourceName := secretV1Address
+	namePattern := regexp.MustCompile("^" + prefix)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameName := statecheck.CompareValue(compare.ValuesSame())
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_generatedName(prefix),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameName.AddStateValue(resourceName, secretV1NamePath),
+					statecheck.ExpectKnownValue(resourceName, secretV1LabelsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, secretV1AnnotationsPath, knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.generate_name", prefix),
+					resource.TestMatchResourceAttr(resourceName, "metadata.0.name", namePattern),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_generatedNameWithLabel(prefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(resourceName, secretV1NamePath, knownvalue.StringRegexp(namePattern)),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameName.AddStateValue(resourceName, secretV1NamePath),
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "1"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.app", "mig"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.generate_name", prefix),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "first", "two": "second"}),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			// generate_name is ForceNew: a new prefix replaces the Secret under a new name.
+			{
+				Config: testAccKubernetesSecretV1Config_generatedNameWithLabel(newPrefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.generate_name", newPrefix),
+					resource.TestMatchResourceAttr(resourceName, "metadata.0.name", regexp.MustCompile("^"+newPrefix)),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "first", "two": "second"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryData ports the SDKv2 test and checks the live bytes. Both
+// changes are in-place updates.
+func TestAccKubernetesSecretV1_binaryData(t *testing.T) {
+	prefix := "tf-acc-test-gen-"
+	resourceName := secretV1Address
+	baseDir := testAccSecretV1SDKv2PackageDir(t)
+	binary1 := testAccSecretV1Fixture(t, baseDir, "binary.data")
+	binary2 := testAccSecretV1Fixture(t, baseDir, "binary2.data")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryData(prefix, baseDir),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "1"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": binary1}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryData2(prefix, baseDir),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "2"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": binary1, "two": binary2}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataCombined(prefix, baseDir),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "2"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"HOST": "127.0.0.1",
+						"PORT": "80",
+						"one":  binary1,
+						"two":  binary2,
+					}),
+				),
+			},
+			// binary_data = {} removes every binary key from the object, a former binary key
+			// comes back as a text key, and an empty data value is written as it is.
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataEmptied(prefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.one", "now text"),
+					resource.TestCheckResourceAttr(resourceName, "data.empty", ""),
+					resource.TestCheckNoResourceAttr(resourceName, "binary_data.one"),
+					resource.TestCheckNoResourceAttr(resourceName, "binary_data.two"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"one":   "now text",
+						"empty": "",
+					}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_data_wo ports the SDKv2 test: write-only data reaches the API and
+// never state; a revision bump writes it again in place.
+func TestAccKubernetesSecretV1_data_wo(t *testing.T) {
+	prefix := "tf-acc-test-gen-"
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		// Write-only arguments need Terraform 1.11.
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_data_wo(prefix),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "data_wo_revision", "1"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data_wo.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "one"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_data_wo2(prefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "data_wo_revision", "2"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data_wo.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "one", "two": "two"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_data_woChangeWithoutRevision: a data_wo change without a revision
+// change plans nothing and writes nothing; the live value stays the first one.
+func TestAccKubernetesSecretV1_data_woChangeWithoutRevision(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoRevision(name, "first", 1),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"password": "first"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoRevision(name, "second", 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"password": "first"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryData_wo ports the SDKv2 test and checks the live bytes.
+func TestAccKubernetesSecretV1_binaryData_wo(t *testing.T) {
+	prefix := "tf-acc-test-gen-"
+	resourceName := secretV1Address
+	baseDir := testAccSecretV1SDKv2PackageDir(t)
+	binary1 := testAccSecretV1Fixture(t, baseDir, "binary.data")
+	binary2 := testAccSecretV1Fixture(t, baseDir, "binary2.data")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryData_wo(prefix, baseDir),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo_revision", "1"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data_wo.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": binary1}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryData_wo2(prefix, baseDir),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo_revision", "2"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo.%", "0"),
+					resource.TestCheckResourceAttr(resourceName, "data_wo.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": binary1, "two": binary2}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_data_woRotation: the revision alone decides when data_wo is
+// written. A new key with the same revision plans nothing and writes nothing; a new revision
+// writes the whole map; a lower revision is a change too, and an empty map then empties the
+// Secret. The payload never reaches state.
+func TestAccKubernetesSecretV1_data_woRotation(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	writeOnlyNull := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data_wo"), knownvalue.Null()),
+		statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoMap(name, 1, `one = "fixture-one"`),
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				}, writeOnlyNull...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data_wo_revision", "1"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "fixture-one"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoMap(name, 1, `one = "fixture-one", two = "fixture-two"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				}, writeOnlyNull...),
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "fixture-one"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoMap(name, 2, `one = "fixture-one", two = "fixture-two"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				}, writeOnlyNull...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data_wo_revision", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one": "fixture-one", "two": "fixture-two"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoMap(name, 1, ``),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				}, writeOnlyNull...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data_wo_revision", "1"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryData_woRotation is _data_woRotation for binary_data_wo, with
+// the live bytes checked.
+func TestAccKubernetesSecretV1_binaryData_woRotation(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	writeOnlyNull := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data_wo"), knownvalue.Null()),
+		statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 1, `"one.bin" = "AP8="`),
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				}, writeOnlyNull...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo_revision", "1"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one.bin": "\x00\xff"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 1, `"one.bin" = "AP8=", "two.bin" = "/gA="`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				}, writeOnlyNull...),
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one.bin": "\x00\xff"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 2, `"one.bin" = "AP8=", "two.bin" = "/gA="`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				}, writeOnlyNull...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo_revision", "2"),
+					resource.TestCheckResourceAttr(resourceName, "binary_data.%", "0"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"one.bin": "\x00\xff", "two.bin": "\xfe\x00"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 1, ``),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				}, writeOnlyNull...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "binary_data_wo_revision", "1"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_service_account_token ports the SDKv2 test: Create waits for the
+// token controller, data.token lands in state, and the controller's
+// kubernetes.io/service-account.uid annotation is kept out of state.
+func TestAccKubernetesSecretV1_service_account_token(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_service_account_token(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					resource.TestCheckResourceAttrSet(resourceName, "data.token"),
+					// data.token in state is the token the controller wrote.
+					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "1"),
+					resource.TestCheckNoResourceAttr(resourceName, "metadata.0.annotations.kubernetes.io/service-account.uid"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_serviceAccountTokenNoWait: with wait_for_service_account_token =
+// false, Create returns without a token. The Secret is immutable, so the token controller
+// cannot fill it in and the result is repeatable. A label change is then in place.
+func TestAccKubernetesSecretV1_serviceAccountTokenNoWait(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_serviceAccountTokenNoWait(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "type", "kubernetes.io/service-account-token"),
+					resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "false"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "0"),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_serviceAccountTokenNoWaitWithLabel(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.app", "mig"),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_serviceAccountTokenWaitTimeout: an immutable token Secret never
+// gets a token, so Create waits for timeouts.create (10s, not the 1m default) and fails.
+//
+// The Secret is created before the wait, so the failed apply leaves it in the cluster; a
+// cleanup registered by name before the apply removes it whatever ends up in state. The time
+// the step takes shows which timeout applied: well under the 1m default.
+func TestAccKubernetesSecretV1_serviceAccountTokenWaitTimeout(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	var started time.Time
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1CleanupOutOfBand(t, "default", name+"-token")
+					started = time.Now()
+				},
+				Config:      testAccKubernetesSecretV1Config_serviceAccountTokenWaitTimeout(name),
+				ExpectError: regexp.MustCompile(`(?is)context\s+deadline\s+exceeded`),
+			},
+			// The failed step (plan, apply with a 10s wait) took less than the 1m default
+			// timeout. The Secret SDKv2 created before waiting is still there.
+			{
+				PreConfig: func() {
+					if elapsed := time.Since(started); elapsed >= 45*time.Second {
+						t.Fatalf("the create with timeouts.create = 10s took %s; the 1m default applied", elapsed)
+					}
+					if _, err := testAccKubernetesSecretV1GetByName("default", name+"-token"); err != nil {
+						t.Fatalf("the Secret created before the wait is gone: %v", err)
+					}
+				},
+				Config: testAccKubernetesSecretV1Config_serviceAccountOnly(name),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_identity ports the SDKv2 test.
+func TestAccKubernetesSecretV1_identity(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_identity(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectIdentity(
+						resourceName, map[string]knownvalue.Check{
+							"namespace":   knownvalue.StringExact("default"),
+							"name":        knownvalue.StringExact(name),
+							"api_version": knownvalue.StringExact("v1"),
+							"kind":        knownvalue.StringExact("Secret"),
+						},
+					),
+				},
+			},
+			{
+				ResourceName:    resourceName,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithResourceIdentity,
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_importIdentityWrongKindOrAPIVersion pins what SDKv2 3.5.0 does
+// (recorded for an identity with kind = "ConfigMap" and one with api_version = "apps/v1"):
+// the importer builds "<namespace>/<name>" from the identity and never compares kind or
+// api_version, so the import succeeds. The import is applied for a Secret created outside
+// Terraform, and state then holds that object (its uid) with the canonical v1 / Secret
+// identity, not the one written in the import block.
+func TestAccKubernetesSecretV1_importIdentityWrongKindOrAPIVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		apiVersion string
+	}{
+		{name: "wrongKind", kind: "ConfigMap", apiVersion: "v1"},
+		{name: "wrongAPIVersion", kind: "Secret", apiVersion: "apps/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+			var uid string
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+					tfversion.SkipBelow(tfversion.Version1_12_0),
+				},
+				Steps: []resource.TestStep{
+					{
+						PreConfig: func() {
+							uid = testAccKubernetesSecretV1CreateOutOfBand(t, "default", name, map[string]string{"username": "admin"})
+						},
+						Config: testAccKubernetesSecretV1Config_identityImport(name, tc.kind, tc.apiVersion),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+							},
+						},
+						ConfigStateChecks: []statecheck.StateCheck{
+							statecheck.ExpectIdentity(secretV1Address, map[string]knownvalue.Check{
+								"namespace":   knownvalue.StringExact("default"),
+								"name":        knownvalue.StringExact(name),
+								"api_version": knownvalue.StringExact("v1"),
+								"kind":        knownvalue.StringExact("Secret"),
+							}),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
+							resource.TestCheckResourceAttr(secretV1Address, "id", "default/"+name),
+							resource.TestCheckResourceAttr(secretV1Address, "data.username", "admin"),
+							testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
+						),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestAccKubernetesSecretV1_importBlock imports with an import block by ID. Read never sets
+// wait_for_service_account_token, so with the argument omitted the import plans the in-place
+// change to its default true, as SDKv2 does. With wait_for_service_account_token = false
+// configured, SDKv2 sees no difference from the unset value and the import is a no-op.
+func TestAccKubernetesSecretV1_importBlock(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_5_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_importBlock(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+			},
+			{
+				ResourceName:       resourceName,
+				ImportState:        true,
+				ImportStateKind:    resource.ImportBlockWithID,
+				ExpectNonEmptyPlan: true,
+				ImportPlanChecks: resource.ImportPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(resourceName, tfjsonpath.New("wait_for_service_account_token"), knownvalue.Bool(true)),
+					},
+				},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_importBlockNoWait(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, "wait_for_service_account_token", "false"),
+			},
+			{
+				ResourceName:    resourceName,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithID,
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_importInvalidID: an import ID without a namespace is rejected.
+func TestAccKubernetesSecretV1_importInvalidID(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_importBlock(name),
+			},
+			{
+				ResourceName:  secretV1Address,
+				ImportState:   true,
+				ImportStateId: name,
+				ExpectError:   regexp.MustCompile(`(?is)(namespace/name|ID format|import ID|import identifier)`),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_disappears: a Secret deleted outside Terraform is removed from
+// state on refresh, and the next apply creates it again.
+func TestAccKubernetesSecretV1_disappears(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_importBlock(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Exists(resourceName),
+					testAccKubernetesSecretV1DeleteOutOfBand("default", name),
+				),
+				// The refresh after apply finds the Secret gone, so the plan creates it again.
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionCreate),
+					},
+				},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_importBlock(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionCreate),
+					},
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_ignoreMetadata covers the provider's ignore_annotations and
+// ignore_labels and the built-in *.kubernetes.io filter:
+//   - keys added outside Terraform that match a pattern, or are under example.kubernetes.io,
+//     do not show as drift;
+//   - configured keys that match a pattern stay managed;
+//   - an update of a managed key leaves the unmanaged keys on the live object.
+func TestAccKubernetesSecretV1_ignoreMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	externalLabels := map[string]string{
+		"ignored.example/external":    "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+	externalAnnotations := map[string]string{
+		"skip.example/external":       "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_ignoreMetadata(name, "one", "a"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectMetadata(t, "default", name, externalLabels, externalAnnotations)
+				},
+				Config:   testAccKubernetesSecretV1Config_ignoreMetadata(name, "one", "a"),
+				PlanOnly: true,
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_ignoreMetadata(name, "two", "b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.managed", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.ignored.example/configured", "b"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.note", "two"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.skip.example/configured", "b"),
+					testAccCheckKubernetesSecretV1LiveMetadata("default", name, externalLabels, externalAnnotations),
+				),
+			},
+			// No import step: an import has no configuration to tell configured keys that
+			// match an ignore pattern from external ones, so it filters both.
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_defaultsExplicit: writing out the defaults of type, immutable and
+// wait_for_service_account_token, and removing them again, plans nothing (type is ForceNew,
+// so a difference between unset and its default would replace the Secret).
+func TestAccKubernetesSecretV1_defaultsExplicit(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_importBlock(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_defaultsExplicit(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_importBlock(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(resourceName, secretV1ResourceVersionPath),
+				},
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_typeRequiresReplace: type is ForceNew with the default "Opaque".
+// Removing a non-default type replaces the Secret, a user-defined type is kept as written (no
+// validator), and a label change on it is in place.
+func TestAccKubernetesSecretV1_typeRequiresReplace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_typeSpecified(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, "type", "kubernetes.io/basic-auth"),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_typeOmitted(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, "type", "Opaque"),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_customType(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.TestCheckResourceAttr(resourceName, "type", "example.com/fixture"),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_customTypeWithLabel(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "type", "example.com/fixture"),
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.app", "mig"),
+				),
+			},
+			{
+				ResourceName:            resourceName,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_metadataRequiresReplace: name and namespace are ForceNew. The
+// namespace plan is not applied, so the other namespace need not exist; the rename is applied.
+func TestAccKubernetesSecretV1_metadataRequiresReplace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_namespaced(name, "default"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+			},
+			{
+				Config:             testAccKubernetesSecretV1Config_namespaced(name+"-renamed", "default"),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+			},
+			{
+				Config:             testAccKubernetesSecretV1Config_namespaced(name, name+"-other"),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+			},
+			// Applying the rename creates the new Secret and deletes the old one.
+			{
+				Config: testAccKubernetesSecretV1Config_namespaced(name+"-renamed", "default"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "id", "default/"+name+"-renamed"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin"}),
+					testAccCheckKubernetesSecretV1Gone("default", name),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_dataOmitted: data is Optional+Computed. Omitting it after it was
+// set plans nothing and keeps the live keys; a later label update resends nothing that would
+// remove them.
+func TestAccKubernetesSecretV1_dataOmitted(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	liveData := map[string]string{"username": "admin", "password": "s3cr3t"}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_withData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnly(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnlyWithLabel(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.app", "mig"),
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_dataDrift: a data value changed and a key added outside Terraform
+// show as drift (Read stores every live key that is not in binary_data), and the next apply
+// restores the configured map in place.
+func TestAccKubernetesSecretV1_dataDrift(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	liveData := map[string]string{"username": "admin", "password": "s3cr3t"}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_withData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectData(t, "default", name, map[string]string{"password": "changed", "outside-key": "x"})
+				},
+				Config: testAccKubernetesSecretV1Config_withData(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
+					resource.TestCheckResourceAttr(resourceName, "data.password", "s3cr3t"),
+					testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_invalidMetadata: invalid metadata is rejected at plan time.
+func TestAccKubernetesSecretV1_invalidMetadata(t *testing.T) {
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccKubernetesSecretV1Config_requiredOnly("Invalid_Name"),
+				ExpectError: regexp.MustCompile(`(?is)RFC 1123 subdomain`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_requiredOnlyGenerateName("tf.acc-"),
+				ExpectError: regexp.MustCompile(`(?is)must\s+not\s+contain\s+dots`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_label("tf-acc-test-invalid", "bad key!", "value"),
+				ExpectError: regexp.MustCompile(`(?is)name part must consist of alphanumeric characters`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_label("tf-acc-test-invalid", "key", "bad value!"),
+				ExpectError: regexp.MustCompile(`(?is)a valid label must be an empty string or consist of alphanumeric characters`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_annotation("tf-acc-test-invalid", "example.com/bad/key"),
+				ExpectError: regexp.MustCompile(`(?is)a qualified name must consist of alphanumeric characters`),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_invalidWriteOnlyArguments: the write-only revisions must be at
+// least 1 and need their write-only map, and each write-only map conflicts with its readable
+// counterpart.
+func TestAccKubernetesSecretV1_invalidWriteOnlyArguments(t *testing.T) {
+	name := "tf-acc-test-invalid"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccKubernetesSecretV1Config_dataWoRevision(name, "x", 0),
+				ExpectError: regexp.MustCompile(`(?is)data_wo_revision.*at least.*1`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_binaryDataWoRevision(name, 0),
+				ExpectError: regexp.MustCompile(`(?is)binary_data_wo_revision.*at least.*1`),
+			},
+			{
+				// SDKv2's RequiredWith message, or the framework validator's message for the
+				// same rule (the wording differs, the rule does not).
+				Config:      testAccKubernetesSecretV1Config_dataWoRevisionOnly(name),
+				ExpectError: regexp.MustCompile("(?is)(all\\s+of\\s+`data_wo,data_wo_revision`\\s+must\\s+be\\s+specified|Attribute\\s+\"data_wo\"\\s+must\\s+be\\s+specified\\s+when\\s+\"data_wo_revision\"\\s+is\\s+specified)"),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_binaryDataWoRevisionOnly(name),
+				ExpectError: regexp.MustCompile("(?is)(all\\s+of\\s+`binary_data_wo,binary_data_wo_revision`\\s+must\\s+be\\s+specified|Attribute\\s+\"binary_data_wo\"\\s+must\\s+be\\s+specified\\s+when\\s+\"binary_data_wo_revision\"\\s+is\\s+specified)"),
+			},
+			{
+				// SDKv2's ConflictsWith message, or the framework validator's message.
+				Config:      testAccKubernetesSecretV1Config_dataAndDataWo(name),
+				ExpectError: regexp.MustCompile(`(?is)("data_wo":\s+conflicts\s+with\s+data|Attribute\s+"data(_wo)?"\s+cannot\s+be\s+specified\s+when\s+"data(_wo)?"\s+is\s+specified)`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_binaryDataAndBinaryDataWo(name),
+				ExpectError: regexp.MustCompile(`(?is)("binary_data_wo":\s+conflicts\s+with\s+binary_data|Attribute\s+"binary_data(_wo)?"\s+cannot\s+be\s+specified\s+when\s+"binary_data(_wo)?"\s+is\s+specified)`),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_invalidBlocks: the metadata block is required and single, the
+// computed metadata fields cannot be set, and timeouts accepts only a valid create duration.
+func TestAccKubernetesSecretV1_invalidBlocks(t *testing.T) {
+	name := "tf-acc-test-invalid"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccKubernetesSecretV1Config_missingMetadata(),
+				ExpectError: regexp.MustCompile(`(?is)(Insufficient metadata blocks|metadata.*required|Missing required argument|at least 1)`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_twoMetadataBlocks(name),
+				ExpectError: regexp.MustCompile(`(?is)(Too many metadata blocks|at most 1)`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_metadataUID(name),
+				ExpectError: regexp.MustCompile(`(?is)(unconfigurable attribute|Invalid Configuration for Read-Only Attribute)`),
+			},
+			{
+				// SDKv2's message, or the framework timeouts validator's summary.
+				Config:      testAccKubernetesSecretV1Config_invalidCreateTimeout(name),
+				ExpectError: regexp.MustCompile(`(?is)(Error\s+parsing\s+"create"\s+timeout|Invalid\s+Attribute\s+Value\s+Time\s+Duration)`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_updateTimeout(name),
+				ExpectError: regexp.MustCompile(`(?is)Unsupported argument`),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_invalidValues: errors SDKv2 surfaces at apply time. A binary_data
+// value that is not base64 fails before any API call, and the API refuses a data key with a
+// space. Neither leaves a Secret behind: each following step first checks the cluster by
+// name, since a failed create leaves nothing in state for CheckDestroy to look at.
+func TestAccKubernetesSecretV1_invalidValues(t *testing.T) {
+	base64Name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	keyName := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	expectGone := func(name string) func() {
+		return func() {
+			if err := testAccCheckKubernetesSecretV1Gone("default", name)(nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				PreConfig:   func() { testAccKubernetesSecretV1CleanupOutOfBand(t, "default", base64Name) },
+				Config:      testAccKubernetesSecretV1Config_binaryDataValue(base64Name, "not base64!"),
+				ExpectError: regexp.MustCompile(`(?is)illegal\s+base64\s+data\s+at\s+input\s+byte`),
+			},
+			{
+				PreConfig: func() {
+					expectGone(base64Name)()
+					testAccKubernetesSecretV1CleanupOutOfBand(t, "default", keyName)
+				},
+				Config:      testAccKubernetesSecretV1Config_dataKey(keyName, "bad key"),
+				ExpectError: regexp.MustCompile(`(?is)a valid config key must consist of alphanumeric characters`),
+			},
+			// Nothing to create: this step is here so its PreConfig can check the second name.
+			{
+				PreConfig: expectGone(keyName),
+				Config:    testAccKubernetesSecretV1Config_none(),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_nullMapValueRejected: a null value inside metadata.labels is
+// rejected at plan time. SDKv2 accepted it and dropped the key; the framework rejects it
+// (an accepted breaking change). Framework only: SDKv2 cannot pass it.
+func TestAccKubernetesSecretV1_nullMapValueRejected(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccKubernetesSecretV1Config_nullLabelValue(name),
+				ExpectError: regexp.MustCompile(`(?is)(labels.*null|null.*labels)`),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_nameAndGenerateNameRejected: setting both name and generate_name
+// is rejected at plan time. SDKv2 accepted it (the API ignores generate_name when name is
+// set); the framework rejects it (an accepted breaking change). Framework only: SDKv2 cannot
+// pass it.
+func TestAccKubernetesSecretV1_nameAndGenerateNameRejected(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccKubernetesSecretV1Config_nameAndGenerateName(name),
+				ExpectError: regexp.MustCompile(`(?is)(Invalid Attribute Combination|cannot be (set|used) together|conflicts? with)`),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_metadataMapsAsConfigured: the framework stores labels and
+// annotations exactly as configured, {} for `labels = {}` and null when they are omitted, on
+// create and after an update. Framework only: SDKv2 stores null for a configured {} at create
+// and {} for omitted maps after an update. That state-only difference is accepted.
+func TestAccKubernetesSecretV1_metadataMapsAsConfigured(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	omitted := "kubernetes_secret_v1.omitted"
+	shapes := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue(secretV1Address, secretV1LabelsPath, secretV1EmptyMap),
+		statecheck.ExpectKnownValue(secretV1Address, secretV1AnnotationsPath, secretV1EmptyMap),
+		statecheck.ExpectKnownValue(omitted, secretV1LabelsPath, knownvalue.Null()),
+		statecheck.ExpectKnownValue(omitted, secretV1AnnotationsPath, knownvalue.Null()),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:            testAccKubernetesSecretV1Config_metadataMapsAsConfigured(name, "first"),
+				ConfigStateChecks: shapes,
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_metadataMapsAsConfigured(name, "second"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						plancheck.ExpectResourceAction(omitted, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: shapes,
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_externalMetadata: labels and annotations added outside Terraform.
+// Keys matching the provider's ignore_labels / ignore_annotations patterns, and keys under
+// example.kubernetes.io, are filtered; other keys, including those under the exempt
+// app.kubernetes.io domain, show as drift and the next apply removes them while the filtered
+// keys stay. Then Terraform adds its first label and annotation: with nothing in state for
+// either map, SDKv2 writes each map whole, which replaces the live map and drops the filtered
+// external keys too. That is SDKv2's behaviour, kept for parity.
+func TestAccKubernetesSecretV1_externalMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	filteredLabels := map[string]string{
+		"ignored.example/external":    "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+	filteredAnnotations := map[string]string{
+		"skip.example/external":       "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_externalMetadataUnmanaged(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectMetadata(t, "default", name,
+						map[string]string{
+							"ignored.example/external":    "yes",
+							"example.kubernetes.io/owner": "outside",
+							"outside.example/external":    "yes",
+						},
+						map[string]string{
+							"skip.example/external":       "yes",
+							"example.kubernetes.io/owner": "outside",
+							"app.kubernetes.io/part-of":   "outside",
+						})
+				},
+				Config: testAccKubernetesSecretV1Config_externalMetadataUnmanaged(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.annotations.%", "0"),
+					testAccCheckKubernetesSecretV1LiveMetadataExact("default", name, filteredLabels, filteredAnnotations),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_externalMetadataFirstKeys(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.%", "1"),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.app", "mig"),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.annotations.%", "1"),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.annotations.note", "first"),
+					testAccCheckKubernetesSecretV1LiveMetadataExact("default", name,
+						map[string]string{"app": "mig"},
+						map[string]string{"note": "first"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_immutableWriteOnlyRevision: on an immutable Secret a write-only
+// revision change is an in-place update, not a replacement (only data, binary_data and
+// immutable replace an immutable Secret). With the same bytes the write succeeds; with other
+// bytes the API refuses it, and the Secret keeps its object and bytes.
+func TestAccKubernetesSecretV1_immutableWriteOnlyRevision(t *testing.T) {
+	for _, tc := range []struct {
+		attribute string
+		value     string // as configured
+		live      string // as stored by the API
+		other     string // another configured value
+	}{
+		{attribute: "data_wo", value: "s3cr3t", live: "s3cr3t", other: "n3w-s3cr3t"},
+		{attribute: "binary_data_wo", value: "AAEC", live: "\x00\x01\x02", other: "AQID"},
+	} {
+		t.Run(tc.attribute, func(t *testing.T) {
+			name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+			sameUID := statecheck.CompareValue(compare.ValuesSame())
+			live := map[string]string{"value": tc.live}
+			update := []plancheck.PlanCheck{
+				plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+			}
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+					tfversion.SkipBelow(tfversion.Version1_11_0),
+				},
+				Steps: []resource.TestStep{
+					{
+						Config: testAccKubernetesSecretV1Config_immutableWriteOnly(name, tc.attribute, 1, tc.value),
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							testAccCheckKubernetesSecretV1Immutable(secretV1Address, true),
+							testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+						),
+					},
+					// Other bytes under a new revision: planned in place, not applied here.
+					{
+						Config:             testAccKubernetesSecretV1Config_immutableWriteOnly(name, tc.attribute, 2, tc.other),
+						PlanOnly:           true,
+						ExpectNonEmptyPlan: true,
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PostApplyPreRefresh: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+							},
+							PostApplyPostRefresh: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+							},
+						},
+					},
+					// The same bytes under a new revision: the write is accepted.
+					{
+						Config: testAccKubernetesSecretV1Config_immutableWriteOnly(name, tc.attribute, 2, tc.value),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: update,
+						},
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+						},
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr(secretV1Address, tc.attribute+"_revision", "2"),
+							testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+						),
+					},
+					// Other bytes under a new revision: the API refuses the write.
+					{
+						Config:      testAccKubernetesSecretV1Config_immutableWriteOnly(name, tc.attribute, 3, tc.other),
+						ExpectError: regexp.MustCompile(`(?is)field\s+is\s+immutable\s+when\s+.immutable.\s+is\s+set`),
+					},
+					// The refused write changed nothing live.
+					{
+						PreConfig: func() {
+							if err := testAccCheckKubernetesSecretV1DataByName("default", name, live)(nil); err != nil {
+								t.Fatal(err)
+							}
+						},
+						Config: testAccKubernetesSecretV1Config_immutableWriteOnly(name, tc.attribute, 3, tc.other),
+						ConfigPlanChecks: resource.ConfigPlanChecks{
+							PreApply: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+							},
+						},
+						ConfigStateChecks: []statecheck.StateCheck{
+							sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+						},
+						Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestAccKubernetesSecretV1_immutableEmptyMaps: on an immutable Secret, going from an omitted
+// data or binary_data to {} and back is no change at all (no replacement, no write).
+func TestAccKubernetesSecretV1_immutableEmptyMaps(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	dataAddress := "kubernetes_secret_v1.data"
+	binaryAddress := "kubernetes_secret_v1.binary"
+	sameDataVersion := statecheck.CompareValue(compare.ValuesSame())
+	sameBinaryVersion := statecheck.CompareValue(compare.ValuesSame())
+	noop := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(dataAddress, plancheck.ResourceActionNoop),
+		plancheck.ExpectResourceAction(binaryAddress, plancheck.ResourceActionNoop),
+	}
+	// A function: each step needs its own AddStateValue.
+	unchanged := func() []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			sameDataVersion.AddStateValue(dataAddress, secretV1ResourceVersionPath),
+			sameBinaryVersion.AddStateValue(binaryAddress, secretV1ResourceVersionPath),
+		}
+	}
+	live := resource.ComposeAggregateTestCheckFunc(
+		testAccCheckKubernetesSecretV1Data(dataAddress, map[string]string{"greeting.bin": "hello world"}),
+		testAccCheckKubernetesSecretV1Data(binaryAddress, map[string]string{"username": "admin", "password": "s3cr3t"}),
+	)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:            testAccKubernetesSecretV1Config_immutableMapsOmitted(name),
+				ConfigStateChecks: unchanged(),
+				Check:             live,
+			},
+			{
+				Config:            testAccKubernetesSecretV1Config_immutableMapsEmpty(name),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigStateChecks: unchanged(),
+				Check:             live,
+			},
+			{
+				Config:            testAccKubernetesSecretV1Config_immutableMapsOmitted(name),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigStateChecks: unchanged(),
+				Check:             live,
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_nullDataValueAccepted: a null value inside data or binary_data is
+// accepted, as in SDKv2: the key is left out of the Secret and the create succeeds. (A null
+// inside labels or annotations is rejected; see _nullMapValueRejected.)
+func TestAccKubernetesSecretV1_nullDataValueAccepted(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_nullDataValue(name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("kubernetes_secret_v1.data", "data.username", "admin"),
+					testAccCheckKubernetesSecretV1Data("kubernetes_secret_v1.data", map[string]string{"username": "admin"}),
+					resource.TestCheckResourceAttr("kubernetes_secret_v1.binary", "binary_data.greeting.bin", "aGVsbG8="),
+					testAccCheckKubernetesSecretV1Data("kubernetes_secret_v1.binary", map[string]string{"greeting.bin": "hello"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_writeOnlyIndependentRevisions: data_wo and binary_data_wo each
+// have their own revision. Changing one revision writes the whole data of the Secret from
+// that write-only map alone, so the keys from the other write-only map are dropped from the
+// live object. That is what SDKv2 does (Update replaces /data, and neither write-only map is
+// in state); the test keeps it for parity.
+func TestAccKubernetesSecretV1_writeOnlyIndependentRevisions(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	// A function: each step needs its own sameUID.AddStateValue.
+	writeOnlyNull := func() []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:            testAccKubernetesSecretV1Config_dualWriteOnly(name, 1, "one", 1, "AAEC"),
+				ConfigStateChecks: writeOnlyNull(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"text": "one", "frame": "\x00\x01\x02"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dualWriteOnly(name, 2, "two", 1, "AAEC"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data_wo_revision"),
+					},
+				},
+				ConfigStateChecks: writeOnlyNull(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"text": "two"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dualWriteOnly(name, 2, "two", 2, "AQID"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data_wo_revision"),
+					},
+				},
+				ConfigStateChecks: writeOnlyNull(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_data_woRotationWithBinaryData: data_wo next to a readable
+// binary_data. A data_wo change without a new revision writes nothing; a label change writes
+// the label only (the stale data_wo value is not sent); a new revision writes data_wo and
+// keeps binary_data. binary_data stays in state, data_wo never reaches it.
+func TestAccKubernetesSecretV1_data_woRotationWithBinaryData(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	// A function: each step needs its own sameUID.AddStateValue.
+	stateShape := func() []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.MapExact(map[string]knownvalue.Check{
+				"frame": knownvalue.StringExact("AAEC"),
+			})),
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoWithBinaryData(name, "initial", 1, "one"),
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+				}, stateShape()...),
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"marker": "one", "frame": "\x00\x01\x02"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoWithBinaryData(name, "initial", 1, "two"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: append([]statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+				}, stateShape()...),
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"marker": "one", "frame": "\x00\x01\x02"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoWithBinaryData(name, "updated", 1, "two"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "metadata.0.labels.phase"),
+					},
+				},
+				ConfigStateChecks: stateShape(),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.phase", "updated"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"marker": "one", "frame": "\x00\x01\x02"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoWithBinaryData(name, "updated", 2, "two"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data_wo_revision"),
+					},
+				},
+				ConfigStateChecks: stateShape(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"marker": "two", "frame": "\x00\x01\x02"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryData_woRotationWithData: binary_data_wo next to a readable
+// data map. While binary_data_wo_revision is set SDKv2 ignores data completely: it is not
+// written on create, a change to it plans nothing, and drift on the live key is not read. A
+// new revision writes binary_data_wo alone. This is SDKv2's behaviour, kept for parity.
+func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	// A function: each step needs its own sameUID.AddStateValue.
+	stateShape := func() []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+		}
+	}
+	noop := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 1, "AAEC"),
+				ConfigStateChecks: stateShape(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x00\x01\x02"}),
+			},
+			{
+				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 1, "AQID"),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigStateChecks: stateShape(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x00\x01\x02"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 2, "AQID"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data_wo_revision"),
+					},
+				},
+				ConfigStateChecks: stateShape(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+			},
+			{
+				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "remote", 2, "AQID"),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigStateChecks: stateShape(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectData(t, "default", name, map[string]string{"endpoint": "drifted"})
+				},
+				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "remote", 2, "AQID"),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigStateChecks: stateShape(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03", "endpoint": "drifted"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_writeOnlyWithoutRevision: a write-only map without its revision
+// is accepted and never written: the Secret is created empty, and nothing reaches state.
+func TestAccKubernetesSecretV1_writeOnlyWithoutRevision(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	dataAddress := "kubernetes_secret_v1.data"
+	binaryAddress := "kubernetes_secret_v1.binary"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_writeOnlyWithoutRevision(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(dataAddress, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(dataAddress, tfjsonpath.New("data_wo_revision"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(dataAddress, tfjsonpath.New("data"), secretV1EmptyMap),
+					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("binary_data"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("data"), secretV1EmptyMap),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Data(dataAddress, map[string]string{}),
+					testAccCheckKubernetesSecretV1Data(binaryAddress, map[string]string{}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_dataToDataWo: data replaced by data_wo with a revision is one
+// in-place update that writes the data of the Secret from data_wo alone (keys only in the old
+// data are dropped). data in state keeps the old value: while a revision is set it is neither
+// planned nor read.
+func TestAccKubernetesSecretV1_dataToDataWo(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWithLabels(name, "s3cr3t"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin", "password": "s3cr3t"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoRevision(name, "n3w-s3cr3t", 1),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data_wo_revision"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "data_wo_revision", "1"),
+					resource.TestCheckResourceAttr(secretV1Address, "data.%", "2"),
+					resource.TestCheckResourceAttr(secretV1Address, "data.password", "s3cr3t"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "n3w-s3cr3t"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_dataWoToData: data_wo replaced by data. The first apply removes
+// the revision and writes /data from the old data in state, which is null, so the Secret is
+// emptied and the next plan shows data again. The second apply writes data. This is SDKv2's
+// behaviour (two applies to converge), kept for parity.
+func TestAccKubernetesSecretV1_dataWoToData(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	update := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoRevision(name, "s3cr3t", 1),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "s3cr3t"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWithLabels(name, "plain"),
+				// The plan after the apply shows the change again.
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ExpectNonEmptyPlan: true,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWithLabels(name, "plain"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "data.%", "2"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin", "password": "plain"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryDataToBinaryDataWoAndBack: binary_data replaced by
+// binary_data_wo writes the new bytes and keeps data. Going back to binary_data takes two
+// applies, as in SDKv2: the first removes the binary key (the old binary_data in state is
+// empty) and the next plan shows it again; the second writes it.
+func TestAccKubernetesSecretV1_binaryDataToBinaryDataWoAndBack(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	update := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryModeSwitch(name, "AAEC"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x00\x01\x02"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryModeSwitchWo(name, 1, "AQID"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "data.endpoint", "local"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x01\x02\x03"}),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryModeSwitch(name, "AgME"),
+				// The plan after the apply shows the change again.
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ExpectNonEmptyPlan: true,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryModeSwitch(name, "AgME"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "binary_data.frame", "AgME"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x02\x03\x04"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_importBinaryData: a Secret created outside Terraform with a text
+// key and a binary key is imported with an import block. An import cannot tell binary keys
+// from text keys, so every live key lands in data; the import plan then moves the binary key
+// to binary_data (an in-place change; the bytes stay as they are), and the object is the one
+// created outside Terraform.
+func TestAccKubernetesSecretV1_importBinaryData(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	var uid string
+	live := map[string]string{"username": "admin", "raw.bin": "hello"}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_5_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					uid = testAccKubernetesSecretV1CreateOutOfBand(t, "default", name, live)
+				},
+				Config: testAccKubernetesSecretV1Config_importBinaryData(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						// What the import stored: raw.bin in data, no binary_data, and
+						// wait_for_service_account_token unset.
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data", "data.raw.bin", "wait_for_service_account_token"),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
+					resource.TestCheckResourceAttr(secretV1Address, "data.%", "1"),
+					resource.TestCheckResourceAttr(secretV1Address, "data.username", "admin"),
+					resource.TestCheckResourceAttr(secretV1Address, "binary_data.%", "1"),
+					resource.TestCheckResourceAttr(secretV1Address, "binary_data.raw.bin", "aGVsbG8="),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_importBinaryDataWithLabel(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.app", "mig"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryDataDrift: binary keys changed or deleted outside Terraform
+// show as drift and are restored in place; a key added outside Terraform lands in data and is
+// kept.
+func TestAccKubernetesSecretV1_binaryDataDrift(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataDrift(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"a.bin": "hello", "b.bin": "world"}),
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1UpdateOutOfBand(t, "default", name, func(secret *k8sv1.Secret) {
+						secret.Data["a.bin"] = []byte("drifted")
+						delete(secret.Data, "b.bin")
+						secret.Data["outside.bin"] = []byte("x")
+					})
+				},
+				Config: testAccKubernetesSecretV1Config_binaryDataDrift(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.a.bin", "binary_data.b.bin"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "data.%", "1"),
+					resource.TestCheckResourceAttr(secretV1Address, "data.outside.bin", "x"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"a.bin": "hello", "b.bin": "world", "outside.bin": "x"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryDataDriftWithDataWo: while data_wo_revision is set, Read
+// does not refresh data or binary_data, so a binary key changed outside Terraform is not seen:
+// no change is planned, nothing is written, and the write-only key stays live.
+func TestAccKubernetesSecretV1_binaryDataDriftWithDataWo(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoBinaryDataDrift(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "wo-s3cr3t", "blob.bin": "binary-v1"}),
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectData(t, "default", name, map[string]string{"blob.bin": "drifted"})
+				},
+				Config: testAccKubernetesSecretV1Config_dataWoBinaryDataDrift(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"blob.bin": knownvalue.StringExact("YmluYXJ5LXYx"),
+					})),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "wo-s3cr3t", "blob.bin": "drifted"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_immutableDrift: immutable set to true outside Terraform is read
+// back, so the configured false is a change away from an immutable Secret, which replaces it
+// (the API would refuse the patch).
+func TestAccKubernetesSecretV1_immutableDrift(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_immutableFalse(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1UpdateOutOfBand(t, "default", name, func(secret *k8sv1.Secret) {
+						immutable := true
+						secret.Immutable = &immutable
+					})
+				},
+				Config: testAccKubernetesSecretV1Config_immutableFalse(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "immutable", "false"),
+					testAccCheckKubernetesSecretV1Immutable(secretV1Address, false),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_namespaced: the lifecycle in a namespace other than "default":
+// create, import by "<namespace>/<name>", an in-place update, and a rename that replaces the
+// Secret in that namespace and deletes the old one there.
+func TestAccKubernetesSecretV1_namespaced(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { testAccKubernetesSecretV1Namespace(t, namespace) },
+				Config:    testAccKubernetesSecretV1Config_namespaced(name, namespace),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "id", namespace+"/"+name),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.namespace", namespace),
+					testAccCheckKubernetesSecretV1StateMatchesLive(secretV1Address),
+					testAccCheckKubernetesSecretV1DataByName(namespace, name, map[string]string{"username": "admin"}),
+				),
+			},
+			{
+				ResourceName:            secretV1Address,
+				ImportState:             true,
+				ImportStateId:           namespace + "/" + name,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_service_account_token"}, // never set by Read
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_namespacedWithLabel(name, namespace),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.app", "mig"),
+					testAccCheckKubernetesSecretV1StateMatchesLive(secretV1Address),
+				),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_namespaced(name+"-renamed", namespace),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "id", namespace+"/"+name+"-renamed"),
+					testAccCheckKubernetesSecretV1DataByName(namespace, name+"-renamed", map[string]string{"username": "admin"}),
+					testAccCheckKubernetesSecretV1Gone(namespace, name),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate: a binary_data value that is not base64,
+// set on update, is sent to the API, which refuses the patch. The live bytes stay as they
+// were, and going back to the valid value plans nothing.
+func TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	live := map[string]string{"username": "admin", "blob.bin": "hello"}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "aGVsbG8="),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "not base64!"),
+				ExpectError: regexp.MustCompile(`(?is)Failed\s+to\s+update\s+secret`),
+			},
+			{
+				PreConfig: func() {
+					if err := testAccCheckKubernetesSecretV1DataByName("default", name, live)(nil); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "aGVsbG8="),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryDataWoInvalidBase64: binary_data_wo values are not
+// validated. A value that is not base64 is skipped and the others are written, on create and
+// on rotation; the rotation replaces the data of the Secret, so a key whose new value is
+// skipped is removed. This is SDKv2's behaviour, kept for parity.
+func TestAccKubernetesSecretV1_binaryDataWoInvalidBase64(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 1, `"good.bin" = "Z29vZC12MQ==", "frame.bin" = "ZnJhbWUtdjE=", "bad.bin" = "not base64!"`),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"good.bin": "good-v1", "frame.bin": "frame-v1"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 2, `"good.bin" = "Z29vZC12Mg==", "frame.bin" = "not base64!"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"good.bin": "good-v2"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_timeoutsEmptyBlock: a present but empty timeouts block is
+// accepted and stored with create unset; setting create inside it and removing it again are
+// in-place updates of the same object.
+func TestAccKubernetesSecretV1_timeoutsEmptyBlock(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	timeoutsPath := tfjsonpath.New("timeouts")
+	createUnset := knownvalue.ObjectExact(map[string]knownvalue.Check{"create": knownvalue.Null()})
+	update := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, "timeouts.create"),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_timeoutsEmptyBlock(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, timeoutsPath, createUnset),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_timeoutsCreate(name, "2m"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, timeoutsPath, knownvalue.ObjectExact(map[string]knownvalue.Check{
+						"create": knownvalue.StringExact("2m"),
+					})),
+				},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_timeoutsEmptyBlock(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: update,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, timeoutsPath, createUnset),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
+			},
+		},
+	})
+}
+
+// Helpers
+
+// testAccCheckKubernetesSecretV1Destroy matches both type names: upgrade and move tests start
+// under the SDKv2 types, and a failure before the framework step leaves state there.
+func testAccCheckKubernetesSecretV1Destroy(s *terraform.State) error {
+	conn, err := mainClientset()
+	if err != nil {
+		return err
+	}
+
+	for _, rs := range s.RootModule().Resources {
+		if rs.Type != "kubernetes_secret_v1" && rs.Type != "kubernetes_secret" {
+			continue
+		}
+		namespace, name, err := kubernetes.IdParts(rs.Primary.ID)
+		if err != nil {
+			return err
+		}
+		_, err = conn.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err == nil {
+			return fmt.Errorf("Secret still exists: %s", rs.Primary.ID)
+		}
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// testAccCheckKubernetesSecretV1Exists replaces the SDKv2 helper of the same name, which
+// copied the object into a variable; here the checks that need the live object read it
+// themselves.
+func testAccCheckKubernetesSecretV1Exists(n string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		_, err := testAccKubernetesSecretV1Live(s, n)
+		return err
+	}
+}
+
+// testAccCheckKubernetesSecretV1Data compares the live Secret's data, decoded, with expected.
+func testAccCheckKubernetesSecretV1Data(n string, expected map[string]string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		secret, err := testAccKubernetesSecretV1Live(s, n)
+		if err != nil {
+			return err
+		}
+		return testAccSecretV1CompareData(secret, expected)
+	}
+}
+
+// testAccCheckKubernetesSecretV1DataByName is testAccCheckKubernetesSecretV1Data for a Secret
+// that is not (or no longer) in state, found by namespace and name.
+func testAccCheckKubernetesSecretV1DataByName(namespace, name string, expected map[string]string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		secret, err := conn.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		return testAccSecretV1CompareData(secret, expected)
+	}
+}
+
+// testAccSecretV1CompareData names the keys that are missing, unexpected or hold another
+// value, and never prints a value: Secret payloads (a service account token, for one) must
+// not reach the test log.
+func testAccSecretV1CompareData(secret *k8sv1.Secret, expected map[string]string) error {
+	var missing, unexpected, different []string
+	for k, want := range expected {
+		got, ok := secret.Data[k]
+		switch {
+		case !ok:
+			missing = append(missing, k)
+		case string(got) != want:
+			different = append(different, k)
+		}
+	}
+	for k := range secret.Data {
+		if _, ok := expected[k]; !ok {
+			unexpected = append(unexpected, k)
+		}
+	}
+	if len(missing)+len(unexpected)+len(different) == 0 {
+		return nil
+	}
+	sort.Strings(missing)
+	sort.Strings(unexpected)
+	sort.Strings(different)
+	return fmt.Errorf("%s: live data does not match: missing keys %q, unexpected keys %q, keys with another value %q",
+		secret.Name, missing, unexpected, different)
+}
+
+// testAccCheckKubernetesSecretV1Immutable compares the live Secret's immutable field.
+func testAccCheckKubernetesSecretV1Immutable(n string, expected bool) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		secret, err := testAccKubernetesSecretV1Live(s, n)
+		if err != nil {
+			return err
+		}
+		got := secret.Immutable != nil && *secret.Immutable
+		if got != expected {
+			return fmt.Errorf("%s: live immutable = %t, want %t", secret.Name, got, expected)
+		}
+		return nil
+	}
+}
+
+// testAccCheckKubernetesSecretV1LiveMetadata checks that the live Secret still holds every
+// given label and annotation. State and plan say nothing about keys Terraform does not manage.
+func testAccCheckKubernetesSecretV1LiveMetadata(namespace, name string, labels, annotations map[string]string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		secret, err := conn.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		for k, v := range labels {
+			if secret.Labels[k] != v {
+				return fmt.Errorf("%s: live label %q = %q, want %q", name, k, secret.Labels[k], v)
+			}
+		}
+		for k, v := range annotations {
+			if secret.Annotations[k] != v {
+				return fmt.Errorf("%s: live annotation %q = %q, want %q", name, k, secret.Annotations[k], v)
+			}
+		}
+		return nil
+	}
+}
+
+// testAccCheckKubernetesSecretV1LiveMetadataExact checks that the live Secret holds exactly
+// the given labels and annotations: no key missing, none extra.
+func testAccCheckKubernetesSecretV1LiveMetadataExact(namespace, name string, labels, annotations map[string]string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		secret, err := testAccKubernetesSecretV1GetByName(namespace, name)
+		if err != nil {
+			return err
+		}
+		got := secret.Labels
+		if got == nil {
+			got = map[string]string{}
+		}
+		if !reflect.DeepEqual(got, labels) {
+			return fmt.Errorf("%s: live labels = %q, want %q", name, got, labels)
+		}
+		got = secret.Annotations
+		if got == nil {
+			got = map[string]string{}
+		}
+		if !reflect.DeepEqual(got, annotations) {
+			return fmt.Errorf("%s: live annotations = %q, want %q", name, got, annotations)
+		}
+		return nil
+	}
+}
+
+// testAccCheckKubernetesSecretV1StateMatchesLive compares state with the live Secret: the
+// server-set metadata (uid, resource_version, generation), name, namespace, type and
+// immutable must be equal, and every label, annotation, data and binary_data entry in state
+// must hold the live value. State may hold fewer keys than the object (filtered metadata,
+// binary_data keys are not in data), not different ones.
+func testAccCheckKubernetesSecretV1StateMatchesLive(n string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		secret, err := testAccKubernetesSecretV1Live(s, n)
+		if err != nil {
+			return err
+		}
+		attrs := s.RootModule().Resources[n].Primary.Attributes
+		want := map[string]string{
+			"metadata.0.uid":              string(secret.UID),
+			"metadata.0.name":             secret.Name,
+			"metadata.0.namespace":        secret.Namespace,
+			"metadata.0.resource_version": secret.ResourceVersion,
+			"metadata.0.generation":       strconv.FormatInt(secret.Generation, 10),
+			"type":                        string(secret.Type),
+			"immutable":                   strconv.FormatBool(secret.Immutable != nil && *secret.Immutable),
+		}
+		for k, v := range want {
+			if attrs[k] != v {
+				return fmt.Errorf("%s: state %s = %q, live %q", n, k, attrs[k], v)
+			}
+		}
+		for path, value := range attrs {
+			var live string
+			var found, payload bool
+			switch {
+			case strings.HasSuffix(path, ".%"):
+				continue
+			case strings.HasPrefix(path, "metadata.0.labels."):
+				live, found = secret.Labels[strings.TrimPrefix(path, "metadata.0.labels.")]
+			case strings.HasPrefix(path, "metadata.0.annotations."):
+				live, found = secret.Annotations[strings.TrimPrefix(path, "metadata.0.annotations.")]
+			case strings.HasPrefix(path, "data."):
+				var b []byte
+				b, found = secret.Data[strings.TrimPrefix(path, "data.")]
+				live, payload = string(b), true
+			case strings.HasPrefix(path, "binary_data."):
+				var b []byte
+				b, found = secret.Data[strings.TrimPrefix(path, "binary_data.")]
+				live, payload = base64.StdEncoding.EncodeToString(b), true
+			default:
+				continue
+			}
+			if found && live == value {
+				continue
+			}
+			// Payload values (data, binary_data) are never printed.
+			if payload {
+				return fmt.Errorf("%s: state %s differs from the live value (present: %t)", n, path, found)
+			}
+			return fmt.Errorf("%s: state %s = %q, live %q (present: %t)", n, path, value, live, found)
+		}
+		return nil
+	}
+}
+
+// testAccCheckKubernetesSecretV1Gone checks that the Secret no longer exists, for example the
+// old object after a replacement under another name.
+func testAccCheckKubernetesSecretV1Gone(namespace, name string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		_, err = conn.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err == nil {
+			return fmt.Errorf("Secret %s/%s still exists", namespace, name)
+		}
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		return nil
+	}
+}
+
+func testAccKubernetesSecretV1GetByName(namespace, name string) (*k8sv1.Secret, error) {
+	conn, err := mainClientset()
+	if err != nil {
+		return nil, err
+	}
+	return conn.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
+}
+
+func testAccKubernetesSecretV1Live(s *terraform.State, n string) (*k8sv1.Secret, error) {
+	rs, ok := s.RootModule().Resources[n]
+	if !ok {
+		return nil, fmt.Errorf("not found in state: %s", n)
+	}
+	namespace, name, err := kubernetes.IdParts(rs.Primary.ID)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := mainClientset()
+	if err != nil {
+		return nil, err
+	}
+	return conn.CoreV1().Secrets(namespace).Get(context.Background(), name, metav1.GetOptions{})
+}
+
+func testAccKubernetesSecretV1DeleteOutOfBand(namespace, name string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		return conn.CoreV1().Secrets(namespace).Delete(context.Background(), name, metav1.DeleteOptions{})
+	}
+}
+
+// testAccKubernetesSecretV1UpdateOutOfBand reads the live Secret, lets change edit it and
+// writes it back outside Terraform.
+func testAccKubernetesSecretV1UpdateOutOfBand(t *testing.T, namespace, name string, change func(*k8sv1.Secret)) {
+	t.Helper()
+	conn, err := mainClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	secret, err := conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get Secret %s/%s: %v", namespace, name, err)
+	}
+	change(secret)
+	if _, err := conn.CoreV1().Secrets(namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update Secret %s/%s: %v", namespace, name, err)
+	}
+}
+
+// testAccKubernetesSecretV1InjectMetadata adds labels and annotations outside Terraform.
+func testAccKubernetesSecretV1InjectMetadata(t *testing.T, namespace, name string, labels, annotations map[string]string) {
+	t.Helper()
+	testAccKubernetesSecretV1UpdateOutOfBand(t, namespace, name, func(secret *k8sv1.Secret) {
+		if secret.Labels == nil {
+			secret.Labels = map[string]string{}
+		}
+		if secret.Annotations == nil {
+			secret.Annotations = map[string]string{}
+		}
+		for k, v := range labels {
+			secret.Labels[k] = v
+		}
+		for k, v := range annotations {
+			secret.Annotations[k] = v
+		}
+	})
+}
+
+// testAccKubernetesSecretV1InjectData sets data keys outside Terraform.
+func testAccKubernetesSecretV1InjectData(t *testing.T, namespace, name string, data map[string]string) {
+	t.Helper()
+	testAccKubernetesSecretV1UpdateOutOfBand(t, namespace, name, func(secret *k8sv1.Secret) {
+		if secret.Data == nil {
+			secret.Data = map[string][]byte{}
+		}
+		for k, v := range data {
+			secret.Data[k] = []byte(v)
+		}
+	})
+}
+
+// testAccKubernetesSecretV1CleanupOutOfBand deletes the Secret when the test ends, for tests
+// whose failing apply can leave an object in the cluster that is not in state. A Secret that
+// is already gone is fine.
+func testAccKubernetesSecretV1CleanupOutOfBand(t *testing.T, namespace, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		conn, err := mainClientset()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		err = conn.CoreV1().Secrets(namespace).Delete(context.Background(), name, metav1.DeleteOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			t.Errorf("delete Secret %s/%s: %v", namespace, name, err)
+		}
+	})
+}
+
+// testAccKubernetesSecretV1Namespace creates a namespace outside Terraform for tests that use
+// a namespace other than "default", and deletes it when the test ends.
+func testAccKubernetesSecretV1Namespace(t *testing.T, namespace string) {
+	t.Helper()
+	createTestNamespace(t, namespace)
+	t.Cleanup(func() { deleteTestNamespace(t, namespace) })
+}
+
+// testAccExpectSecretV1ChangedPaths checks which attributes a planned change touches: exactly
+// the given paths (flatmap style, such as "metadata.0.generate_name" or "data.raw.bin"), and
+// no others. metadata.0.resource_version and metadata.0.generation may be unknown in an
+// update and are not counted. With no paths, nothing may change. The check names paths only,
+// never values, so a failure does not print Secret data.
+func testAccExpectSecretV1ChangedPaths(address string, paths ...string) plancheck.PlanCheck {
+	return secretV1ChangedPathsCheck{address: address, paths: paths}
+}
+
+type secretV1ChangedPathsCheck struct {
+	address string
+	paths   []string
+}
+
+func (c secretV1ChangedPathsCheck) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.address || rc.Change == nil {
+			continue
+		}
+		var got []string
+		testAccSecretV1DiffPaths("", rc.Change.Before, rc.Change.After, rc.Change.AfterUnknown, &got)
+		changed := []string{}
+		for _, p := range got {
+			if p == "metadata.0.resource_version (unknown)" || p == "metadata.0.generation (unknown)" {
+				continue
+			}
+			changed = append(changed, p)
+		}
+		want := append([]string{}, c.paths...)
+		sort.Strings(changed)
+		sort.Strings(want)
+		if !reflect.DeepEqual(changed, want) {
+			resp.Error = fmt.Errorf("%s: planned changes at %q, want exactly %q", c.address, changed, want)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s: not in the plan", c.address)
+}
+
+// testAccSecretV1DiffPaths appends the path of every value that differs between before and
+// after, descending into maps and equally long lists; unknown values get " (unknown)".
+func testAccSecretV1DiffPaths(path string, before, after, unknown any, out *[]string) {
+	if u, ok := unknown.(bool); ok && u {
+		*out = append(*out, path+" (unknown)")
+		return
+	}
+	join := func(k string) string {
+		if path == "" {
+			return k
+		}
+		return path + "." + k
+	}
+	beforeMap, okBefore := before.(map[string]any)
+	afterMap, okAfter := after.(map[string]any)
+	if okBefore && okAfter {
+		unknownMap, _ := unknown.(map[string]any)
+		keys := map[string]bool{}
+		for k := range beforeMap {
+			keys[k] = true
+		}
+		for k := range afterMap {
+			keys[k] = true
+		}
+		for k := range keys {
+			testAccSecretV1DiffPaths(join(k), beforeMap[k], afterMap[k], unknownMap[k], out)
+		}
+		return
+	}
+	beforeList, okBefore := before.([]any)
+	afterList, okAfter := after.([]any)
+	if okBefore && okAfter && len(beforeList) == len(afterList) {
+		unknownList, _ := unknown.([]any)
+		for i := range beforeList {
+			var u any
+			if i < len(unknownList) {
+				u = unknownList[i]
+			}
+			testAccSecretV1DiffPaths(join(strconv.Itoa(i)), beforeList[i], afterList[i], u, out)
+		}
+		return
+	}
+	if !reflect.DeepEqual(before, after) {
+		*out = append(*out, path)
+	}
+}
+
+// testAccSecretV1SDKv2PackageDir is the absolute path of the SDKv2 package, whose
+// test-fixtures directory holds the binary files the SDKv2 tests use. Terraform runs in a
+// temporary directory, so the configurations need an absolute path.
+func testAccSecretV1SDKv2PackageDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "kubernetes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.ToSlash(dir)
+}
+
+func testAccSecretV1Fixture(t *testing.T, baseDir, file string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(baseDir, "test-fixtures", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// HCL configurations
+
+func testAccKubernetesSecretV1Config_dotInSecretName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_dotInSecretNameWithData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_emptyData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  data = {}
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_basic(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  data = {
+    one = "first"
+    two = "second"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_identity(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+  data                           = {}
+  wait_for_service_account_token = false
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_identityImport(name, kind, apiVersion string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  wait_for_service_account_token = false
+}
+
+import {
+  to = kubernetes_secret_v1.test
+  identity = {
+    namespace   = "default"
+    name        = %[1]q
+    kind        = %[2]q
+    api_version = %[3]q
+  }
+}
+`, name, kind, apiVersion)
+}
+
+func testAccKubernetesSecretV1Config_modified(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      Different         = "1234"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  data = {
+    one  = "first"
+    two  = "second"
+    nine = "ninth"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_noData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  data = {}
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_typeSpecified(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+
+  data = {
+    username = "admin"
+    password = "password"
+  }
+
+  type = "kubernetes.io/basic-auth"
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_typeOmitted(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+    password = "password"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_customType(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  type = "example.com/fixture"
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_customTypeWithLabel(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      app = "mig"
+    }
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  type = "example.com/fixture"
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_generatedName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+  }
+
+  data = {
+    one = "first"
+    two = "second"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_generatedNameWithLabel(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = %q
+
+    labels = {
+      app = "mig"
+    }
+  }
+
+  data = {
+    one = "first"
+    two = "second"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_binaryData(prefix string, bd string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+  }
+
+  binary_data = {
+    one = filebase64("%s/test-fixtures/binary.data")
+  }
+}
+`, prefix, bd)
+}
+
+func testAccKubernetesSecretV1Config_binaryData2(prefix string, bd string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+  }
+
+  binary_data = {
+    one = filebase64("%s/test-fixtures/binary.data")
+    two = filebase64("%s/test-fixtures/binary2.data")
+  }
+}
+`, prefix, bd, bd)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataCombined(prefix string, bd string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+  }
+
+  data = {
+    "HOST" = "127.0.0.1"
+    "PORT" = "80"
+  }
+
+  binary_data = {
+    one = filebase64("%s/test-fixtures/binary.data")
+    two = filebase64("%s/test-fixtures/binary2.data")
+  }
+}
+`, prefix, bd, bd)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataEmptied(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = %q
+  }
+
+  data = {
+    one   = "now text"
+    empty = ""
+  }
+
+  binary_data = {}
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_data_wo(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+    annotations = {
+      test = "writeonly"
+    }
+    labels = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = 1
+  data_wo = {
+    one = "one"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_data_wo2(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+    annotations = {
+      test = "writeonly"
+    }
+    labels = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = 2
+  data_wo = {
+    one = "one"
+    two = "two"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_binaryData_wo(prefix string, bd string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+    annotations = {
+      test = "writeonly"
+    }
+    labels = {
+      test = "writeonly"
+    }
+  }
+
+  binary_data_wo_revision = 1
+  binary_data_wo = {
+    one = filebase64("%s/test-fixtures/binary.data")
+  }
+}
+`, prefix, bd)
+}
+
+func testAccKubernetesSecretV1Config_binaryData_wo2(prefix string, bd string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = "%s"
+    annotations = {
+      test = "writeonly"
+    }
+    labels = {
+      test = "writeonly"
+    }
+  }
+
+  binary_data_wo_revision = 2
+  binary_data_wo = {
+    one = filebase64("%s/test-fixtures/binary.data")
+    two = filebase64("%s/test-fixtures/binary2.data")
+  }
+}
+`, prefix, bd, bd)
+}
+
+// testAccKubernetesSecretV1Config_dataWoRevision sets a label and an annotation: without them
+// SDKv2 plans `{}` for both maps in the non-refresh plan right after a Create that uses
+// data_wo, which is not what this configuration is about.
+func testAccKubernetesSecretV1Config_dataWoRevision(name, password string, revision int) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = %d
+  data_wo = {
+    password = %q
+  }
+}
+`, name, revision, password)
+}
+
+// testAccKubernetesSecretV1Config_dataWoMap writes entries (HCL map entries, possibly none)
+// into data_wo. The label and annotation are there for the reason given above.
+func testAccKubernetesSecretV1Config_dataWoMap(name string, revision int, entries string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = %d
+  data_wo          = { %s }
+}
+`, name, revision, entries)
+}
+
+// testAccKubernetesSecretV1Config_binaryDataWoMap is testAccKubernetesSecretV1Config_dataWoMap
+// for binary_data_wo (base64 values).
+func testAccKubernetesSecretV1Config_binaryDataWoMap(name string, revision int, entries string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  binary_data_wo_revision = %d
+  binary_data_wo          = { %s }
+}
+`, name, revision, entries)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataWoRevision(name string, revision int) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data_wo_revision = %d
+  binary_data_wo = {
+    "raw.bin" = "3q2+7w=="
+  }
+}
+`, name, revision)
+}
+
+func testAccKubernetesSecretV1Config_dataWoRevisionOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data_wo_revision = 1
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataWoRevisionOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data_wo_revision = 1
+  binary_data = {
+    "raw.bin" = "3q2+7w=="
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_dataAndDataWo(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  data_wo_revision = 1
+  data_wo = {
+    password = "s3cr3t"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataAndBinaryDataWo(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data = {
+    "raw.bin" = "3q2+7w=="
+  }
+
+  binary_data_wo_revision = 1
+  binary_data_wo = {
+    "other.bin" = "AQID"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_immutable(name string, immutable bool, data string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+    }
+
+    name = "%s"
+  }
+
+  immutable = %t
+
+  data = {
+    SECRET = %q
+  }
+}
+`, name, immutable, data)
+}
+
+func testAccKubernetesSecretV1Config_immutableBinaryData(name, greeting string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "greeting.bin" = %q
+  }
+
+  immutable = true
+}
+`, name, greeting)
+}
+
+func testAccKubernetesSecretV1Config_immutableRemoved(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "greeting.bin" = "Z29vZGJ5ZQ=="
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_immutableWithData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_immutableDataOmitted(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_immutableDataOmittedWithMetadata(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      app = "mig"
+    }
+
+    annotations = {
+      note = "first"
+    }
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_service_account_token(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.test.metadata[0].name
+    }
+    name = "%s-token"
+  }
+  type = "kubernetes.io/service-account-token"
+}
+`, name, name)
+}
+
+func testAccKubernetesSecretV1Config_serviceAccountTokenNoWait(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.test.metadata[0].name
+    }
+    name = "%[1]s-token"
+  }
+
+  type                           = "kubernetes.io/service-account-token"
+  immutable                      = true
+  wait_for_service_account_token = false
+
+  timeouts {
+    create = "10s"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_serviceAccountTokenNoWaitWithLabel(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.test.metadata[0].name
+    }
+    name = "%[1]s-token"
+
+    labels = {
+      app = "mig"
+    }
+  }
+
+  type                           = "kubernetes.io/service-account-token"
+  immutable                      = true
+  wait_for_service_account_token = false
+
+  timeouts {
+    create = "10s"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_serviceAccountTokenWaitTimeout(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    annotations = {
+      "kubernetes.io/service-account.name" = kubernetes_service_account_v1.test.metadata[0].name
+    }
+    name = "%[1]s-token"
+  }
+
+  type      = "kubernetes.io/service-account-token"
+  immutable = true
+
+  timeouts {
+    create = "10s"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_serviceAccountOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+  metadata {
+    name = %q
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_requiredOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_requiredOnlyWithLabel(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      app = "mig"
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = %q
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_withData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_completeName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = "default"
+
+    labels = {
+      TestLabelOne       = "one"
+      "example.com/team" = "a"
+    }
+
+    annotations = {
+      TestAnnotationOne  = "one"
+      "example.com/note" = "first"
+    }
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {
+    "raw.bin" = "3q2+7w=="
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = false
+
+  timeouts {
+    create = "2m"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_completeNameUpdated(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = "default"
+
+    labels = {
+      TestLabelOne = "updated"
+      TestLabelTwo = "two"
+    }
+
+    annotations = {
+      TestAnnotationOne = "updated"
+      TestAnnotationTwo = "two"
+    }
+  }
+
+  data = {
+    username = "root"
+    token    = "abc"
+  }
+
+  binary_data = {
+    "raw.bin"   = "AQID"
+    "extra.bin" = "aGVsbG8="
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = true
+
+  timeouts {
+    create = "3m"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_completeGenerateName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = %q
+    namespace     = "default"
+
+    labels = {
+      TestLabelOne       = "one"
+      "example.com/team" = "a"
+    }
+
+    annotations = {
+      TestAnnotationOne  = "one"
+      "example.com/note" = "first"
+    }
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {
+    "raw.bin" = "3q2+7w=="
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = false
+
+  timeouts {
+    create = "2m"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    generate_name = %q
+    namespace     = "default"
+
+    labels = {
+      TestLabelOne = "updated"
+      TestLabelTwo = "two"
+    }
+
+    annotations = {
+      TestAnnotationOne = "updated"
+      TestAnnotationTwo = "two"
+    }
+  }
+
+  data = {
+    username = "root"
+    token    = "abc"
+  }
+
+  binary_data = {
+    "raw.bin"   = "AQID"
+    "extra.bin" = "aGVsbG8="
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = true
+
+  timeouts {
+    create = "3m"
+  }
+}
+`, prefix)
+}
+
+// testAccKubernetesSecretV1Config_singleArgument sets every argument except the write-only
+// ones; nameField is "name" or "generate_name".
+func testAccKubernetesSecretV1Config_singleArgument(nameField, nameValue, note, createTimeout string, wait bool) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    %s      = %q
+    namespace = "default"
+
+    labels = {
+      label = "one"
+    }
+
+    annotations = {
+      note = %q
+    }
+  }
+
+  data = {
+    text = "value"
+  }
+
+  binary_data = {
+    blob = "AP8="
+  }
+
+  type                           = "example.com/fixture"
+  immutable                      = false
+  wait_for_service_account_token = %t
+
+  timeouts {
+    create = %q
+  }
+}
+`, nameField, nameValue, note, wait, createTimeout)
+}
+
+func testAccKubernetesSecretV1Config_importBlock(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_importBlockNoWait(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  wait_for_service_account_token = false
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_defaultsExplicit(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_namespaced(name, namespace string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name, namespace)
+}
+
+// testAccKubernetesSecretV1Config_ignoreMetadata configures keys that match the provider's
+// ignore patterns next to ordinary ones; testAccKubernetesSecretV1InjectMetadata adds
+// external keys that match the same patterns.
+func testAccKubernetesSecretV1Config_ignoreMetadata(name, managed, configured string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  ignore_annotations = ["^skip\\.example/"]
+  ignore_labels      = ["^ignored\\.example/"]
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %[1]q
+
+    labels = {
+      managed                      = %[2]q
+      "ignored.example/configured" = %[3]q
+    }
+
+    annotations = {
+      note                      = %[2]q
+      "skip.example/configured" = %[3]q
+    }
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name, managed, configured)
+}
+
+func testAccKubernetesSecretV1Config_label(name, key, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      %q = %q
+    }
+  }
+}
+`, name, key, value)
+}
+
+func testAccKubernetesSecretV1Config_annotation(name, key string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    annotations = {
+      %q = "value"
+    }
+  }
+}
+`, name, key)
+}
+
+func testAccKubernetesSecretV1Config_nullLabelValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      a = null
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_nameAndGenerateName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name          = %[1]q
+    generate_name = "%[1]s-"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_missingMetadata() string {
+	return `resource "kubernetes_secret_v1" "test" {
+  data = {
+    username = "admin"
+  }
+}
+`
+}
+
+func testAccKubernetesSecretV1Config_twoMetadataBlocks(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  metadata {
+    name = "%[1]s-two"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_metadataUID(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+    uid  = "00000000-0000-0000-0000-000000000000"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_invalidCreateTimeout(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  timeouts {
+    create = "soon"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_updateTimeout(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  timeouts {
+    update = "1m"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataValue(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data = {
+    "blob.bin" = %q
+  }
+}
+`, name, value)
+}
+
+// testAccKubernetesSecretV1Config_none declares no resources.
+func testAccKubernetesSecretV1Config_none() string {
+	return `# no resources
+`
+}
+
+func testAccKubernetesSecretV1Config_dataKey(name, key string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    %q = "value"
+  }
+}
+`, name, key)
+}
+
+// testAccKubernetesSecretV1Config_metadataMapsAsConfigured declares one Secret with empty
+// labels and annotations and one without them; value changes data in both.
+func testAccKubernetesSecretV1Config_metadataMapsAsConfigured(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name        = %[1]q
+    labels      = {}
+    annotations = {}
+  }
+
+  data = {
+    value = %[2]q
+  }
+}
+
+resource "kubernetes_secret_v1" "omitted" {
+  metadata {
+    name = "%[1]s-omitted"
+  }
+
+  data = {
+    value = %[2]q
+  }
+}
+`, name, value)
+}
+
+func testAccKubernetesSecretV1Config_externalMetadataUnmanaged(name string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  ignore_annotations = ["^skip\\.example/"]
+  ignore_labels      = ["^ignored\\.example/"]
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_externalMetadataFirstKeys(name string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  ignore_annotations = ["^skip\\.example/"]
+  ignore_labels      = ["^ignored\\.example/"]
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      app = "mig"
+    }
+
+    annotations = {
+      note = "first"
+    }
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+// testAccKubernetesSecretV1Config_immutableWriteOnly sets attribute ("data_wo" or
+// "binary_data_wo") to { value = <value> } with its revision on an immutable Secret. The
+// label and annotation are there for the reason given at
+// testAccKubernetesSecretV1Config_dataWoRevision.
+func testAccKubernetesSecretV1Config_immutableWriteOnly(name, attribute string, revision int, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %[1]q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  %[2]s_revision = %[3]d
+  %[2]s = {
+    value = %[4]q
+  }
+
+  immutable = true
+}
+`, name, attribute, revision, value)
+}
+
+func testAccKubernetesSecretV1Config_immutableMapsOmitted(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "data" {
+  metadata {
+    name = "%[1]s-data"
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+
+resource "kubernetes_secret_v1" "binary" {
+  metadata {
+    name = "%[1]s-binary"
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_immutableMapsEmpty(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "data" {
+  metadata {
+    name = "%[1]s-data"
+  }
+
+  data = {}
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+
+resource "kubernetes_secret_v1" "binary" {
+  metadata {
+    name = "%[1]s-binary"
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {}
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_nullDataValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "data" {
+  metadata {
+    name = "%[1]s-data"
+  }
+
+  data = {
+    a        = null
+    username = "admin"
+  }
+}
+
+resource "kubernetes_secret_v1" "binary" {
+  metadata {
+    name = "%[1]s-binary"
+  }
+
+  binary_data = {
+    "a.bin"        = null
+    "greeting.bin" = "aGVsbG8="
+  }
+}
+`, name)
+}
+
+// testAccKubernetesSecretV1Config_dualWriteOnly sets both write-only maps, each with its own
+// revision (see testAccKubernetesSecretV1Config_dataWoRevision for the label and annotation).
+func testAccKubernetesSecretV1Config_dualWriteOnly(name string, dataRevision int, text string, binaryRevision int, frame string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = %d
+  data_wo = {
+    text = %q
+  }
+
+  binary_data_wo_revision = %d
+  binary_data_wo = {
+    frame = %q
+  }
+}
+`, name, dataRevision, text, binaryRevision, frame)
+}
+
+func testAccKubernetesSecretV1Config_dataWoWithBinaryData(name, phase string, revision int, marker string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      phase = %q
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = %d
+  data_wo = {
+    marker = %q
+  }
+
+  binary_data = {
+    frame = "AAEC"
+  }
+}
+`, name, phase, revision, marker)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataWoWithData(name, endpoint string, revision int, frame string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data = {
+    endpoint = %q
+  }
+
+  binary_data_wo_revision = %d
+  binary_data_wo = {
+    frame = %q
+  }
+}
+`, name, endpoint, revision, frame)
+}
+
+// testAccKubernetesSecretV1Config_writeOnlyWithoutRevision: see
+// testAccKubernetesSecretV1Config_dataWoRevision for the label and annotation.
+func testAccKubernetesSecretV1Config_writeOnlyWithoutRevision(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "data" {
+  metadata {
+    name = "%[1]s-data"
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo = {
+    password = "s3cr3t"
+  }
+}
+
+resource "kubernetes_secret_v1" "binary" {
+  metadata {
+    name = "%[1]s-binary"
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  binary_data_wo = {
+    frame = "AAEC"
+  }
+}
+`, name)
+}
+
+// testAccKubernetesSecretV1Config_dataWithLabels is the readable counterpart of
+// testAccKubernetesSecretV1Config_dataWoRevision, with the same label and annotation.
+func testAccKubernetesSecretV1Config_dataWithLabels(name, password string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data = {
+    username = "admin"
+    password = %q
+  }
+}
+`, name, password)
+}
+
+func testAccKubernetesSecretV1Config_binaryModeSwitch(name, frame string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data = {
+    endpoint = "local"
+  }
+
+  binary_data = {
+    frame = %q
+  }
+}
+`, name, frame)
+}
+
+func testAccKubernetesSecretV1Config_binaryModeSwitchWo(name string, revision int, frame string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data = {
+    endpoint = "local"
+  }
+
+  binary_data_wo_revision = %d
+  binary_data_wo = {
+    frame = %q
+  }
+}
+`, name, revision, frame)
+}
+
+func testAccKubernetesSecretV1Config_importBinaryData(name string) string {
+	return fmt.Sprintf(`import {
+  to = kubernetes_secret_v1.test
+  id = "default/%[1]s"
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "raw.bin" = "aGVsbG8="
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_importBinaryDataWithLabel(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      app = "mig"
+    }
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "raw.bin" = "aGVsbG8="
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataDrift(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data = {
+    "a.bin" = "aGVsbG8="
+    "b.bin" = "d29ybGQ="
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_dataWoBinaryDataDrift(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = 1
+  data_wo = {
+    password = "wo-s3cr3t"
+  }
+
+  binary_data = {
+    "blob.bin" = "YmluYXJ5LXYx"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_immutableFalse(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  immutable = false
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_namespacedWithLabel(name, namespace string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = %q
+
+    labels = {
+      app = "mig"
+    }
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name, namespace)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataValueWithData(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "blob.bin" = %q
+  }
+}
+`, name, value)
+}
+
+func testAccKubernetesSecretV1Config_timeoutsEmptyBlock(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  timeouts {}
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_timeoutsCreate(name, create string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  timeouts {
+    create = %q
+  }
+}
+`, name, create)
+}

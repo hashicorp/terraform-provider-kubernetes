@@ -1,0 +1,742 @@
+// Copyright IBM Corp. 2017, 2026
+// SPDX-License-Identifier: MPL-2.0
+
+package corev1_test
+
+import (
+	"fmt"
+	"regexp"
+	"testing"
+
+	"github.com/hashicorp/terraform-plugin-testing/compare"
+	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+)
+
+// Move tests: state of the deprecated kubernetes_secret alias, written by a released SDKv2
+// provider, moved to kubernetes_secret_v1 with a `moved` block. SDKv2 cannot move state
+// across types, so these fail until kubernetes_secret_v1 is served by the framework with
+// MoveState. Cross-type `moved` needs Terraform 1.8.
+
+const secretAliasAddress = "kubernetes_secret.test"
+
+// testAccSecretV1MoveTarget appends the moved block to a kubernetes_secret_v1 configuration.
+func testAccSecretV1MoveTarget(config string) string {
+	return config + `
+moved {
+  from = kubernetes_secret.test
+  to   = kubernetes_secret_v1.test
+}
+`
+}
+
+// testAccSecretV1MoveState applies sourceConfig (kubernetes_secret) under an SDKv2 release,
+// plans the move without applying it (PlanOnly), then applies it. Each plan has the given
+// action and changes exactly changedPaths (none for a no-op). The object keeps its uid (not
+// replaced) and resource_version (not modified).
+func testAccSecretV1MoveState(t *testing.T, sdkv2Version, sourceConfig, targetConfig string, action plancheck.ResourceActionType, changedPaths ...string) {
+	t.Helper()
+
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectAction := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, action),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, changedPaths...),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: sdkv2Version,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: sourceConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretAliasAddress, secretV1ResourceVersionPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       action == plancheck.ResourceActionUpdate,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh:  expectAction,
+					PostApplyPostRefresh: expectAction,
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectAction,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+				},
+			},
+		},
+	})
+}
+
+// Moved from SDKv2 (v3.5.0)
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_basicName(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_requiredOnlyGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix))
+	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_completeName(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_completeName(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeName(name))
+	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_completeGenerateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+// SDKv2 stored null for `labels = {}` and `annotations = {}`, so the first plan after the move
+// updates state to `{}`. This one-time, state-only update is an accepted difference.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_emptyMetadataMaps(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_emptyMetadataMaps(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_emptyMetadataMaps(name))
+	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionUpdate,
+		"metadata.0.labels", "metadata.0.annotations")
+}
+
+// The immutable flag and the stored data must move as they are: a difference would replace
+// the Secret.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutable(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_immutableWithData(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_immutableWithData(name))
+	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+// Both write-only revisions move with the state; the payload was never in it and must not
+// appear in the moved state (write-only maps and both readable maps null), and the live bytes
+// are not rewritten. Write-only arguments need Terraform 1.11.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_writeOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_writeOnly(name))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectNoop := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+		testAccExpectSecretV1ChangedPaths(secretV1Address),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: sourceConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretAliasAddress, secretV1ResourceVersionPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				PlanOnly:                 true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh:  expectNoop,
+					PostApplyPostRefresh: expectNoop,
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectNoop,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(1)),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(1)),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "s3cr3t", "frame.bin": "\x01\x02\x03"}),
+			},
+		},
+	})
+}
+
+// Labels and annotations the provider filters (an ignore_labels / ignore_annotations pattern,
+// and example.kubernetes.io) are on the object when its state is moved. The move plans nothing,
+// and the first update this build makes changes the managed keys only: the filtered keys stay
+// on the live object.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesUpdate(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	externalLabels := map[string]string{
+		"ignored.example/external":    "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+	externalAnnotations := map[string]string{
+		"skip.example/external":       "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: testAccKubernetesSecretConfig_ignoreMetadata(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+				},
+			},
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectMetadata(t, "default", name, externalLabels, externalAnnotations)
+				},
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_ignoreMetadata(name, "one", "a")),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccKubernetesSecretV1Config_ignoreMetadata(name, "two", "b"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.managed", "two"),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.annotations.note", "two"),
+					testAccCheckKubernetesSecretV1LiveMetadata("default", name, externalLabels, externalAnnotations),
+				),
+			},
+		},
+	})
+}
+
+// After moving a generate_name object, an update must keep id and metadata.name known in the
+// plan, and must not replace the object.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *testing.T) {
+	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	updatedConfig := testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix)
+	nameMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^" + prefix))
+	idMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^default/" + prefix))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: sourceConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   updatedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), idMatchesPrefix),
+						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, nameMatchesPrefix),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.TestLabelOne", "updated"),
+					resource.TestCheckResourceAttr(secretV1Address, "data.username", "root"),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{
+						"username":  "root",
+						"token":     "abc",
+						"raw.bin":   "\x01\x02\x03",
+						"extra.bin": "hello",
+					}),
+				),
+			},
+		},
+	})
+}
+
+// The SDKv2 alias state written by 3.5.0 has an identity; after the move the identity must be
+// the kubernetes_secret_v1 one. Identity is visible in state only from Terraform 1.12.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: sourceConfig,
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectIdentity(secretV1Address, map[string]knownvalue.Check{
+						"namespace":   knownvalue.StringExact("default"),
+						"name":        knownvalue.StringExact(name),
+						"api_version": knownvalue.StringExact("v1"),
+						"kind":        knownvalue.StringExact("Secret"),
+					}),
+				},
+			},
+		},
+	})
+}
+
+// MoveState must accept only kubernetes_secret. A move from any other type is refused, rather
+// than accepting state decoded with the wrong shape.
+func TestAccKubernetesSecretV1_MoveStateFromOtherTypeIsRejected(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretV1Config_configMap(name)
+	targetConfig := testAccKubernetesSecretV1Config_configMapMovedToSecret(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: sourceConfig,
+			},
+			{
+				Config:      targetConfig,
+				ExpectError: regexp.MustCompile(`Unable to Move Resource State`),
+			},
+			// Leave the config map under its own address so the test can destroy it.
+			{
+				Config: sourceConfig,
+			},
+		},
+	})
+}
+
+// Moved from SDKv2 (v2.37.1, before resource identity)
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_basicName(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_requiredOnlyGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix))
+	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeName(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_completeName(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeName(name))
+	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeGenerateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+// State 2.37.1 wrote has no identity. After the move, the first update must stay in place
+// with id and metadata.name known in the plan, and must leave the kubernetes_secret_v1
+// identity in state (visible from Terraform 1.12).
+func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameUpdate(t *testing.T) {
+	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	updatedConfig := testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix)
+	nameMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^" + prefix))
+	idMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^default/" + prefix))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2PreIdentityProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: sourceConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   updatedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), idMatchesPrefix),
+						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, nameMatchesPrefix),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("namespace"), knownvalue.StringExact("default")),
+					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("name"), nameMatchesPrefix),
+					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("api_version"), knownvalue.StringExact("v1")),
+					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("kind"), knownvalue.StringExact("Secret")),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.TestLabelOne", "updated"),
+					resource.TestCheckResourceAttr(secretV1Address, "data.username", "root"),
+					testAccCheckKubernetesSecretV1StateMatchesLive(secretV1Address),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{
+						"username":  "root",
+						"token":     "abc",
+						"raw.bin":   "\x01\x02\x03",
+						"extra.bin": "hello",
+					}),
+				),
+			},
+		},
+	})
+}
+
+// HCL configurations for the deprecated kubernetes_secret alias: the same shapes as the
+// kubernetes_secret_v1 configurations of the same name.
+
+func testAccKubernetesSecretConfig_requiredOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name = %q
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretConfig_requiredOnlyGenerateName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    generate_name = %q
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretConfig_completeName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name      = %q
+    namespace = "default"
+
+    labels = {
+      TestLabelOne       = "one"
+      "example.com/team" = "a"
+    }
+
+    annotations = {
+      TestAnnotationOne  = "one"
+      "example.com/note" = "first"
+    }
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {
+    "raw.bin" = "3q2+7w=="
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = false
+
+  timeouts {
+    create = "2m"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretConfig_completeGenerateName(prefix string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    generate_name = %q
+    namespace     = "default"
+
+    labels = {
+      TestLabelOne       = "one"
+      "example.com/team" = "a"
+    }
+
+    annotations = {
+      TestAnnotationOne  = "one"
+      "example.com/note" = "first"
+    }
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {
+    "raw.bin" = "3q2+7w=="
+  }
+
+  immutable                      = false
+  type                           = "Opaque"
+  wait_for_service_account_token = false
+
+  timeouts {
+    create = "2m"
+  }
+}
+`, prefix)
+}
+
+func testAccKubernetesSecretConfig_emptyMetadataMaps(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name        = %q
+    labels      = {}
+    annotations = {}
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretConfig_immutableWithData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+    password = "s3cr3t"
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretConfig_writeOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = 1
+  data_wo = {
+    password = "s3cr3t"
+  }
+
+  binary_data_wo_revision = 1
+  binary_data_wo = {
+    "frame.bin" = "AQID"
+  }
+}
+`, name)
+}
+
+// testAccKubernetesSecretConfig_ignoreMetadata is testAccKubernetesSecretV1Config_ignoreMetadata
+// (managed "one", configured "a") for the alias.
+func testAccKubernetesSecretConfig_ignoreMetadata(name string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  ignore_annotations = ["^skip\\.example/"]
+  ignore_labels      = ["^ignored\\.example/"]
+}
+
+resource "kubernetes_secret" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      managed                      = "one"
+      "ignored.example/configured" = "a"
+    }
+
+    annotations = {
+      note                      = "one"
+      "skip.example/configured" = "a"
+    }
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_configMap(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = "default"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_configMapMovedToSecret(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = "default"
+  }
+}
+
+moved {
+  from = kubernetes_config_map_v1.test
+  to   = kubernetes_secret_v1.test
+}
+`, name)
+}

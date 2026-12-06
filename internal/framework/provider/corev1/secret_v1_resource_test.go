@@ -36,7 +36,9 @@ import (
 
 // Every test here uses testAccMuxProtoV6ProviderFactories: until the switch the muxed server
 // serves kubernetes_secret_v1 from SDKv2, afterwards from the framework, so each test shows
-// the framework keeps the SDKv2 behaviour it describes.
+// the framework keeps the SDKv2 behaviour it describes. The exceptions say "Framework only:
+// SDKv2 cannot pass it" in their comment and name the accepted difference they check; they
+// fail until the switch.
 
 const secretV1Address = "kubernetes_secret_v1.test"
 
@@ -306,6 +308,10 @@ func TestAccKubernetesSecretV1_completeName(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						// Both readable payload maps are sensitive, so the plan does not show
+						// their values.
+						plancheck.ExpectSensitiveValue(resourceName, tfjsonpath.New("data")),
+						plancheck.ExpectSensitiveValue(resourceName, tfjsonpath.New("binary_data")),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -402,10 +408,10 @@ func TestAccKubernetesSecretV1_completeName(t *testing.T) {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesSecretV1StateMatchesLive(resourceName),
-					// SDKv2 stores {} for the removed labels and annotations and the framework
-					// null (accepted difference); _metadataMapsAsConfigured checks the shape.
-					// SDKv2 also stores {} for the removed binary_data, where a framework
-					// attribute that is not computed stores null, so only "no keys" is checked.
+					// SDKv2 stores {} for the removed labels, annotations and binary_data; the
+					// framework stores null, as configured. This test runs on both, so it
+					// checks "no keys" only; _removedMapsAsConfigured checks the exact
+					// framework value (null) for each of the three.
 					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.%", "0"),
 					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "0"),
 					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
@@ -826,6 +832,9 @@ func TestAccKubernetesSecretV1_immutableMetadataUpdate(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						// data and binary_data stay known and as they are: data planned as
+						// unknown fails here.
+						testAccExpectSecretV1Unchanged(resourceName, "data", "binary_data"),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -1511,7 +1520,9 @@ func TestAccKubernetesSecretV1_serviceAccountTokenNoWait(t *testing.T) {
 //
 // The Secret is created before the wait, so the failed apply leaves it in the cluster; a
 // cleanup registered by name before the apply removes it whatever ends up in state. The time
-// the step takes shows which timeout applied: well under the 1m default.
+// the step takes shows which timeout applied: well under the 1m default. The time from the
+// Secret's creation to the end of the failed step shows the wait did not give up early: at
+// least the configured 10s (less one second, as creationTimestamp has whole seconds).
 func TestAccKubernetesSecretV1_serviceAccountTokenWaitTimeout(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	var started time.Time
@@ -1530,14 +1541,19 @@ func TestAccKubernetesSecretV1_serviceAccountTokenWaitTimeout(t *testing.T) {
 				ExpectError: regexp.MustCompile(`(?is)context\s+deadline\s+exceeded`),
 			},
 			// The failed step (plan, apply with a 10s wait) took less than the 1m default
-			// timeout. The Secret SDKv2 created before waiting is still there.
+			// timeout, and at least 10s passed after the Secret was created. The Secret
+			// created before waiting is still there.
 			{
 				PreConfig: func() {
 					if elapsed := time.Since(started); elapsed >= 45*time.Second {
 						t.Fatalf("the create with timeouts.create = 10s took %s; the 1m default applied", elapsed)
 					}
-					if _, err := testAccKubernetesSecretV1GetByName("default", name+"-token"); err != nil {
+					secret, err := testAccKubernetesSecretV1GetByName("default", name+"-token")
+					if err != nil {
 						t.Fatalf("the Secret created before the wait is gone: %v", err)
+					}
+					if waited := time.Since(secret.CreationTimestamp.Time); waited < 9*time.Second {
+						t.Fatalf("the create failed %s after the Secret was created; the 10s wait ended early", waited)
 					}
 				},
 				Config: testAccKubernetesSecretV1Config_serviceAccountOnly(name),
@@ -1581,12 +1597,15 @@ func TestAccKubernetesSecretV1_identity(t *testing.T) {
 	})
 }
 
-// TestAccKubernetesSecretV1_importIdentityWrongKindOrAPIVersion pins what SDKv2 3.5.0 does
-// (recorded for an identity with kind = "ConfigMap" and one with api_version = "apps/v1"):
-// the importer builds "<namespace>/<name>" from the identity and never compares kind or
-// api_version, so the import succeeds. The import is applied for a Secret created outside
-// Terraform, and state then holds that object (its uid) with the canonical v1 / Secret
-// identity, not the one written in the import block.
+// TestAccKubernetesSecretV1_importIdentityWrongKindOrAPIVersion: an identity import whose
+// kind is not "Secret" or whose api_version is not "v1" is refused at plan time (PlanOnly),
+// and the Secret created outside Terraform is left as it was and not adopted. This is the
+// house rule for identity import (migration guide 4.1, ImportState) and the review
+// checklist's negative identity test.
+// Framework only: SDKv2 cannot pass it. SDKv2 3.5.0 built "<namespace>/<name>" from the
+// identity without comparing kind or api_version and imported the Secret (recorded in
+// sequences invalid-import-identity-kind and invalid-import-identity-api-version); the parity
+// gate needs an allowlist rule for the framework's plan-time error there.
 func TestAccKubernetesSecretV1_importIdentityWrongKindOrAPIVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -1612,26 +1631,26 @@ func TestAccKubernetesSecretV1_importIdentityWrongKindOrAPIVersion(t *testing.T)
 						PreConfig: func() {
 							uid = testAccKubernetesSecretV1CreateOutOfBand(t, "default", name, map[string]string{"username": "admin"})
 						},
-						Config: testAccKubernetesSecretV1Config_identityImport(name, tc.kind, tc.apiVersion),
-						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PreApply: []plancheck.PlanCheck{
-								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
-							},
+						PlanOnly:    true,
+						Config:      testAccKubernetesSecretV1Config_identityImport(name, tc.kind, tc.apiVersion),
+						ExpectError: regexp.MustCompile(`(?is)invalid\s+identity\s+import`),
+					},
+					// Nothing is managed. The Secret is the one created outside Terraform, with
+					// its data; the fallback cleanup registered at creation deletes it.
+					{
+						PreConfig: func() {
+							secret, err := testAccKubernetesSecretV1GetByName("default", name)
+							if err != nil {
+								t.Fatalf("the Secret created outside Terraform is gone: %v", err)
+							}
+							if string(secret.UID) != uid {
+								t.Fatalf("the Secret was replaced: uid %s, want %s", secret.UID, uid)
+							}
+							if err := testAccSecretV1CompareData(secret, map[string]string{"username": "admin"}); err != nil {
+								t.Fatal(err)
+							}
 						},
-						ConfigStateChecks: []statecheck.StateCheck{
-							statecheck.ExpectIdentity(secretV1Address, map[string]knownvalue.Check{
-								"namespace":   knownvalue.StringExact("default"),
-								"name":        knownvalue.StringExact(name),
-								"api_version": knownvalue.StringExact("v1"),
-								"kind":        knownvalue.StringExact("Secret"),
-							}),
-						},
-						Check: resource.ComposeAggregateTestCheckFunc(
-							resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
-							resource.TestCheckResourceAttr(secretV1Address, "id", "default/"+name),
-							resource.TestCheckResourceAttr(secretV1Address, "data.username", "admin"),
-							testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
-						),
+						Config: testAccKubernetesSecretV1Config_none(),
 					},
 				},
 			})
@@ -1999,9 +2018,212 @@ func TestAccKubernetesSecretV1_metadataRequiresReplace(t *testing.T) {
 	})
 }
 
+// TestAccKubernetesSecretV1_typeEmptyString: type = "" has no validator. Create leaves the
+// type out, so the API makes the Secret "Opaque", and from then on every plan replaces the
+// Secret to get "" (type is ForceNew). That is SDKv2's behaviour (sequence type-empty-string),
+// kept for parity. The test checks the plan after the refresh only: the value stored right
+// after the create is not compared, since SDKv2 stored the API's "Opaque" where a framework
+// provider has to store the planned "".
+func TestAccKubernetesSecretV1_typeEmptyString(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:             testAccKubernetesSecretV1Config_typeEmpty(name),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesSecretV1Type("default", name, k8sv1.SecretTypeOpaque),
+					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
+				),
+			},
+			{
+				Config:             testAccKubernetesSecretV1Config_typeEmpty(name),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_generateNameToName: switching from generate_name to an explicit
+// name, and back, replaces the Secret each time (both are ForceNew), as SDKv2 does (sequence
+// generate-name-to-name). The new object has the configured or a newly generated name, and
+// the old one is gone.
+func TestAccKubernetesSecretV1_generateNameToName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-acc-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	name := strings.TrimSuffix(prefix, "-")
+	newUID := statecheck.CompareValue(compare.ValuesDiffer())
+	var generated string
+	replace := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix),
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr(secretV1Address, "metadata.0.name", regexp.MustCompile("^"+prefix+"[a-z0-9]+$")),
+					func(s *terraform.State) error {
+						generated = s.RootModule().Resources[secretV1Address].Primary.Attributes["metadata.0.name"]
+						return nil
+					},
+				),
+			},
+			{
+				Config:           testAccKubernetesSecretV1Config_requiredOnly(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: replace},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, secretV1NamePath, knownvalue.StringExact(name)),
+				},
+				Check: func(s *terraform.State) error {
+					return testAccCheckKubernetesSecretV1Gone("default", generated)(s)
+				},
+			},
+			{
+				Config:           testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: replace},
+				ConfigStateChecks: []statecheck.StateCheck{
+					newUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestMatchResourceAttr(secretV1Address, "metadata.0.name", regexp.MustCompile("^"+prefix+"[a-z0-9]+$")),
+					testAccCheckKubernetesSecretV1Gone("default", name),
+				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_binaryDataLineWrapped: a binary_data value that is valid base64
+// with a line break. Create decodes it, and Read stores the canonical encoding, so every
+// later plan shows an update of that key (sequence binary-data-line-wrapped). That is SDKv2's
+// behaviour, kept for parity: the bytes in the Secret are right, the object is never replaced,
+// and an update of another key also carries the binary key.
+func TestAccKubernetesSecretV1_binaryDataLineWrapped(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	followUp := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.greeting.bin"),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:             testAccKubernetesSecretV1Config_binaryDataLineWrapped(name, "admin"),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.greeting.bin"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin", "greeting.bin": "hello world"}),
+			},
+			{
+				Config:             testAccKubernetesSecretV1Config_binaryDataLineWrapped(name, "root"),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.greeting.bin", "data.username"),
+					},
+					PostApplyPostRefresh: followUp,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "root", "greeting.bin": "hello world"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_dataBinaryDataSameKey: the same key in data and binary_data. The
+// create sends data as stringData, which wins, and Read files the key under binary_data only,
+// so the next plan updates data.dup and binary_data.dup. Applying it sends binary_data's bytes,
+// which win this time, and the plan after that still updates data.dup. That is SDKv2's
+// behaviour (sequence data-binary-data-same-key), kept for parity; the object is never
+// replaced.
+func TestAccKubernetesSecretV1_dataBinaryDataSameKey(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	bothKeys := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.dup", "data.dup"),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:             testAccKubernetesSecretV1Config_dataBinaryDataSameKey(name),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.dup", "data.dup"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"dup": "from-data"}),
+			},
+			{
+				Config:             testAccKubernetesSecretV1Config_dataBinaryDataSameKey(name),
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: bothKeys,
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data.dup"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"dup": "from-binary"}),
+			},
+		},
+	})
+}
+
 // TestAccKubernetesSecretV1_dataOmitted: data is Optional+Computed. Omitting it after it was
-// set plans nothing and keeps the live keys; a later label update resends nothing that would
-// remove them.
+// set plans nothing and keeps the live keys; a later label update changes only the labels
+// (data stays known in the plan, not unknown) and resends nothing that would remove them.
+// A key added outside Terraform while data is omitted is read into state, plans nothing and
+// stays in the Secret.
 func TestAccKubernetesSecretV1_dataOmitted(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	resourceName := secretV1Address
@@ -2040,6 +2262,10 @@ func TestAccKubernetesSecretV1_dataOmitted(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						// data stays known and as it is: a "data (unknown)" path fails here.
+						// (The label path itself differs: SDKv2 holds {} for the omitted
+						// labels, the framework null.)
+						testAccExpectSecretV1Unchanged(resourceName, "data", "binary_data"),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -2049,6 +2275,29 @@ func TestAccKubernetesSecretV1_dataOmitted(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "metadata.0.labels.app", "mig"),
 					resource.TestCheckResourceAttr(resourceName, "data.%", "2"),
 					testAccCheckKubernetesSecretV1Data(resourceName, liveData),
+				),
+			},
+			// A key added outside Terraform while data is not configured: Read stores it, the
+			// plan is empty, and the key stays in the Secret.
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1InjectData(t, "default", name, map[string]string{"outside-key": "x"})
+				},
+				Config: testAccKubernetesSecretV1Config_requiredOnlyWithLabel(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionNoop),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "data.%", "3"),
+					resource.TestCheckResourceAttr(resourceName, "data.outside-key", "x"),
+					testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{
+						"username": "admin", "password": "s3cr3t", "outside-key": "x",
+					}),
 				),
 			},
 		},
@@ -2098,7 +2347,8 @@ func TestAccKubernetesSecretV1_dataDrift(t *testing.T) {
 	})
 }
 
-// TestAccKubernetesSecretV1_invalidMetadata: invalid metadata is rejected at plan time.
+// TestAccKubernetesSecretV1_invalidMetadata: invalid metadata is rejected at plan time. Every
+// step is PlanOnly, so an error the API gives at apply time cannot satisfy it.
 func TestAccKubernetesSecretV1_invalidMetadata(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -2106,22 +2356,33 @@ func TestAccKubernetesSecretV1_invalidMetadata(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
 		Steps: []resource.TestStep{
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_requiredOnly("Invalid_Name"),
 				ExpectError: regexp.MustCompile(`(?is)RFC 1123 subdomain`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_requiredOnlyGenerateName("tf.acc-"),
 				ExpectError: regexp.MustCompile(`(?is)must\s+not\s+contain\s+dots`),
 			},
 			{
+				// Upper case and an underscore, no dot.
+				PlanOnly:    true,
+				Config:      testAccKubernetesSecretV1Config_requiredOnlyGenerateName("tf-acc-Bad_Gen-"),
+				ExpectError: regexp.MustCompile(`(?is)RFC\s+1123\s+label`),
+			},
+			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_label("tf-acc-test-invalid", "bad key!", "value"),
 				ExpectError: regexp.MustCompile(`(?is)name part must consist of alphanumeric characters`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_label("tf-acc-test-invalid", "key", "bad value!"),
 				ExpectError: regexp.MustCompile(`(?is)a valid label must be an empty string or consist of alphanumeric characters`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_annotation("tf-acc-test-invalid", "example.com/bad/key"),
 				ExpectError: regexp.MustCompile(`(?is)a qualified name must consist of alphanumeric characters`),
 			},
@@ -2144,29 +2405,35 @@ func TestAccKubernetesSecretV1_invalidWriteOnlyArguments(t *testing.T) {
 		},
 		Steps: []resource.TestStep{
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_dataWoRevision(name, "x", 0),
 				ExpectError: regexp.MustCompile(`(?is)data_wo_revision.*at least.*1`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_binaryDataWoRevision(name, 0),
 				ExpectError: regexp.MustCompile(`(?is)binary_data_wo_revision.*at least.*1`),
 			},
 			{
 				// SDKv2's RequiredWith message, or the framework validator's message for the
 				// same rule (the wording differs, the rule does not).
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_dataWoRevisionOnly(name),
 				ExpectError: regexp.MustCompile("(?is)(all\\s+of\\s+`data_wo,data_wo_revision`\\s+must\\s+be\\s+specified|Attribute\\s+\"data_wo\"\\s+must\\s+be\\s+specified\\s+when\\s+\"data_wo_revision\"\\s+is\\s+specified)"),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_binaryDataWoRevisionOnly(name),
 				ExpectError: regexp.MustCompile("(?is)(all\\s+of\\s+`binary_data_wo,binary_data_wo_revision`\\s+must\\s+be\\s+specified|Attribute\\s+\"binary_data_wo\"\\s+must\\s+be\\s+specified\\s+when\\s+\"binary_data_wo_revision\"\\s+is\\s+specified)"),
 			},
 			{
 				// SDKv2's ConflictsWith message, or the framework validator's message.
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_dataAndDataWo(name),
 				ExpectError: regexp.MustCompile(`(?is)("data_wo":\s+conflicts\s+with\s+data|Attribute\s+"data(_wo)?"\s+cannot\s+be\s+specified\s+when\s+"data(_wo)?"\s+is\s+specified)`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_binaryDataAndBinaryDataWo(name),
 				ExpectError: regexp.MustCompile(`(?is)("binary_data_wo":\s+conflicts\s+with\s+binary_data|Attribute\s+"binary_data(_wo)?"\s+cannot\s+be\s+specified\s+when\s+"binary_data(_wo)?"\s+is\s+specified)`),
 			},
@@ -2175,7 +2442,8 @@ func TestAccKubernetesSecretV1_invalidWriteOnlyArguments(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_invalidBlocks: the metadata block is required and single, the
-// computed metadata fields cannot be set, and timeouts accepts only a valid create duration.
+// computed metadata fields and id cannot be set, and timeouts accepts only a valid create
+// duration. Every step is PlanOnly: these are configuration errors.
 func TestAccKubernetesSecretV1_invalidBlocks(t *testing.T) {
 	name := "tf-acc-test-invalid"
 
@@ -2185,23 +2453,40 @@ func TestAccKubernetesSecretV1_invalidBlocks(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
 		Steps: []resource.TestStep{
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_missingMetadata(),
 				ExpectError: regexp.MustCompile(`(?is)(Insufficient metadata blocks|metadata.*required|Missing required argument|at least 1)`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_twoMetadataBlocks(name),
 				ExpectError: regexp.MustCompile(`(?is)(Too many metadata blocks|at most 1)`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_metadataUID(name),
 				ExpectError: regexp.MustCompile(`(?is)(unconfigurable attribute|Invalid Configuration for Read-Only Attribute)`),
 			},
 			{
+				PlanOnly:    true,
+				Config:      testAccKubernetesSecretV1Config_metadataGeneration(name),
+				ExpectError: regexp.MustCompile(`(?is)(unconfigurable\s+attribute.*metadata\.0\.generation|Invalid Configuration for Read-Only Attribute)`),
+			},
+			{
+				// SDKv2 has no id in its schema ("Invalid or unknown key"); a computed-only id
+				// gets Terraform's read-only message. Either way the configuration is refused.
+				PlanOnly:    true,
+				Config:      testAccKubernetesSecretV1Config_configuredID(name),
+				ExpectError: regexp.MustCompile(`(?is)(Invalid\s+or\s+unknown\s+key|unconfigurable\s+attribute|Invalid Configuration for Read-Only Attribute)`),
+			},
+			{
 				// SDKv2's message, or the framework timeouts validator's summary.
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_invalidCreateTimeout(name),
 				ExpectError: regexp.MustCompile(`(?is)(Error\s+parsing\s+"create"\s+timeout|Invalid\s+Attribute\s+Value\s+Time\s+Duration)`),
 			},
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_updateTimeout(name),
 				ExpectError: regexp.MustCompile(`(?is)Unsupported argument`),
 			},
@@ -2210,12 +2495,15 @@ func TestAccKubernetesSecretV1_invalidBlocks(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_invalidValues: errors SDKv2 surfaces at apply time. A binary_data
-// value that is not base64 fails before any API call, and the API refuses a data key with a
-// space. Neither leaves a Secret behind: each following step first checks the cluster by
-// name, since a failed create leaves nothing in state for CheckDestroy to look at.
+// value that is not base64 fails before any API call. The API refuses a data key with a
+// space, a binary_data key with a slash, and a kubernetes.io/basic-auth Secret with neither
+// username nor password. None leaves a Secret behind: each following step first checks the
+// cluster by name, since a failed create leaves nothing in state for CheckDestroy to look at.
 func TestAccKubernetesSecretV1_invalidValues(t *testing.T) {
 	base64Name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	keyName := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	binaryKeyName := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	basicAuthName := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	expectGone := func(name string) func() {
 		return func() {
 			if err := testAccCheckKubernetesSecretV1Gone("default", name)(nil); err != nil {
@@ -2242,18 +2530,35 @@ func TestAccKubernetesSecretV1_invalidValues(t *testing.T) {
 				Config:      testAccKubernetesSecretV1Config_dataKey(keyName, "bad key"),
 				ExpectError: regexp.MustCompile(`(?is)a valid config key must consist of alphanumeric characters`),
 			},
-			// Nothing to create: this step is here so its PreConfig can check the second name.
 			{
-				PreConfig: expectGone(keyName),
+				PreConfig: func() {
+					expectGone(keyName)()
+					testAccKubernetesSecretV1CleanupOutOfBand(t, "default", binaryKeyName)
+				},
+				Config:      testAccKubernetesSecretV1Config_binaryDataKey(binaryKeyName, "dir/file.bin"),
+				ExpectError: regexp.MustCompile(`(?is)data\[dir/file\.bin\].*a valid config key must consist of alphanumeric characters`),
+			},
+			{
+				PreConfig: func() {
+					expectGone(binaryKeyName)()
+					testAccKubernetesSecretV1CleanupOutOfBand(t, "default", basicAuthName)
+				},
+				Config:      testAccKubernetesSecretV1Config_basicAuthWithoutCredentials(basicAuthName),
+				ExpectError: regexp.MustCompile(`(?is)data\[username\]:\s+Required\s+value`),
+			},
+			// Nothing to create: this step is here so its PreConfig can check the last name.
+			{
+				PreConfig: expectGone(basicAuthName),
 				Config:    testAccKubernetesSecretV1Config_none(),
 			},
 		},
 	})
 }
 
-// TestAccKubernetesSecretV1_nullMapValueRejected: a null value inside metadata.labels is
-// rejected at plan time. SDKv2 accepted it and dropped the key; the framework rejects it
-// (an accepted breaking change). Framework only: SDKv2 cannot pass it.
+// TestAccKubernetesSecretV1_nullMapValueRejected: a null value inside metadata.labels or
+// metadata.annotations is rejected at plan time (PlanOnly steps). SDKv2 accepted it and
+// dropped the key; the framework rejects it (accepted difference A1-null-map-value).
+// Framework only: SDKv2 cannot pass it.
 func TestAccKubernetesSecretV1_nullMapValueRejected(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -2263,15 +2568,21 @@ func TestAccKubernetesSecretV1_nullMapValueRejected(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
 		Steps: []resource.TestStep{
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_nullLabelValue(name),
 				ExpectError: regexp.MustCompile(`(?is)(labels.*null|null.*labels)`),
+			},
+			{
+				PlanOnly:    true,
+				Config:      testAccKubernetesSecretV1Config_nullAnnotationValue(name),
+				ExpectError: regexp.MustCompile(`(?is)(annotations.*null|null.*annotations)`),
 			},
 		},
 	})
 }
 
 // TestAccKubernetesSecretV1_nameAndGenerateNameRejected: setting both name and generate_name
-// is rejected at plan time. SDKv2 accepted it (the API ignores generate_name when name is
+// is rejected at plan time (a PlanOnly step). SDKv2 accepted it (the API ignores generate_name when name is
 // set); the framework rejects it (an accepted breaking change). Framework only: SDKv2 cannot
 // pass it.
 func TestAccKubernetesSecretV1_nameAndGenerateNameRejected(t *testing.T) {
@@ -2283,6 +2594,7 @@ func TestAccKubernetesSecretV1_nameAndGenerateNameRejected(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
 		Steps: []resource.TestStep{
 			{
+				PlanOnly:    true,
 				Config:      testAccKubernetesSecretV1Config_nameAndGenerateName(name),
 				ExpectError: regexp.MustCompile(`(?is)(Invalid Attribute Combination|cannot be (set|used) together|conflicts? with)`),
 			},
@@ -2297,11 +2609,19 @@ func TestAccKubernetesSecretV1_nameAndGenerateNameRejected(t *testing.T) {
 func TestAccKubernetesSecretV1_metadataMapsAsConfigured(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	omitted := "kubernetes_secret_v1.omitted"
-	shapes := []statecheck.StateCheck{
-		statecheck.ExpectKnownValue(secretV1Address, secretV1LabelsPath, secretV1EmptyMap),
-		statecheck.ExpectKnownValue(secretV1Address, secretV1AnnotationsPath, secretV1EmptyMap),
-		statecheck.ExpectKnownValue(omitted, secretV1LabelsPath, knownvalue.Null()),
-		statecheck.ExpectKnownValue(omitted, secretV1AnnotationsPath, knownvalue.Null()),
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameOmittedUID := statecheck.CompareValue(compare.ValuesSame())
+	// A function: each step needs its own AddStateValue. The uid of each Secret must not
+	// change, so the update is in place for both.
+	shapes := func() []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+			sameOmittedUID.AddStateValue(omitted, secretV1UIDPath),
+			statecheck.ExpectKnownValue(secretV1Address, secretV1LabelsPath, secretV1EmptyMap),
+			statecheck.ExpectKnownValue(secretV1Address, secretV1AnnotationsPath, secretV1EmptyMap),
+			statecheck.ExpectKnownValue(omitted, secretV1LabelsPath, knownvalue.Null()),
+			statecheck.ExpectKnownValue(omitted, secretV1AnnotationsPath, knownvalue.Null()),
+		}
 	}
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -2311,7 +2631,7 @@ func TestAccKubernetesSecretV1_metadataMapsAsConfigured(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:            testAccKubernetesSecretV1Config_metadataMapsAsConfigured(name, "first"),
-				ConfigStateChecks: shapes,
+				ConfigStateChecks: shapes(),
 			},
 			{
 				Config: testAccKubernetesSecretV1Config_metadataMapsAsConfigured(name, "second"),
@@ -2321,7 +2641,54 @@ func TestAccKubernetesSecretV1_metadataMapsAsConfigured(t *testing.T) {
 						plancheck.ExpectResourceAction(omitted, plancheck.ResourceActionUpdate),
 					},
 				},
-				ConfigStateChecks: shapes,
+				ConfigStateChecks: shapes(),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_removedMapsAsConfigured: removing populated labels, annotations
+// and binary_data from the configuration leaves each of them null in state, as configured, in
+// one in-place update of the same object; data (Optional+Computed) keeps the live keys.
+// Framework only: SDKv2 cannot pass it. SDKv2 stores {} for each removed map. For labels and
+// annotations the framework's null is the accepted difference A3-state-empty-map; for
+// binary_data (Optional, not Computed) Terraform requires the planned and stored value to be
+// the configured null, which needs the same kind of allowlist rule (state, path binary_data,
+// null against {}, as configured).
+func TestAccKubernetesSecretV1_removedMapsAsConfigured(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := secretV1Address
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_completeName(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+				},
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_requiredOnly(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceName, secretV1UIDPath),
+					statecheck.ExpectKnownValue(resourceName, secretV1LabelsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, secretV1AnnotationsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("binary_data"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("data"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"username": knownvalue.StringExact("admin"),
+						"password": knownvalue.StringExact("s3cr3t"),
+					})),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(resourceName, map[string]string{"username": "admin", "password": "s3cr3t"}),
 			},
 		},
 	})
@@ -2508,16 +2875,26 @@ func TestAccKubernetesSecretV1_immutableWriteOnlyRevision(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_immutableEmptyMaps: on an immutable Secret, going from an omitted
-// data or binary_data to {} and back is no change at all (no replacement, no write).
+// data or binary_data to {} and back does not replace the Secret, leaves its resource_version
+// unchanged and keeps the live data. (An unchanged resource_version does not show that no
+// request was sent; the parity recording counts writes.)
+// For data (Optional+Computed) this plans no change at all, as in SDKv2. binary_data is
+// Optional only, so Terraform requires the plan to hold the configured value: going between
+// null and {} shows an in-place update of binary_data alone that only changes state.
+// SDKv2 planned no change here because its type system treats null and {} as the same value.
+// Framework only: SDKv2 cannot pass it. The binary_data update is the maintainer's decision
+// for sequence immutable-binary_data-null-vs-empty (a state-only update of binary_data, null
+// against {}, as configured); everything else in the test is SDKv2's behaviour.
 func TestAccKubernetesSecretV1_immutableEmptyMaps(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	dataAddress := "kubernetes_secret_v1.data"
 	binaryAddress := "kubernetes_secret_v1.binary"
 	sameDataVersion := statecheck.CompareValue(compare.ValuesSame())
 	sameBinaryVersion := statecheck.CompareValue(compare.ValuesSame())
-	noop := []plancheck.PlanCheck{
+	stateOnlyUpdate := []plancheck.PlanCheck{
 		plancheck.ExpectResourceAction(dataAddress, plancheck.ResourceActionNoop),
-		plancheck.ExpectResourceAction(binaryAddress, plancheck.ResourceActionNoop),
+		plancheck.ExpectResourceAction(binaryAddress, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(binaryAddress, "binary_data"),
 	}
 	// A function: each step needs its own AddStateValue.
 	unchanged := func() []statecheck.StateCheck {
@@ -2543,13 +2920,13 @@ func TestAccKubernetesSecretV1_immutableEmptyMaps(t *testing.T) {
 			},
 			{
 				Config:            testAccKubernetesSecretV1Config_immutableMapsEmpty(name),
-				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: stateOnlyUpdate},
 				ConfigStateChecks: unchanged(),
 				Check:             live,
 			},
 			{
 				Config:            testAccKubernetesSecretV1Config_immutableMapsOmitted(name),
-				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: stateOnlyUpdate},
 				ConfigStateChecks: unchanged(),
 				Check:             live,
 			},
@@ -2719,6 +3096,14 @@ func TestAccKubernetesSecretV1_data_woRotationWithBinaryData(t *testing.T) {
 // data map. While binary_data_wo_revision is set SDKv2 ignores data completely: it is not
 // written on create, a change to it plans nothing, and drift on the live key is not read. A
 // new revision writes binary_data_wo alone. This is SDKv2's behaviour, kept for parity.
+// One difference: SDKv2 stored data as null. A framework provider must store the data
+// configured at create (Terraform requires the plan to equal a non-null configuration when
+// there is no prior state), so state holds data = { endpoint = "local" } in every step,
+// including after the configuration changes to "remote" (the prior value is kept, which is
+// SDKv2's no-op plan). The live checks still require that data is never written.
+// Framework only: SDKv2 cannot pass it. The data value in state is the maintainer's decision
+// for sequence binary-data-wo-rotate-with-data (state, path data); everything else in the
+// test is SDKv2's behaviour.
 func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -2728,7 +3113,9 @@ func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
 			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
 			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
-			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.MapExact(map[string]knownvalue.Check{
+				"endpoint": knownvalue.StringExact("local"),
+			})),
 		}
 	}
 	noop := []plancheck.PlanCheck{
@@ -3031,6 +3418,11 @@ func TestAccKubernetesSecretV1_importBinaryData(t *testing.T) {
 						// What the import stored: raw.bin in data, no binary_data, and
 						// wait_for_service_account_token unset.
 						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data", "data.raw.bin", "wait_for_service_account_token"),
+						// The imported values themselves, before this plan changes them: the
+						// binary key's bytes are in data as text, and binary_data is null.
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"data", "raw.bin"}, "hello"),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"data", "username"}, "admin"),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"binary_data"}, nil),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -3054,6 +3446,59 @@ func TestAccKubernetesSecretV1_importBinaryData(t *testing.T) {
 					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.app", "mig"),
 					testAccCheckKubernetesSecretV1Data(secretV1Address, live),
 				),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_importBinaryDataImmutable: importing an immutable Secret into a
+// configuration that has its binary key under binary_data. The import puts every key in data
+// (binary_data null), so the configuration differs in binary_data and data, and with the
+// imported immutable = true that is a replacement (destroy before create), as SDKv2 planned
+// (sequence force-new-immutable-binary_data, import-then-plan). The steps are PlanOnly: the
+// replacement is checked, not applied. The fallback cleanup deletes the Secret.
+func TestAccKubernetesSecretV1_importBinaryDataImmutable(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	live := map[string]string{"username": "admin", "raw.bin": "hello"}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_5_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() {
+					testAccKubernetesSecretV1CreateOutOfBandImmutable(t, "default", name, live)
+				},
+				Config:             testAccKubernetesSecretV1Config_importBinaryDataImmutable(name),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"data", "raw.bin"}, "hello"),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"binary_data"}, nil),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"immutable"}, true),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"data", "raw.bin"}, "hello"),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"binary_data"}, nil),
+						testAccExpectSecretV1PriorValue(secretV1Address, []string{"immutable"}, true),
+					},
+				},
+			},
+			// The plan changed nothing in the cluster.
+			{
+				PreConfig: func() {
+					if err := testAccCheckKubernetesSecretV1DataByName("default", name, live)(nil); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: testAccKubernetesSecretV1Config_none(),
 			},
 		},
 	})
@@ -3284,9 +3729,17 @@ func TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate(t *testing.T) {
 				},
 				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
 			},
+			// The plan updates the binary key only; the API refuses the value in the PATCH
+			// (SDKv2 sends it as it is), which names the patch as invalid.
 			{
-				Config:      testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "not base64!"),
-				ExpectError: regexp.MustCompile(`(?is)Failed\s+to\s+update\s+secret`),
+				Config: testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "not base64!"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.blob.bin"),
+					},
+				},
+				ExpectError: regexp.MustCompile(`(?is)Failed\s+to\s+update\s+secret.*is\s+invalid:\s+patch:\s+Invalid\s+value`),
 			},
 			{
 				PreConfig: func() {
@@ -3506,6 +3959,20 @@ func testAccCheckKubernetesSecretV1Immutable(n string, expected bool) resource.T
 		got := secret.Immutable != nil && *secret.Immutable
 		if got != expected {
 			return fmt.Errorf("%s: live immutable = %t, want %t", secret.Name, got, expected)
+		}
+		return nil
+	}
+}
+
+// testAccCheckKubernetesSecretV1Type checks the type of the live Secret, by name.
+func testAccCheckKubernetesSecretV1Type(namespace, name string, want k8sv1.SecretType) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		secret, err := testAccKubernetesSecretV1GetByName(namespace, name)
+		if err != nil {
+			return err
+		}
+		if secret.Type != want {
+			return fmt.Errorf("Secret %s/%s has type %q, want %q", namespace, name, secret.Type, want)
 		}
 		return nil
 	}
@@ -3745,6 +4212,43 @@ func testAccKubernetesSecretV1CleanupOutOfBand(t *testing.T, namespace, name str
 	})
 }
 
+// testAccKubernetesSecretV1CleanupUID deletes the Secret when the test ends, but only if it is
+// still the object with that uid, so a fallback for a fixture can never remove another object.
+// It runs after CheckDestroy, so it cannot hide a Secret that Terraform failed to delete.
+func testAccKubernetesSecretV1CleanupUID(t *testing.T, namespace, name, uid string) {
+	t.Helper()
+	t.Cleanup(func() {
+		conn, err := mainClientset()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		opts := metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(uid)}
+		err = conn.CoreV1().Secrets(namespace).Delete(context.Background(), name, opts)
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			t.Errorf("delete Secret %s/%s: %v", namespace, name, err)
+		}
+	})
+}
+
+// testAccKubernetesSecretV1CleanupFromState is a Check for a step that created a Secret: it
+// registers testAccKubernetesSecretV1CleanupUID for the object at address (its actual name,
+// also when generated, and its uid), for tests whose later steps can fail and leave it behind.
+func testAccKubernetesSecretV1CleanupFromState(t *testing.T, address string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[address]
+		if !ok {
+			return fmt.Errorf("not found in state: %s", address)
+		}
+		namespace, name, err := kubernetes.IdParts(rs.Primary.ID)
+		if err != nil {
+			return err
+		}
+		testAccKubernetesSecretV1CleanupUID(t, namespace, name, rs.Primary.Attributes["metadata.0.uid"])
+		return nil
+	}
+}
+
 // testAccKubernetesSecretV1Namespace creates a namespace outside Terraform for tests that use
 // a namespace other than "default", and deletes it when the test ends.
 func testAccKubernetesSecretV1Namespace(t *testing.T, namespace string) {
@@ -3786,6 +4290,81 @@ func (c secretV1ChangedPathsCheck) CheckPlan(_ context.Context, req plancheck.Ch
 		sort.Strings(want)
 		if !reflect.DeepEqual(changed, want) {
 			resp.Error = fmt.Errorf("%s: planned changes at %q, want exactly %q", c.address, changed, want)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s: not in the plan", c.address)
+}
+
+// testAccExpectSecretV1Unchanged checks that a planned change leaves the given top-level
+// attributes (and everything under them) as they are and known: no changed or unknown path
+// starts with one of them. It names paths only, never values.
+func testAccExpectSecretV1Unchanged(address string, attributes ...string) plancheck.PlanCheck {
+	return secretV1UnchangedCheck{address: address, attributes: attributes}
+}
+
+type secretV1UnchangedCheck struct {
+	address    string
+	attributes []string
+}
+
+func (c secretV1UnchangedCheck) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.address || rc.Change == nil {
+			continue
+		}
+		var got []string
+		testAccSecretV1DiffPaths("", rc.Change.Before, rc.Change.After, rc.Change.AfterUnknown, &got)
+		var bad []string
+		for _, p := range got {
+			for _, a := range c.attributes {
+				if p == a || strings.HasPrefix(p, a+".") || strings.HasPrefix(p, a+" ") {
+					bad = append(bad, p)
+				}
+			}
+		}
+		if len(bad) > 0 {
+			sort.Strings(bad)
+			resp.Error = fmt.Errorf("%s: planned changes at %q, want none under %q", c.address, bad, c.attributes)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s: not in the plan", c.address)
+}
+
+// testAccExpectSecretV1PriorValue checks the value a planned change starts from (the prior
+// state, or what an import stored) at path, a list of attribute names and map keys; want nil
+// means null. A failure names the path only, never the value, so it does not print Secret data.
+func testAccExpectSecretV1PriorValue(address string, path []string, want any) plancheck.PlanCheck {
+	return secretV1PriorValueCheck{address: address, path: path, want: want}
+}
+
+type secretV1PriorValueCheck struct {
+	address string
+	path    []string
+	want    any
+}
+
+func (c secretV1PriorValueCheck) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.address || rc.Change == nil {
+			continue
+		}
+		var got any = rc.Change.Before
+		for _, k := range c.path {
+			m, ok := got.(map[string]any)
+			if !ok {
+				got = nil
+				break
+			}
+			got = m[k]
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			if c.want == nil {
+				resp.Error = fmt.Errorf("%s: prior value at %s is not null", c.address, strings.Join(c.path, "."))
+			} else {
+				resp.Error = fmt.Errorf("%s: prior value at %s is not the expected one", c.address, strings.Join(c.path, "."))
+			}
 		}
 		return
 	}
@@ -4619,6 +5198,55 @@ func testAccKubernetesSecretV1Config_serviceAccountOnly(name string) string {
 `, name)
 }
 
+func testAccKubernetesSecretV1Config_typeEmpty(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  type = ""
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_binaryDataLineWrapped(name, username string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = %q
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8g\nd29ybGQ="
+  }
+}
+`, name, username)
+}
+
+func testAccKubernetesSecretV1Config_dataBinaryDataSameKey(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    dup = "from-data"
+  }
+
+  binary_data = {
+    dup = "ZnJvbS1iaW5hcnk="
+  }
+}
+`, name)
+}
+
 func testAccKubernetesSecretV1Config_requiredOnly(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
   metadata {
@@ -4979,6 +5607,19 @@ func testAccKubernetesSecretV1Config_nullLabelValue(name string) string {
 `, name)
 }
 
+func testAccKubernetesSecretV1Config_nullAnnotationValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    annotations = {
+      a = null
+    }
+  }
+}
+`, name)
+}
+
 func testAccKubernetesSecretV1Config_nameAndGenerateName(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
   metadata {
@@ -5009,6 +5650,27 @@ func testAccKubernetesSecretV1Config_twoMetadataBlocks(name string) string {
   }
 }
 `, name)
+}
+
+func testAccKubernetesSecretV1Config_metadataGeneration(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name       = %q
+    generation = 1
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_configuredID(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  id = "default/%s"
+
+  metadata {
+    name = %q
+  }
+}
+`, name, name)
 }
 
 func testAccKubernetesSecretV1Config_metadataUID(name string) string {
@@ -5061,6 +5723,34 @@ func testAccKubernetesSecretV1Config_binaryDataValue(name, value string) string 
 }
 
 // testAccKubernetesSecretV1Config_none declares no resources.
+func testAccKubernetesSecretV1Config_binaryDataKey(name, key string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  binary_data = {
+    %q = "AA=="
+  }
+}
+`, name, key)
+}
+
+func testAccKubernetesSecretV1Config_basicAuthWithoutCredentials(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    token = "abc"
+  }
+
+  type = "kubernetes.io/basic-auth"
+}
+`, name)
+}
+
 func testAccKubernetesSecretV1Config_none() string {
 	return `# no resources
 `
@@ -5478,6 +6168,31 @@ resource "kubernetes_secret_v1" "test" {
   binary_data = {
     "raw.bin" = "aGVsbG8="
   }
+}
+`, name)
+}
+
+func testAccKubernetesSecretV1Config_importBinaryDataImmutable(name string) string {
+	return fmt.Sprintf(`import {
+  to = kubernetes_secret_v1.test
+  id = "default/%[1]s"
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "raw.bin" = "aGVsbG8="
+  }
+
+  immutable                      = true
+  wait_for_service_account_token = false
 }
 `, name)
 }

@@ -4,6 +4,7 @@
 package corev1_test
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"testing"
@@ -14,8 +15,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Move tests: state of the deprecated kubernetes_secret alias, written by a released SDKv2
@@ -64,6 +69,8 @@ func testAccSecretV1MoveState(t *testing.T, sdkv2Version, sourceConfig, targetCo
 					},
 				},
 				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 					sameResourceVersion.AddStateValue(secretAliasAddress, secretV1ResourceVersionPath),
@@ -143,6 +150,88 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutable(t *testing.T) 
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
+// An immutable Secret whose binary_data was removed under 3.5.0 in the same apply that set
+// immutable = true: SDKv2 stored binary_data = {} (checked). After the move this build plans
+// the configured null, a state-only update of binary_data alone, which must not replace the
+// immutable Secret; nothing is written and the live data stays. Framework only: SDKv2 cannot
+// move state at all, and the binary_data update needs the same allowlist rule as
+// _UpgradeFromSDKV2_immutableBinaryDataRemoved.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutableBinaryDataRemoved(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name))
+	live := map[string]string{"username": "admin"}
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectAction := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data"),
+	}
+	sdkv2 := map[string]resource.ExternalProvider{
+		"kubernetes": {
+			VersionConstraint: secretV1SDKv2ProviderVersion,
+			Source:            "hashicorp/kubernetes",
+		},
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: sdkv2,
+				Config:            testAccKubernetesSecretConfig_mutableWithBinaryData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+				},
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+			},
+			{
+				ExternalProviders: sdkv2,
+				Config:            testAccKubernetesSecretConfig_immutableBinaryDataRemoved(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretAliasAddress, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretAliasAddress, tfjsonpath.New("binary_data"), secretV1EmptyMap),
+				},
+				Check: testAccCheckKubernetesSecretV1DataByName("default", name, live),
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data"),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data"),
+					},
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectAction,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+		},
+	})
+}
+
 // Both write-only revisions move with the state; the payload was never in it and must not
 // appear in the moved state (write-only maps and both readable maps null), and the live bytes
 // are not rewritten. Write-only arguments need Terraform 1.11.
@@ -172,6 +261,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) 
 					},
 				},
 				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 					sameResourceVersion.AddStateValue(secretAliasAddress, secretV1ResourceVersionPath),
@@ -239,6 +330,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesU
 					},
 				},
 				Config: testAccKubernetesSecretConfig_ignoreMetadata(name),
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 				},
@@ -305,6 +398,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 					},
 				},
 				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 				},
@@ -371,6 +466,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
 					},
 				},
 				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
 			},
 			{
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
@@ -410,6 +507,24 @@ func TestAccKubernetesSecretV1_MoveStateFromOtherTypeIsRejected(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: sourceConfig,
+				// Fallback cleanup (after CheckDestroy): if the move step fails in another
+				// way, the config map can be left in the cluster.
+				Check: func(s *terraform.State) error {
+					uid := s.RootModule().Resources["kubernetes_config_map_v1.test"].Primary.Attributes["metadata.0.uid"]
+					t.Cleanup(func() {
+						conn, err := mainClientset()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						opts := metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(uid)}
+						err = conn.CoreV1().ConfigMaps("default").Delete(context.Background(), name, opts)
+						if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+							t.Errorf("delete ConfigMap default/%s: %v", name, err)
+						}
+					})
+					return nil
+				},
 			},
 			{
 				Config:      targetConfig,
@@ -480,6 +595,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 					},
 				},
 				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 				},
@@ -652,6 +769,38 @@ func testAccKubernetesSecretConfig_immutableWithData(name string) string {
 
   binary_data = {
     "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+
+  immutable = true
+}
+`, name)
+}
+
+func testAccKubernetesSecretConfig_mutableWithBinaryData(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {
+    "greeting.bin" = "aGVsbG8gd29ybGQ="
+  }
+}
+`, name)
+}
+
+func testAccKubernetesSecretConfig_immutableBinaryDataRemoved(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
   }
 
   immutable = true

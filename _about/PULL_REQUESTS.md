@@ -24,7 +24,8 @@ expect:
    `.changelog/<PR number>.txt` (see the [ChangeLog Guide](../CHANGELOG_GUIDE.md)).
    The changelog check and the acceptance tests do not run on draft pull requests; they
    run once the pull request is ready for review. To run the acceptance tests on a
-   draft, ask a maintainer to add the `pr/run-acc-tests` label.
+   draft, ask a maintainer to add the `pr/run-acc-tests` label; they then run on every
+   push, starting with the next one.
 
 1. Once you believe your pull request is ready to be reviewed, ensure the
    pull request is not a draft pull request by [marking it ready for review](https://help.github.com/en/articles/changing-the-stage-of-a-pull-request) and a

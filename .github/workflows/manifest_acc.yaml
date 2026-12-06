@@ -9,8 +9,9 @@ on:
       - "manifest/**/*.go"
       - "manifest/**/go.mod"
   pull_request:
-    # ready_for_review: run when a draft is marked ready. labeled: run when `pr/run-acc-tests` is added.
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    # ready_for_review: run when a draft is marked ready. Not labeled: a run that skips on an
+    # unrelated label would replace an earlier result on the same commit.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
       - v3-major-release
@@ -25,10 +26,8 @@ env:
 
 jobs:
   acceptance_tests:
-    # Skipped on draft PRs unless they have the `pr/run-acc-tests` label. Adding other labels does not re-run it.
-    if: >-
-      ${{ (github.event.action != 'labeled' && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'pr/run-acc-tests'))) ||
-        (github.event.action == 'labeled' && github.event.label.name == 'pr/run-acc-tests') }}
+    # Skipped on draft PRs without the `pr/run-acc-tests` label. The label takes effect on the next push.
+    if: ${{ !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'pr/run-acc-tests') }}
     runs-on: ubuntu-latest
     strategy:
       # Don't cancel all in-progress and queued jobs in the matrix if any job in the matrix fails.

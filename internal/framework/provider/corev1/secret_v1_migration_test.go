@@ -195,95 +195,49 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_emptyMetadataMaps(t *testing.T) 
 func TestAccKubernetesSecretV1_UpgradeFromSDKV2_emptyDataMaps(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesSecretV1Config_emptyDataMaps(name)
-	testAccSecretV1MigrationBinaryDataShape(t, false,
-		[]string{config}, knownvalue.Null(),
-		config, secretV1EmptyMap, map[string]string{},
-		"binary_data")
-}
-
-// testAccSecretV1MigrationBinaryDataShape applies sdkv2Configs in turn under the SDKv2 release
-// (each an in-place change of the same object) and checks the binary_data it stored
-// (sdkv2BinaryData). Then this build plans config, with -refresh=false when noRefresh (a
-// PlanOnly step first, as testAccSecretV1MigrationNoRefresh), and must plan an in-place
-// Update changing exactly changedPaths. After the apply binary_data is frameworkBinaryData
-// (the configured value), and the uid, the resource_version (no write) and the live data are
-// unchanged. The test framework's plan after the apply must be empty.
-func testAccSecretV1MigrationBinaryDataShape(t *testing.T, noRefresh bool, sdkv2Configs []string, sdkv2BinaryData knownvalue.Check, config string, frameworkBinaryData knownvalue.Check, live map[string]string, changedPaths ...string) {
-	t.Helper()
-
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
-	expectAction := []plancheck.PlanCheck{
-		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-		testAccExpectSecretV1ChangedPaths(secretV1Address, changedPaths...),
-	}
 
-	var steps []resource.TestStep
-	for i, c := range sdkv2Configs {
-		step := resource.TestStep{
-			ExternalProviders: map[string]resource.ExternalProvider{
-				"kubernetes": {
-					VersionConstraint: secretV1SDKv2ProviderVersion,
-					Source:            "hashicorp/kubernetes",
-				},
-			},
-			Config: c,
-			ConfigStateChecks: []statecheck.StateCheck{
-				sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-			},
-		}
-		if i == len(sdkv2Configs)-1 {
-			step.ConfigStateChecks = append(step.ConfigStateChecks,
-				sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
-				statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), sdkv2BinaryData),
-			)
-			step.Check = testAccCheckKubernetesSecretV1Data(secretV1Address, live)
-		}
-		steps = append(steps, step)
-	}
-	if noRefresh {
-		steps = append(steps, resource.TestStep{
-			ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-			Config:                   config,
-			PlanOnly:                 true,
-			ExpectNonEmptyPlan:       true,
-			ConfigPlanChecks: resource.ConfigPlanChecks{
-				PostApplyPreRefresh: []plancheck.PlanCheck{
-					plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-					testAccExpectSecretV1ChangedPaths(secretV1Address, changedPaths...),
-				},
-				PostApplyPostRefresh: []plancheck.PlanCheck{
-					plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-					testAccExpectSecretV1ChangedPaths(secretV1Address, changedPaths...),
-				},
-			},
-		})
-	}
-	steps = append(steps, resource.TestStep{
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		Config:                   config,
-		ConfigPlanChecks: resource.ConfigPlanChecks{
-			PreApply: expectAction,
-		},
-		ConfigStateChecks: []statecheck.StateCheck{
-			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-			sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
-			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), frameworkBinaryData),
-		},
-		Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
-	})
-
-	testCase := resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
 		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
-		Steps:        steps,
-	}
-	if noRefresh {
-		testCase.AdditionalCLIOptions = &resource.AdditionalCLIOptions{
-			Plan: resource.PlanOptions{NoRefresh: true},
-		}
-	}
-	resource.ParallelTest(t, testCase)
+		Steps: []resource.TestStep{
+			// SDKv2 stores binary_data = {} as null.
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
+			},
+			// This build plans the configured {}: an update of binary_data alone, stored as {},
+			// with no write and the same object.
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), secretV1EmptyMap),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
+			},
+		},
+	})
 }
 
 // An immutable Secret whose binary_data was removed under 3.5.0 in the same apply that set
@@ -295,13 +249,64 @@ func testAccSecretV1MigrationBinaryDataShape(t *testing.T, noRefresh bool, sdkv2
 // _emptyDataMaps.
 func TestAccKubernetesSecretV1_UpgradeFromSDKV2_immutableBinaryDataRemoved(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccSecretV1MigrationBinaryDataShape(t, false,
-		[]string{
-			testAccKubernetesSecretV1Config_mutableWithBinaryData(name),
-			testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name),
-		}, secretV1EmptyMap,
-		testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name), knownvalue.Null(), map[string]string{"username": "admin"},
-		"binary_data")
+	config := testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name)
+	live := map[string]string{"username": "admin"}
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			// A mutable Secret with data and binary_data.
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: testAccKubernetesSecretV1Config_mutableWithBinaryData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			// binary_data removed and immutable set in one in-place update: SDKv2 stores {}.
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), secretV1EmptyMap),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+			// This build plans the configured null: an update of binary_data alone, stored as
+			// null, with no write and no replacement of the immutable Secret.
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+		},
+	})
 }
 
 // immutable = true: an upgrade that planned a data, binary_data or immutable difference would
@@ -760,10 +765,69 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_emptyValues(t *testing.
 func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_emptyDataMaps(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesSecretV1Config_emptyDataMaps(name)
-	testAccSecretV1MigrationBinaryDataShape(t, true,
-		[]string{config}, knownvalue.Null(),
-		config, secretV1EmptyMap, map[string]string{},
-		secretV1GenerateName, "binary_data")
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectUpdate := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, secretV1GenerateName, "binary_data"),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		Steps: []resource.TestStep{
+			// SDKv2 stores binary_data = {} as null.
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
+			},
+			// Both plans of this PlanOnly step compare the configuration with the upgraded
+			// state itself.
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, secretV1GenerateName, "binary_data"),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, secretV1GenerateName, "binary_data"),
+					},
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectUpdate,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), secretV1EmptyMap),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
+			},
+		},
+	})
 }
 
 // _UpgradeFromSDKV2_immutableBinaryDataRemoved without refresh: generate_name and binary_data
@@ -771,13 +835,84 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_emptyDataMaps(t *testin
 // Framework only: SDKv2 cannot pass it.
 func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_immutableBinaryDataRemoved(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccSecretV1MigrationBinaryDataShape(t, true,
-		[]string{
-			testAccKubernetesSecretV1Config_mutableWithBinaryData(name),
-			testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name),
-		}, secretV1EmptyMap,
-		testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name), knownvalue.Null(), map[string]string{"username": "admin"},
-		secretV1GenerateName, "binary_data")
+	config := testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name)
+	live := map[string]string{"username": "admin"}
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectUpdate := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address, secretV1GenerateName, "binary_data"),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		Steps: []resource.TestStep{
+			// A mutable Secret with data and binary_data.
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: testAccKubernetesSecretV1Config_mutableWithBinaryData(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+			},
+			// binary_data removed and immutable set in one in-place update: SDKv2 stores {}.
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), secretV1EmptyMap),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+			// Both plans of this PlanOnly step compare the configuration with the upgraded
+			// state itself.
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, secretV1GenerateName, "binary_data"),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, secretV1GenerateName, "binary_data"),
+					},
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectUpdate,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+			},
+		},
+	})
 }
 
 func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_binaryDataOnly(t *testing.T) {

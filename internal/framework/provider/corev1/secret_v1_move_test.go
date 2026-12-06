@@ -372,16 +372,38 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesU
 	})
 }
 
-// After moving a generate_name object, an update must keep id and metadata.name known in the
-// plan, and must not replace the object.
+// After moving a generate_name object, the move and the next update must plan id and
+// metadata.name known and equal to the name SDKv2 generated (not just any name with the
+// prefix), and must not replace the object.
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
 	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
 	updatedConfig := testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix)
-	nameMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^" + prefix))
-	idMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^default/" + prefix))
+	namePattern := regexp.MustCompile("^" + prefix)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	// The name the SDKv2 release generated, captured in the first step: the planned name and
+	// id after the move must be exactly that object's, not any name with the prefix.
+	var storedName string
+	isStoredName := knownvalue.StringFunc(func(v string) error {
+		if storedName == "" || v != storedName {
+			return fmt.Errorf("name is not the one the SDKv2 release generated")
+		}
+		return nil
+	})
+	isStoredID := knownvalue.StringFunc(func(v string) error {
+		if storedName == "" || v != "default/"+storedName {
+			return fmt.Errorf("id is not default/<the name the SDKv2 release generated>")
+		}
+		return nil
+	})
+	captureName := func(s *terraform.State) error {
+		storedName = s.RootModule().Resources[secretAliasAddress].Primary.Attributes["metadata.0.name"]
+		if !namePattern.MatchString(storedName) {
+			return fmt.Errorf("generated name %q does not start with %q", storedName, prefix)
+		}
+		return nil
+	}
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
@@ -399,7 +421,10 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 				},
 				Config: sourceConfig,
 				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
-				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+					captureName,
+				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 				},
@@ -410,6 +435,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), isStoredID),
+						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, isStoredName),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -422,8 +449,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), idMatchesPrefix),
-						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, nameMatchesPrefix),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), isStoredID),
+						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, isStoredName),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -438,6 +465,93 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 						"raw.bin":   "\x01\x02\x03",
 						"extra.bin": "hello",
 					}),
+				),
+			},
+		},
+	})
+}
+
+// A kubernetes_secret in a namespace other than "default", moved to kubernetes_secret_v1: the
+// move plans nothing, keeps the object (same uid) and keeps the namespace in id, metadata and
+// identity. A label update then reaches that same object in that namespace. A mover that
+// assumed "default" would plan a different object.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_namespacedUpdate(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_namespaced(name, namespace)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_namespaced(name, namespace))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	identity := map[string]knownvalue.Check{
+		"namespace":   knownvalue.StringExact(namespace),
+		"name":        knownvalue.StringExact(name),
+		"api_version": knownvalue.StringExact("v1"),
+		"kind":        knownvalue.StringExact("Secret"),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		// The identity checks need Terraform 1.12.
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				PreConfig: func() { testAccKubernetesSecretV1Namespace(t, namespace) },
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: secretV1SDKv2ProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+					resource.TestCheckResourceAttr(secretAliasAddress, "id", namespace+"/"+name),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+						testAccExpectSecretV1ChangedPaths(secretV1Address),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), knownvalue.StringExact(namespace+"/"+name)),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectIdentity(secretV1Address, identity),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "id", namespace+"/"+name),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.namespace", namespace),
+				),
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccKubernetesSecretV1Config_namespacedWithLabel(name, namespace),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "metadata.0.labels"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectIdentity(secretV1Address, identity),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1Address, "id", namespace+"/"+name),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.app", "mig"),
+					testAccCheckKubernetesSecretV1StateMatchesLive(secretV1Address),
+					testAccCheckKubernetesSecretV1LiveMetadataExact(namespace, name, map[string]string{"app": "mig"}, map[string]string{}),
+					testAccCheckKubernetesSecretV1DataByName(namespace, name, map[string]string{"username": "admin"}),
 				),
 			},
 		},
@@ -569,16 +683,38 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeGener
 }
 
 // State 2.37.1 wrote has no identity. After the move, the first update must stay in place
-// with id and metadata.name known in the plan, and must leave the kubernetes_secret_v1
-// identity in state (visible from Terraform 1.12).
+// with id and metadata.name known in the plan and equal to the name SDKv2 generated, and must
+// leave the kubernetes_secret_v1 identity with that exact name in state (visible from
+// Terraform 1.12).
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameUpdate(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
 	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
 	updatedConfig := testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix)
-	nameMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^" + prefix))
-	idMatchesPrefix := knownvalue.StringRegexp(regexp.MustCompile("^default/" + prefix))
+	namePattern := regexp.MustCompile("^" + prefix)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	// The name the SDKv2 release generated, captured in the first step: the planned name and
+	// id after the move must be exactly that object's, not any name with the prefix.
+	var storedName string
+	isStoredName := knownvalue.StringFunc(func(v string) error {
+		if storedName == "" || v != storedName {
+			return fmt.Errorf("name is not the one the SDKv2 release generated")
+		}
+		return nil
+	})
+	isStoredID := knownvalue.StringFunc(func(v string) error {
+		if storedName == "" || v != "default/"+storedName {
+			return fmt.Errorf("id is not default/<the name the SDKv2 release generated>")
+		}
+		return nil
+	})
+	captureName := func(s *terraform.State) error {
+		storedName = s.RootModule().Resources[secretAliasAddress].Primary.Attributes["metadata.0.name"]
+		if !namePattern.MatchString(storedName) {
+			return fmt.Errorf("generated name %q does not start with %q", storedName, prefix)
+		}
+		return nil
+	}
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
@@ -596,7 +732,10 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 				},
 				Config: sourceConfig,
 				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
-				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+					captureName,
+				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
 				},
@@ -607,6 +746,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), isStoredID),
+						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, isStoredName),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -619,14 +760,14 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), idMatchesPrefix),
-						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, nameMatchesPrefix),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("id"), isStoredID),
+						plancheck.ExpectKnownValue(secretV1Address, secretV1NamePath, isStoredName),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
 					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("namespace"), knownvalue.StringExact("default")),
-					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("name"), nameMatchesPrefix),
+					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("name"), isStoredName),
 					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("api_version"), knownvalue.StringExact("v1")),
 					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("kind"), knownvalue.StringExact("Secret")),
 				},
@@ -806,6 +947,20 @@ func testAccKubernetesSecretConfig_immutableBinaryDataRemoved(name string) strin
   immutable = true
 }
 `, name)
+}
+
+func testAccKubernetesSecretConfig_namespaced(name, namespace string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  metadata {
+    name      = %q
+    namespace = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name, namespace)
 }
 
 func testAccKubernetesSecretConfig_writeOnly(name string) string {

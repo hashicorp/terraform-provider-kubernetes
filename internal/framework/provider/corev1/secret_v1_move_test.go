@@ -6,6 +6,7 @@ package corev1_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"regexp"
 	"testing"
 
@@ -628,13 +629,26 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_namespacedUpdate(t *test
 	})
 }
 
-// The SDKv2 alias state written by 3.5.0 has an identity; after the move the identity must be
-// the kubernetes_secret_v1 one. Identity is visible in state only from Terraform 1.12.
-func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
-	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+// testAccSecretV1MoveStateIdentity applies a kubernetes_secret under the given SDKv2 release
+// and moves it to kubernetes_secret_v1. The move itself must give the moved state the
+// kubernetes_secret_v1 identity: the plan without refresh, which shows the moved state before
+// Read sees it, must carry that identity as its prior identity. A refreshing plan cannot show
+// this, because Read sets the identity again. After the apply the identity in state is the
+// same. Identity is visible in plans and state only from Terraform 1.12.
+func testAccSecretV1MoveStateIdentity(t *testing.T, sdkv2Version, name string) {
+	t.Helper()
+
 	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
 	baseConfig := testAccKubernetesSecretV1Config_requiredOnly(name)
 	targetConfig := testAccSecretV1MoveTarget(baseConfig)
+	identity := map[string]string{
+		"namespace":   "default",
+		"name":        name,
+		"api_version": "v1",
+		"kind":        "Secret",
+	}
+	noRefreshPlan := append(testAccSecretV1MoveMarksOnlyUpdate(),
+		testAccExpectSecretV1PriorIdentity(secretV1Address, identity))
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
@@ -646,13 +660,28 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
 			{
 				ExternalProviders: map[string]resource.ExternalProvider{
 					"kubernetes": {
-						VersionConstraint: secretV1SDKv2ProviderVersion,
+						VersionConstraint: sdkv2Version,
 						Source:            "hashicorp/kubernetes",
 					},
 				},
 				Config: sourceConfig,
 				// Fallback cleanup by uid (after CheckDestroy) in case the move fails.
 				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+			},
+			// The move, planned without applying it. See secretV1EmptyRefreshPlan for the
+			// expected error.
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       true,
+				ExpectError:              secretV1EmptyRefreshPlan,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: noRefreshPlan,
+					PostApplyPostRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+					},
+				},
 			},
 			{
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
@@ -673,6 +702,47 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
 			},
 		},
 	})
+}
+
+// testAccExpectSecretV1PriorIdentity checks the identity a planned change starts from (the
+// plan's before_identity): exactly the given attributes. Terraform before 1.12 writes no
+// identity into the plan, so callers skip those versions.
+func testAccExpectSecretV1PriorIdentity(address string, want map[string]string) plancheck.PlanCheck {
+	return secretV1PriorIdentityCheck{address: address, want: want}
+}
+
+type secretV1PriorIdentityCheck struct {
+	address string
+	want    map[string]string
+}
+
+func (c secretV1PriorIdentityCheck) CheckPlan(_ context.Context, req plancheck.CheckPlanRequest, resp *plancheck.CheckPlanResponse) {
+	for _, rc := range req.Plan.ResourceChanges {
+		if rc.Address != c.address || rc.Change == nil {
+			continue
+		}
+		got, ok := rc.Change.BeforeIdentity.(map[string]any)
+		if !ok {
+			resp.Error = fmt.Errorf("%s: the plan has no prior identity (before_identity = %v)", c.address, rc.Change.BeforeIdentity)
+			return
+		}
+		want := map[string]any{}
+		for k, v := range c.want {
+			want[k] = v
+		}
+		if !reflect.DeepEqual(got, want) {
+			resp.Error = fmt.Errorf("%s: prior identity %v, want %v", c.address, got, want)
+		}
+		return
+	}
+	resp.Error = fmt.Errorf("%s: not in the plan", c.address)
+}
+
+// The SDKv2 alias state written by 3.5.0 has an identity; after the move the identity must be
+// the kubernetes_secret_v1 one.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	testAccSecretV1MoveStateIdentity(t, secretV1SDKv2ProviderVersion, name)
 }
 
 // MoveState must accept only kubernetes_secret. A move from any other type is refused, rather
@@ -755,6 +825,13 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeGener
 	baseConfig := testAccKubernetesSecretV1Config_completeGenerateName(prefix)
 	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
+}
+
+// State 2.37.1 wrote has no identity (and no source identity reaches the mover); the move
+// itself must build the kubernetes_secret_v1 identity.
+func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_identity(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	testAccSecretV1MoveStateIdentity(t, secretV1SDKv2PreIdentityProviderVersion, name)
 }
 
 // State 2.37.1 wrote has no identity. After the move, the first update must stay in place

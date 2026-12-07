@@ -56,7 +56,7 @@ func (r *HTTPRouteResource) Schema(ctx context.Context, _ resource.SchemaRequest
 			},
 			"spec": httpRouteSpecSchema(),
 			"status": schema.ObjectAttribute{
-				Computed: true, AttributeTypes: httpRouteStatusTypes,
+				Computed: true, AttributeTypes: gatewayRouteStatusTypes,
 				Description: "Controller-reported parent references and conditions from the last observed HTTPRoute status.",
 			},
 		},

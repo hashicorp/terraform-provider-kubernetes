@@ -29,7 +29,7 @@ func (m *httpRouteModel) afterWrite(ctx context.Context, object *gatewayv1.HTTPR
 	m.Metadata[0].UID = types.StringValue(string(object.UID))
 	m.Metadata[0].ResourceVersion = types.StringValue(object.ResourceVersion)
 	m.Metadata[0].Generation = types.Int64Value(object.Generation)
-	status, diags := flattenHTTPRouteStatus(ctx, object.Status)
+	status, diags := flattenGatewayRouteStatus(ctx, object.Status.RouteStatus)
 	m.Status = status
 	return diags
 }
@@ -126,7 +126,7 @@ func (r *HTTPRouteResource) Read(ctx context.Context, req resource.ReadRequest, 
 	spec, diags := flattenHTTPRouteSpec(ctx, object.Spec, state.Spec)
 	state.Spec = &spec
 	resp.Diagnostics.Append(diags...)
-	state.Status, diags = flattenHTTPRouteStatus(ctx, object.Status)
+	state.Status, diags = flattenGatewayRouteStatus(ctx, object.Status.RouteStatus)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return

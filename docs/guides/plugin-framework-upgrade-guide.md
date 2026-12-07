@@ -42,6 +42,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
 | Resource | `kubernetes_config_map_v1` | v3.7.0 | [ConfigMap resource](#resource-kubernetes_config_map_v1) |
+| Resource | `kubernetes_api_service_v1` | v3.7.0 | [APIService resource](#resource-kubernetes_api_service_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -201,6 +202,7 @@ moved {
 
 Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
 
+
 ## Resource: kubernetes_limit_range_v1
 
 - **Empty maps:** For `labels`, `annotations` or a limit map such as `min` or `max_limit_request_ratio`, the first plan may show `null` to `{}` when you explicitly configure `{}`, or `{}` to `null` when you omit the map and SDKv2 stored it as `{}` after a refresh. Both are one-time, in-place changes to Terraform state; the LimitRange is not modified. An import followed by a plan can show the same update for `{}` maps.
@@ -254,6 +256,29 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty maps. Verify that the plan does not replace the Config Map. See the [ConfigMap resource reference](../resources/config_map_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_api_service_v1
+
+- **Existing state:** Upgrading `kubernetes_api_service_v1` does not require re-importing objects or manually editing state. Configuration syntax and state paths such as `spec[0].service[0].port` are unchanged, and an omitted `ca_bundle` is still stored as `""`.
+- **Service changes:** As before, adding or removing the `spec.service` block replaces the API service, and changing its `name`, `namespace` or `port` updates it in place.
+- **Empty metadata maps:** Explicit `labels = {}` or `annotations = {}` can require a one-time in-place update from SDKv2's `null`. It changes only Terraform state and does not replace the API service.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for an API service configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the API service, and applying it does not modify the Kubernetes object.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the API service name. Identity imports are new and require Terraform 1.12 or later.
+
+### Moving from kubernetes_api_service
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_api_service` resource to `kubernetes_api_service_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_api_service.example
+  to   = kubernetes_api_service_v1.example
+}
+```
+
+Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the API service. See the [APIService resource reference](../resources/api_service_v1.md#metadata-and-upgrades) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

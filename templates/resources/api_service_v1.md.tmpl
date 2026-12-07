@@ -9,11 +9,37 @@ description: |-
 
 {{ .Description }}
 
+Exactly one `metadata` block and exactly one `spec` block are required. Adding or removing
+`spec.service` replaces the API service; changing its `name`, `namespace` or `port` updates
+it in place.
+
 {{ .SchemaMarkdown }}
 
 ## Example Usage
 
 {{tffile "examples/resources/api_service_v1/example_1.tf"}}
+
+## Metadata and upgrades
+
+Set either `name` or `generate_name` in `metadata`, not both. Label and annotation
+values must be non-null strings; omit an entry to remove it.
+
+Upgrading SDKv2 state preserves the API service. If configuration explicitly sets
+`labels = {}` or `annotations = {}`, the first plan may show a one-time in-place update
+because SDKv2 stored empty maps as null. The API service is not replaced.
+
+With Terraform 1.8 or later, migrate the deprecated resource name without recreating
+the API service:
+
+```terraform
+moved {
+  from = kubernetes_api_service.example
+  to   = kubernetes_api_service_v1.example
+}
+```
+
+Change the corresponding resource declaration to `kubernetes_api_service_v1` and
+retain its configuration.
 
 ## Import
 
@@ -21,4 +47,17 @@ API service can be imported using its name, e.g.
 
 ```
 $ terraform import kubernetes_api_service_v1.example v1.terraform-name.k8s.io
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_api_service_v1.example
+  identity = {
+    api_version = "apiregistration.k8s.io/v1"
+    kind        = "APIService"
+    name        = "v1.terraform-name.k8s.io"
+  }
+}
 ```

@@ -249,9 +249,36 @@ func (m secretDataPlanModifier) PlanModifyMap(ctx context.Context, req planmodif
 
 	suppress, diags := secretWriteOnlyRevisionSet(ctx, req.Config, req.State)
 	resp.Diagnostics.Append(diags...)
-	if suppress {
+	if !suppress || resp.Diagnostics.HasError() {
+		return
+	}
+	replaced, diags := secretImmutableDataChanged(ctx, req.State, req.ConfigValue, req.StateValue)
+	resp.Diagnostics.Append(diags...)
+	if !replaced {
 		resp.PlanValue = req.StateValue
 	}
+}
+
+// secretImmutableDataChanged reports whether SDKv2's CustomizeDiff replaced the Secret for a
+// data or binary_data change: immutable is true in state and the new value differs from the
+// stored one as d.HasChange saw it (null and {} are equal, null values are ignored, an unknown
+// value is a change). That HasChange reads the configuration, not the diff, so SDKv2 replaced
+// the Secret even for a data change its DiffSuppressFunc hid while a write-only revision is set.
+func secretImmutableDataChanged(ctx context.Context, state tfsdk.State, newValue, stateValue types.Map) (bool, diag.Diagnostics) {
+	var immutable types.Bool
+	diags := state.GetAttribute(ctx, path.Root("immutable"), &immutable)
+	if diags.HasError() || !immutable.ValueBool() {
+		return false, diags
+	}
+	if newValue.IsUnknown() {
+		return true, diags
+	}
+	for _, v := range newValue.Elements() {
+		if v.IsUnknown() {
+			return true, diags
+		}
+	}
+	return !secretStringMapsEqual(newValue, stateValue), diags
 }
 
 // secretWORevisionPlanModifier plans data_wo_revision and binary_data_wo_revision as SDKv2
@@ -335,43 +362,27 @@ func secretDataWORemovalEmptiesData(ctx context.Context, config tfsdk.Config, st
 }
 
 // secretRequiresReplaceIfImmutableMap ports SDKv2's CustomizeDiff for data and binary_data:
-// while immutable is true in state, a change replaces the Secret.
+// while immutable is true in state, a change replaces the Secret (secretImmutableDataChanged).
 //
 // SDKv2's HasChange sees no change between null and an empty map (its type system has no
-// difference between them), so neither does this; the framework still plans the state-only
-// update between them, but never a replacement.
+// difference between them), nor for a null value inside the map (its shim drops the key), so
+// neither does this; the framework still plans the state-only update between them, but never
+// a replacement.
 //
-// For data, HasChange also saw no change where SDKv2 had no data diff at all, which
-// sdkv2DataNotDiffed covers: an omitted data (Optional+Computed is not diffed when it is not
-// configured), and a configured data while a write-only revision is set (DiffSuppressFunc).
-// In both the framework may still plan a data change (see secretDataPlanModifier), and that
-// must not replace the Secret.
-func secretRequiresReplaceIfImmutableMap(sdkv2DataNotDiffed bool) planmodifier.Map {
+// For data, HasChange also saw no change for an omitted data (Optional+Computed is not diffed
+// when it is not configured, so it reads the stored value), which configuredOnly covers; the
+// framework may still plan a data change there (see secretDataPlanModifier), and that must not
+// replace the Secret. A configured data is compared even while a write-only revision is set:
+// SDKv2's HasChange read the configuration, not the diff its DiffSuppressFunc had hidden.
+func secretRequiresReplaceIfImmutableMap(configuredOnly bool) planmodifier.Map {
 	return mapplanmodifier.RequiresReplaceIf(
 		func(ctx context.Context, req planmodifier.MapRequest, resp *mapplanmodifier.RequiresReplaceIfFuncResponse) {
-			// Elements is empty for null and for unknown; only a known plan can be empty.
-			planEmpty := !req.PlanValue.IsUnknown() && len(req.PlanValue.Elements()) == 0
-			if planEmpty && len(req.StateValue.Elements()) == 0 {
+			if configuredOnly && req.ConfigValue.IsNull() {
 				return
 			}
-
-			if sdkv2DataNotDiffed {
-				if req.ConfigValue.IsNull() {
-					return
-				}
-				suppressed, diags := secretWriteOnlyRevisionSet(ctx, req.Config, req.State)
-				resp.Diagnostics.Append(diags...)
-				if suppressed || resp.Diagnostics.HasError() {
-					return
-				}
-			}
-
-			var immutable types.Bool
-			resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("immutable"), &immutable)...)
-			if resp.Diagnostics.HasError() {
-				return
-			}
-			resp.RequiresReplace = immutable.ValueBool()
+			replace, diags := secretImmutableDataChanged(ctx, req.State, req.PlanValue, req.StateValue)
+			resp.Diagnostics.Append(diags...)
+			resp.RequiresReplace = replace && !resp.Diagnostics.HasError()
 		},
 		secretImmutableRequiresReplaceDescription,
 		secretImmutableRequiresReplaceDescription,

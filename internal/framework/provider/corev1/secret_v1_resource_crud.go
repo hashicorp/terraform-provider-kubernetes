@@ -106,6 +106,10 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 			if plan.Data.IsUnknown() {
 				plan.Data = types.MapNull(types.StringType)
 			}
+			// SDKv2 returned before its Read, so its state kept the server-assigned uid and
+			// resource_version empty, as they were planned (unknown).
+			plan.Metadata[0].UID = types.StringValue("")
+			plan.Metadata[0].ResourceVersion = types.StringValue("")
 			r.setCreateState(ctx, resp, plan)
 			// SDKv2 appends the Secret's last warning events. Its context has expired by
 			// now, so in practice the lookup fails and SDKv2 reported that error instead.
@@ -228,9 +232,9 @@ func (r *SecretV1) Read(ctx context.Context, req resource.ReadRequest, resp *res
 
 // Update implements [resource.Resource].
 //
-// The JSON Patch holds what SDKv2's Update sent (secretV1PatchOps). When that is nothing, no
-// PATCH is sent and the Secret is read instead. State is the plan with the server-assigned
-// values filled in.
+// The JSON Patch holds what SDKv2's Update sent (secretV1PatchOps). When that is nothing and
+// SDKv2 would not have run its Update at all, no PATCH is sent and the Secret is read instead.
+// State is the plan with the server-assigned values filled in.
 func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state, config SecretV1Model
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -277,10 +281,10 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	})
 
 	var out *v1.Secret
-	if len(ops) == 0 {
-		// Nothing changes in the Secret (timeouts, wait_for_service_account_token, null
-		// against {}, generate_name "" against null): read it instead of sending an empty
-		// PATCH, which would still need patch permission.
+	if len(ops) == 0 && !secretWaitForTokenChanged(state, plan) {
+		// Nothing changes in the Secret, and SDKv2 planned no update either (timeouts, null
+		// against {}, generate_name "" against null): read it instead of sending a PATCH that
+		// SDKv2 never sent.
 		out, err = conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			// SDKv2 reads the Secret after its Update too; its message is the summary.
@@ -288,6 +292,9 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 			return
 		}
 	} else {
+		// A change of wait_for_service_account_token alone is an update SDKv2 planned too: its
+		// Update then sent a PATCH with no operations ("[]"), which changes nothing in the
+		// Secret. It is sent the same way here.
 		patch, err := ops.MarshalJSON()
 		if err != nil {
 			resp.Diagnostics.AddError("failed to marshal patch", fmt.Sprintf("Failed to marshal update operations: %s", err))
@@ -496,6 +503,13 @@ func secretV1RevisionSet(m SecretV1Model) bool {
 // removed).
 func secretRevisionChanged(state, plan types.Int64) bool {
 	return state.ValueInt64() != plan.ValueInt64()
+}
+
+// secretWaitForTokenChanged is SDKv2's d.HasChange("wait_for_service_account_token"): SDKv2
+// reads a null (an SDKv2 import never sets it) as false. SDKv2 planned an update for such a
+// change and its Update always sent a PATCH, even one with no operations.
+func secretWaitForTokenChanged(state, plan SecretV1Model) bool {
+	return state.WaitForServiceAccountToken.ValueBool() != plan.WaitForServiceAccountToken.ValueBool()
 }
 
 // secretV1Identity is the resource identity of the Secret namespace/name.

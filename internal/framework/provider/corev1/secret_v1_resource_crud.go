@@ -6,16 +6,388 @@ package corev1
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 )
+
+// secretDefaultCreateTimeout is SDKv2's `Create: schema.DefaultTimeout(1 * time.Minute)`.
+const secretDefaultCreateTimeout = time.Minute
+
+// Create implements [resource.Resource].
+//
+// State is the plan with the server-assigned values filled in (guide §2.3). The one
+// user-facing exception is an omitted data (unknown in the plan): it takes what SDKv2's Read
+// stored, from the Secret after the service-account token wait.
+func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan, config SecretV1Model
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	// The write-only maps are only in the configuration.
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if len(plan.Metadata) != 1 {
+		resp.Diagnostics.AddError("invalid metadata", fmt.Sprintf("Expected exactly 1 metadata block, got %d.", len(plan.Metadata)))
+		return
+	}
+
+	createTimeout, diags := plan.Timeouts.Create(ctx, secretDefaultCreateTimeout)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// SDKv2 runs the whole Create, the POST included, under the create timeout.
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
+
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("kubernetes client error", err.Error())
+		return
+	}
+
+	secret, diags := expandSecretV1(ctx, plan, config.DataWO, config.BinaryDataWO)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	tflog.Info(ctx, "Creating new secret", map[string]any{"namespace": secret.Namespace, "name": secret.Name, "generate_name": secret.GenerateName})
+	out, err := conn.CoreV1().Secrets(secret.Namespace).Create(ctx, secret, metav1.CreateOptions{})
+	if err != nil {
+		// The API's message is the summary, as in SDKv2 (diag.FromErr): Terraform prints a
+		// summary as it is and word-wraps the detail, so messages stay searchable.
+		resp.Diagnostics.AddError(err.Error(), "Failed to create the Secret.")
+		return
+	}
+
+	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
+
+	latest := out
+	if out.Type == v1.SecretTypeServiceAccountToken && plan.WaitForServiceAccountToken.ValueBool() {
+		tflog.Debug(ctx, "Waiting for secret service account token to be created")
+
+		// The SDKv2 retry helper is reused on purpose, so the token wait polls, backs off and
+		// times out exactly as SDKv2's Create did.
+		err = retry.RetryContext(ctx, createTimeout, func() *retry.RetryError {
+			got, err := conn.CoreV1().Secrets(out.Namespace).Get(ctx, out.Name, metav1.GetOptions{})
+			if err != nil {
+				return retry.NonRetryableError(err)
+			}
+			if _, ok := got.Data["token"]; ok {
+				tflog.Info(ctx, "Secret service account token created")
+				latest = got
+				return nil
+			}
+			return retry.RetryableError(fmt.Errorf("Waiting for secret %q to create service account token", plan.ID.ValueString()))
+		})
+		if err != nil {
+			// The Secret exists: keep it in state, as SDKv2 did (Terraform marks it
+			// tainted), so it is not orphaned. SDKv2 never read it, so data stays null
+			// where it was not configured.
+			if plan.Data.IsUnknown() {
+				plan.Data = types.MapNull(types.StringType)
+			}
+			r.setCreateState(ctx, resp, plan)
+			// SDKv2 appends the Secret's last warning events. Its context has expired by
+			// now, so in practice the lookup fails and SDKv2 reported that error instead.
+			lastWarnings, wErr := kubernetes.GetLastWarningsForObject(ctx, conn, out.ObjectMeta, secretKind, 3)
+			// The messages are the summary, as in SDKv2 (see the POST error above).
+			if wErr != nil {
+				resp.Diagnostics.AddError(wErr.Error(), "Failed to wait for the service account token.")
+				return
+			}
+			resp.Diagnostics.AddError(fmt.Sprintf("%s%s", err, kubernetes.StringifyEvents(lastWarnings)), "Failed to wait for the service account token.")
+			return
+		}
+	}
+
+	if plan.Data.IsUnknown() {
+		// data omitted: what SDKv2's Read stored (the Secret's keys that are not in
+		// binary_data, or null while a write-only revision is set).
+		read := plan
+		metaFilters := meta.(kubernetes.MetadataFilters)
+		resp.Diagnostics.Append(flattenSecretV1(ctx, latest, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
+		plan.Data = read.Data
+		if resp.Diagnostics.HasError() {
+			// Keep the Secret in state; data cannot stay unknown there.
+			plan.Data = types.MapNull(types.StringType)
+		}
+	}
+	// After the token wait the token controller has written the Secret, so its metadata is
+	// newer than the POST response's.
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], latest.ObjectMeta)
+
+	r.setCreateState(ctx, resp, plan)
+}
+
+// setCreateState stores the state and identity of a Secret that Create has made, and records
+// in private state whether data in state was never written (see secretDataUnwrittenKey).
+func (r *SecretV1) setCreateState(ctx context.Context, resp *resource.CreateResponse, plan SecretV1Model) {
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	namespace, name := plan.Metadata[0].Namespace.ValueString(), plan.Metadata[0].Name.ValueString()
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(namespace, name))...)
+	unwritten := secretDataUnwrittenAfterApply(false, types.MapNull(types.StringType), plan)
+	resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, unwritten)...)
+}
+
+// Read implements [resource.Resource].
+func (r *SecretV1) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state SecretV1Model
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// IdParts checks separators, but permits an empty namespace or name.
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
+		return
+	}
+
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("kubernetes client error", err.Error())
+		return
+	}
+
+	tflog.Info(ctx, "Reading secret", map[string]any{"namespace": namespace, "name": name})
+	secret, err := conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// The framework requires an identity even when Read removes the resource.
+			// Terraform before 1.12 sends none (null), and state upgraded from a release
+			// without identity carries an all-null one; the framework rejects both.
+			if resp.Identity != nil && resp.Identity.Raw.IsFullyNull() {
+				resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(namespace, name))...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+			}
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		// SDKv2's message, as the summary (see Create).
+		resp.Diagnostics.AddError(err.Error(), "Failed to read the Secret.")
+		return
+	}
+
+	metaFilters := meta.(kubernetes.MetadataFilters)
+	resp.Diagnostics.Append(flattenSecretV1(ctx, secret, &state, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	state.ID = types.StringValue(kubernetes.BuildId(secret.ObjectMeta))
+
+	// SDKv2's Read never sets wait_for_service_account_token, so an import (here, or SDKv2
+	// state from one) holds null. SDKv2's diff saw no change between that null and a
+	// configured false: an import whose only difference is wait_for_service_account_token =
+	// false planned nothing (TestAccKubernetesSecretV1_importBlock passes on SDKv2). A
+	// framework plan must equal a non-null configuration, so with null kept here that import
+	// would plan an update. Storing false keeps it a no-op; an omitted argument still plans
+	// the default true, as with SDKv2. Only when the import plan changes something else did
+	// SDKv2 also list null -> false (recorded); the framework does not (allowlist request).
+	if state.WaitForServiceAccountToken.IsNull() {
+		state.WaitForServiceAccountToken = types.BoolValue(false)
+	}
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(secret.Namespace, secret.Name))...)
+
+	// With no write-only revision above 0, data was just refreshed from the Secret, so it
+	// is no longer data that was never written.
+	if !secretV1RevisionSet(state) {
+		unwritten, diags := secretDataUnwritten(ctx, req.Private)
+		resp.Diagnostics.Append(diags...)
+		if unwritten {
+			resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, false)...)
+		}
+	}
+}
+
+// Update implements [resource.Resource].
+//
+// The JSON Patch holds what SDKv2's Update sent (secretV1PatchOps). When that is nothing, no
+// PATCH is sent and the Secret is read instead. State is the plan with the server-assigned
+// values filled in.
+func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state, config SecretV1Model
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	// The write-only maps are only in the configuration.
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if len(plan.Metadata) != 1 || len(state.Metadata) != 1 {
+		resp.Diagnostics.AddError("invalid metadata",
+			fmt.Sprintf("Expected exactly 1 metadata block in the plan and in state, got %d and %d.", len(plan.Metadata), len(state.Metadata)))
+		return
+	}
+
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("invalid resource ID", err.Error())
+		return
+	}
+
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("kubernetes client error", err.Error())
+		return
+	}
+
+	dataSuppressed, diags := secretWriteOnlyRevisionSet(ctx, req.Config, req.State)
+	resp.Diagnostics.Append(diags...)
+	stateDataUnwritten, diags := secretDataUnwritten(ctx, req.Private)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	ops := secretV1PatchOps(secretV1PatchInput{
+		State:              state,
+		Plan:               plan,
+		DataWO:             config.DataWO,
+		BinaryDataWO:       config.BinaryDataWO,
+		DataSuppressed:     dataSuppressed,
+		StateDataUnwritten: stateDataUnwritten,
+	})
+
+	var out *v1.Secret
+	if len(ops) == 0 {
+		// Nothing changes in the Secret (timeouts, wait_for_service_account_token, null
+		// against {}, generate_name "" against null): read it instead of sending an empty
+		// PATCH, which would still need patch permission.
+		out, err = conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			// SDKv2 reads the Secret after its Update too; its message is the summary.
+			resp.Diagnostics.AddError(err.Error(), "Failed to read the Secret.")
+			return
+		}
+	} else {
+		patch, err := ops.MarshalJSON()
+		if err != nil {
+			resp.Diagnostics.AddError("failed to marshal patch", fmt.Sprintf("Failed to marshal update operations: %s", err))
+			return
+		}
+		tflog.Info(ctx, "Updating secret", map[string]any{"namespace": namespace, "name": name})
+		out, err = conn.CoreV1().Secrets(namespace).Patch(ctx, name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
+		if err != nil {
+			// SDKv2's message, as the summary (see Create).
+			resp.Diagnostics.AddError(fmt.Sprintf("Failed to update secret: %s", err), "Failed to update the Secret.")
+			// SDKv2 keeps the planned values in state when its Update fails (it is not
+			// partial), so the same configuration plans nothing more, for example a
+			// write-only revision whose write an immutable Secret refused. The values only
+			// the API knows stay as they were.
+			failed := plan
+			failed.Metadata = []common.NamespacedMetadataModel{plan.Metadata[0]}
+			secretKeepPriorWhereUnknown(&failed, state)
+			resp.Diagnostics.Append(resp.State.Set(ctx, &failed)...)
+			unwritten := secretDataUnwrittenAfterApply(stateDataUnwritten, state.Data, failed)
+			resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, unwritten)...)
+			return
+		}
+	}
+
+	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
+	if plan.Data.IsUnknown() {
+		// Not planned by secretDataPlanModifier, which always plans a known data on update;
+		// kept so that state can never hold an unknown.
+		read := plan
+		metaFilters := meta.(kubernetes.MetadataFilters)
+		resp.Diagnostics.Append(flattenSecretV1(ctx, out, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		plan.Data = read.Data
+	}
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(out.Namespace, out.Name))...)
+	unwritten := secretDataUnwrittenAfterApply(stateDataUnwritten, state.Data, plan)
+	resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, unwritten)...)
+}
+
+// secretKeepPriorWhereUnknown sets the values of m that are unknown (the API would have set
+// them) to their prior value from state. m.Metadata must not share its array with the plan.
+func secretKeepPriorWhereUnknown(m *SecretV1Model, prior SecretV1Model) {
+	if m.ID.IsUnknown() {
+		m.ID = prior.ID
+	}
+	if m.Data.IsUnknown() {
+		m.Data = prior.Data
+	}
+	if len(m.Metadata) != 1 || len(prior.Metadata) != 1 {
+		return
+	}
+	metadata, priorMetadata := &m.Metadata[0], prior.Metadata[0]
+	if metadata.Name.IsUnknown() {
+		metadata.Name = priorMetadata.Name
+	}
+	if metadata.Namespace.IsUnknown() {
+		metadata.Namespace = priorMetadata.Namespace
+	}
+	if metadata.UID.IsUnknown() {
+		metadata.UID = priorMetadata.UID
+	}
+	if metadata.ResourceVersion.IsUnknown() {
+		metadata.ResourceVersion = priorMetadata.ResourceVersion
+	}
+	if metadata.Generation.IsUnknown() {
+		metadata.Generation = priorMetadata.Generation
+	}
+}
+
+// Delete implements [resource.Resource]. SDKv2 does not wait for the Secret to be gone.
+func (r *SecretV1) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state SecretV1Model
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("invalid resource ID", err.Error())
+		return
+	}
+
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("kubernetes client error", err.Error())
+		return
+	}
+
+	tflog.Info(ctx, "Deleting secret", map[string]any{"namespace": namespace, "name": name})
+	err = conn.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		// SDKv2's message, as the summary (see Create).
+		resp.Diagnostics.AddError(err.Error(), "Failed to delete the Secret.")
+	}
+}
 
 // secretDataUnwrittenKey is the private state key that records that data in state was never
 // written to the Secret.

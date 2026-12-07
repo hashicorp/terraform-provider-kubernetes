@@ -158,6 +158,48 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 	}
 }
 
+// ModifyPlan implements [resource.ResourceWithModifyPlan].
+//
+// It turns a plan that changes nothing into an empty plan, as SDKv2's diff was. The framework
+// marks every Computed attribute without a configuration value unknown (metadata
+// resource_version and generation here) as soon as the proposed state differs from the prior
+// state, before the attribute plan modifiers run. When those modifiers then plan the prior
+// value for everything (secretDataPlanModifier keeping data while a write-only revision is
+// set, for example a changed data next to binary_data_wo_revision), the unknowns would still
+// plan an update that SDKv2 never planned. So, when the plan equals the prior state apart from
+// those two unknowns, the prior state is planned.
+func (r *SecretV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to compare on create, and nothing to plan on destroy.
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var plan, state SecretV1Model
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || len(plan.Metadata) != 1 || len(state.Metadata) != 1 {
+		return
+	}
+
+	// Copy the metadata element: plan.Metadata shares its array with the request.
+	metadata := plan.Metadata[0]
+	if metadata.ResourceVersion.IsUnknown() {
+		metadata.ResourceVersion = state.Metadata[0].ResourceVersion
+	}
+	if metadata.Generation.IsUnknown() {
+		metadata.Generation = state.Metadata[0].Generation
+	}
+	plan.Metadata = []common.NamespacedMetadataModel{metadata}
+
+	candidate := tfsdk.Plan{Schema: req.Plan.Schema, Raw: req.Plan.Raw.Copy()}
+	if diags := candidate.Set(ctx, &plan); diags.HasError() {
+		return
+	}
+	if candidate.Raw.Equal(req.State.Raw) {
+		resp.Plan.Raw = req.State.Raw.Copy()
+	}
+}
+
 // secretDataPlanModifier plans data the way SDKv2 diffed it.
 //
 //   - data is Optional+Computed. SDKv2 never diffs a Computed attribute that is not in the

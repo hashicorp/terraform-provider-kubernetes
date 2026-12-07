@@ -10,6 +10,13 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
+var (
+	_ resource.Resource               = (*SecretV1)(nil) // compile-time check: SecretV1 must implement all interface methods
+	_ resource.ResourceWithConfigure  = (*SecretV1)(nil)
+	_ resource.ResourceWithIdentity   = (*SecretV1)(nil)
+	_ resource.ResourceWithModifyPlan = (*SecretV1)(nil)
+)
+
 const (
 	secretAPIVersion = "v1"
 	secretKind       = "Secret"
@@ -17,6 +24,10 @@ const (
 
 type SecretV1 struct {
 	SDKv2Meta func() any
+}
+
+func NewSecretV1() resource.Resource {
+	return &SecretV1{}
 }
 
 // Metadata implements [resource.Resource].

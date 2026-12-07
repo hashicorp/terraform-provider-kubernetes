@@ -9,7 +9,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
-	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -174,8 +173,14 @@ func (r *SecretV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReques
 		return
 	}
 
+	// This only ever narrows a plan to the prior state, so a plan that cannot be decoded into
+	// the model is left as it is, without an error: for example an unknown metadata block (a
+	// dynamic block whose for_each is known only at apply time), which the model's metadata
+	// slice cannot hold.
 	var plan, state SecretV1Model
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if diags := req.Plan.Get(ctx, &plan); diags.HasError() {
+		return
+	}
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() || len(plan.Metadata) != 1 || len(state.Metadata) != 1 {
 		return
@@ -205,10 +210,10 @@ func (r *SecretV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReques
 //   - data is Optional+Computed. SDKv2 never diffs a Computed attribute that is not in the
 //     configuration, so an omitted data keeps its prior value, null included. The framework
 //     would otherwise mark it unknown on every update.
-//   - One exception to that: when data is omitted and the plan removes data_wo_revision with no
-//     binary_data_wo_revision configured, SDKv2's Update rewrites the Secret's data from the
-//     (null) data_wo alone and its Read then stores the now empty data. A non-empty prior is
-//     therefore planned as {}, which is what SDKv2 stored; a null or empty prior is kept.
+//   - The exceptions are the applies after which SDKv2's Read stored a data that differs from
+//     the prior one (secretOmittedDataRefreshedByApply). SDKv2's legacy type system let it
+//     store that value although it planned the prior one; a framework provider must store what
+//     it planned, so data is planned unknown there and Update reads it from the Secret.
 //   - SDKv2's DiffSuppressFunc hides every data difference while data_wo_revision or
 //     binary_data_wo_revision is above 0 (see secretWriteOnlyRevisionSet). Terraform accepts
 //     the prior value in place of the configured one only when the prior value is not null, so
@@ -232,13 +237,11 @@ func (m secretDataPlanModifier) PlanModifyMap(ctx context.Context, req planmodif
 
 	if req.ConfigValue.IsNull() {
 		resp.PlanValue = req.StateValue
-		if len(req.StateValue.Elements()) == 0 {
-			return
-		}
-		emptied, diags := secretDataWORemovalEmptiesData(ctx, req.Config, req.State)
+		refreshed, diags := secretOmittedDataRefreshedByApply(ctx, req.Config, req.State, req.StateValue)
 		resp.Diagnostics.Append(diags...)
-		if emptied {
-			resp.PlanValue = types.MapValueMust(types.StringType, map[string]attr.Value{})
+		if refreshed && !resp.Diagnostics.HasError() {
+			// Update reads it back from the Secret (flattenSecretV1), as SDKv2's Read did.
+			resp.PlanValue = types.MapUnknown(types.StringType)
 		}
 		return
 	}
@@ -345,20 +348,56 @@ func secretWriteOnlyRevisionSet(ctx context.Context, config tfsdk.Config, state 
 	return false, diags
 }
 
-// secretDataWORemovalEmptiesData reports whether SDKv2 would empty data in the apply of this
-// plan: data_wo_revision is above 0 in state and removed from the configuration (so Update
-// takes its write-only branch and writes /data without any data key), and no
-// binary_data_wo_revision is configured (so Read no longer returns before refreshing data).
-// An unknown revision is not treated as removed.
-func secretDataWORemovalEmptiesData(ctx context.Context, config tfsdk.Config, state tfsdk.State) (bool, diag.Diagnostics) {
+// secretOmittedDataRefreshedByApply reports whether, with data omitted from the configuration,
+// SDKv2's Read at the end of this update stored a data that can differ from the prior one
+// (priorData). SDKv2's Read refreshes data only when no write-only revision is above 0 after
+// the apply, so nothing is reported while a configured revision is above 0 (or unknown, which
+// keeps the prior value as before). Otherwise:
+//
+//   - A revision above 0 in state is being removed. SDKv2's Update rewrote /data (from the
+//     write-only map, if still configured) and its Read then stored the Secret's keys, where
+//     state held data that Read had not refreshed while the revision was set.
+//   - binary_data changes and a binary_data key is in the prior data (a key moved from data to
+//     binary_data), or binary_data is unknown while the prior data is not empty. SDKv2's Read
+//     removed every binary_data key from data.
+func secretOmittedDataRefreshedByApply(ctx context.Context, config tfsdk.Config, state tfsdk.State, priorData types.Map) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	stored := secretGetRevision(ctx, state, "data_wo_revision", &diags)
-	configured := secretGetRevision(ctx, config, "data_wo_revision", &diags)
-	configuredBinary := secretGetRevision(ctx, config, "binary_data_wo_revision", &diags)
+	revisionStored := false
+	for _, attribute := range []string{"data_wo_revision", "binary_data_wo_revision"} {
+		configured := secretGetRevision(ctx, config, attribute, &diags)
+		stored := secretGetRevision(ctx, state, attribute, &diags)
+		if diags.HasError() || configured.IsUnknown() || configured.ValueInt64() > 0 {
+			return false, diags
+		}
+		revisionStored = revisionStored || stored.ValueInt64() > 0
+	}
+	if revisionStored {
+		return true, diags
+	}
+
+	prior := secretStringMap(priorData)
+	if len(prior) == 0 {
+		return false, diags
+	}
+	var configuredBinary, storedBinary types.Map
+	diags.Append(config.GetAttribute(ctx, path.Root("binary_data"), &configuredBinary)...)
+	diags.Append(state.GetAttribute(ctx, path.Root("binary_data"), &storedBinary)...)
 	if diags.HasError() {
 		return false, diags
 	}
-	return stored.ValueInt64() > 0 && configured.IsNull() && configuredBinary.IsNull(), diags
+	if configuredBinary.IsUnknown() {
+		return true, diags
+	}
+	if secretStringMapsEqual(storedBinary, configuredBinary) {
+		return false, diags
+	}
+	for k, v := range configuredBinary.Elements() {
+		// A null value is not a binary_data key for SDKv2 (its shim drops it).
+		if _, ok := prior[k]; ok && !secretNullElement(v) {
+			return true, diags
+		}
+	}
+	return false, diags
 }
 
 // secretRequiresReplaceIfImmutableMap ports SDKv2's CustomizeDiff for data and binary_data:

@@ -322,8 +322,8 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
 	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
 	if plan.Data.IsUnknown() {
-		// Not planned by secretDataPlanModifier, which always plans a known data on update;
-		// kept so that state can never hold an unknown.
+		// data omitted, and SDKv2's Read stored the Secret's keys after this update
+		// (secretOmittedDataRefreshedByApply): the same refresh, from the PATCH response.
 		read := plan
 		metaFilters := meta.(kubernetes.MetadataFilters)
 		resp.Diagnostics.Append(flattenSecretV1(ctx, out, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
@@ -667,8 +667,10 @@ type secretV1PatchInput struct {
 //   - data part: a changed data_wo_revision sends data_wo alone (nothing when data_wo is not
 //     configured, which empties the text keys); else a changed data sends the planned data;
 //     else the data SDKv2 had in state is sent again. data changed only when SDKv2 saw it:
-//     not while DiffSuppressFunc hid it, and not between null and {}. The data SDKv2 had in
-//     state is none when StateDataUnwritten is set.
+//     not while DiffSuppressFunc hid it, not between null and {}, and not when the plan holds
+//     an unknown data (data omitted, so SDKv2's HasChange saw none; see
+//     secretOmittedDataRefreshedByApply). The data SDKv2 had in state is none when
+//     StateDataUnwritten is set.
 //   - binary part, merged over the data part: a changed binary_data_wo_revision sends the
 //     valid base64 values of binary_data_wo; else binary_data is sent as it is. An invalid
 //     base64 binary_data value is not checked here: the API rejects it, as with SDKv2.
@@ -689,7 +691,7 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 				newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 			}
 		}
-	case !in.DataSuppressed && !secretStringMapsEqual(in.State.Data, in.Plan.Data):
+	case !in.DataSuppressed && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(in.State.Data, in.Plan.Data):
 		updateData = true
 		for k, v := range secretStringMap(in.Plan.Data) {
 			newData[k] = base64.StdEncoding.EncodeToString([]byte(v))

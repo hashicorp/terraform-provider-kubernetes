@@ -40,10 +40,32 @@ moved {
 `
 }
 
+// Terraform core drops the sensitive marks when it moves state from kubernetes_secret to
+// kubernetes_secret_v1. Until a refresh reads the object again, a plan without refresh shows
+// an in-place update that changes no attribute value; a normal (refreshing) plan is empty.
+// This is Terraform behaviour, not the provider's.
+//
+// A PlanOnly step runs the plan without refresh first, then the refreshing plan. plugin-testing
+// has no setting for "the first plan is not empty, the second is": with ExpectNonEmptyPlan the
+// step fails with this error when the refreshing plan is empty, so the step expects exactly
+// that error, after both plans passed their plan checks (a failed check is a different error).
+var secretV1EmptyRefreshPlan = regexp.MustCompile(`Expected a non-empty plan, but got an empty refresh plan`)
+
+// testAccSecretV1MoveMarksOnlyUpdate is the plan without refresh right after the move of a
+// Secret whose refreshing plan is empty: an update that changes no attribute value.
+func testAccSecretV1MoveMarksOnlyUpdate() []plancheck.PlanCheck {
+	return []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+		testAccExpectSecretV1ChangedPaths(secretV1Address),
+	}
+}
+
 // testAccSecretV1MoveState applies sourceConfig (kubernetes_secret) under an SDKv2 release,
-// plans the move without applying it (PlanOnly), then applies it. Each plan has the given
-// action and changes exactly changedPaths (none for a no-op). The object keeps its uid (not
-// replaced) and resource_version (not modified).
+// plans the move without applying it (PlanOnly), then applies it. Each refreshing plan has
+// the given action and changes exactly changedPaths (none for a no-op). The plan without
+// refresh is the same, except that for a no-op it is the update that only restores the
+// sensitive marks (see secretV1EmptyRefreshPlan). The object keeps its uid (not replaced) and
+// resource_version (not modified).
 func testAccSecretV1MoveState(t *testing.T, sdkv2Version, sourceConfig, targetConfig string, action plancheck.ResourceActionType, changedPaths ...string) {
 	t.Helper()
 
@@ -52,6 +74,12 @@ func testAccSecretV1MoveState(t *testing.T, sdkv2Version, sourceConfig, targetCo
 	expectAction := []plancheck.PlanCheck{
 		plancheck.ExpectResourceAction(secretV1Address, action),
 		testAccExpectSecretV1ChangedPaths(secretV1Address, changedPaths...),
+	}
+	expectNoRefresh := expectAction
+	var expectError *regexp.Regexp
+	if action == plancheck.ResourceActionNoop {
+		expectNoRefresh = testAccSecretV1MoveMarksOnlyUpdate()
+		expectError = secretV1EmptyRefreshPlan
 	}
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -80,9 +108,10 @@ func testAccSecretV1MoveState(t *testing.T, sdkv2Version, sourceConfig, targetCo
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				Config:                   targetConfig,
 				PlanOnly:                 true,
-				ExpectNonEmptyPlan:       action == plancheck.ResourceActionUpdate,
+				ExpectNonEmptyPlan:       true,
+				ExpectError:              expectError,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PostApplyPreRefresh:  expectAction,
+					PostApplyPreRefresh:  expectNoRefresh,
 					PostApplyPostRefresh: expectAction,
 				},
 			},
@@ -281,8 +310,12 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) 
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				Config:                   targetConfig,
 				PlanOnly:                 true,
+				// The plan without refresh is the update that only restores the sensitive
+				// marks; the refreshing plan is empty (see secretV1EmptyRefreshPlan).
+				ExpectNonEmptyPlan: true,
+				ExpectError:        secretV1EmptyRefreshPlan,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PostApplyPreRefresh:  expectNoop,
+					PostApplyPreRefresh:  testAccSecretV1MoveMarksOnlyUpdate(),
 					PostApplyPostRefresh: expectNoop,
 				},
 			},

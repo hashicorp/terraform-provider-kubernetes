@@ -156,6 +156,17 @@ func (r *SecretV1) MoveState(ctx context.Context) []resource.StateMover {
 				if m.GenerateName != "" {
 					meta.GenerateName = types.StringValue(m.GenerateName)
 				}
+				// SDKv2 stores null for empty labels and annotations when it creates the Secret,
+				// and {} after the Read at the end of an Update. Move both as null, the form
+				// SDKv2 creates, so an omitted map does not plan a {} -> null update after the
+				// move. A configured {} plans the same one-time state-only update as after an
+				// SDKv2 create.
+				if len(m.Labels) == 0 {
+					m.Labels = nil
+				}
+				if len(m.Annotations) == 0 {
+					m.Annotations = nil
+				}
 				meta.Labels, diags = common.SDKv2MapToFramework(ctx, m.Labels)
 				resp.Diagnostics.Append(diags...)
 				meta.Annotations, diags = common.SDKv2MapToFramework(ctx, m.Annotations)

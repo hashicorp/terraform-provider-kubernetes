@@ -3,6 +3,10 @@
 
 package kubernetes
 
+// This file retains its historical _v1 name, but kubernetes_secret_v1 has migrated
+// to the Plugin Framework. It contains acceptance tests for the deprecated,
+// unversioned SDKv2 resource kubernetes_secret.
+
 import (
 	"context"
 	"fmt"
@@ -25,10 +29,10 @@ import (
 
 var idRefreshIgnoreCommon = []string{"metadata.0.resource_version", "metadata.0.labels", "metadata.0.annotations"}
 
-func TestAccKubernetesSecretV1_basic(t *testing.T) {
+func TestAccKubernetesSecret_basic(t *testing.T) {
 	var conf1, conf2 corev1.Secret
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -140,11 +144,11 @@ func TestAccKubernetesSecretV1_basic(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_immutable(t *testing.T) {
+func TestAccKubernetesSecret_immutable(t *testing.T) {
 	var conf1, conf2, conf3, conf4 corev1.Secret
 
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) }, //	IDRefreshName:     resourceName,
@@ -202,9 +206,9 @@ func TestAccKubernetesSecretV1_immutable(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_dotInName(t *testing.T) {
+func TestAccKubernetesSecret_dotInName(t *testing.T) {
 	var conf corev1.Secret
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -228,10 +232,10 @@ func TestAccKubernetesSecretV1_dotInName(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_generatedName(t *testing.T) {
+func TestAccKubernetesSecret_generatedName(t *testing.T) {
 	var conf corev1.Secret
 	prefix := "tf-acc-test-gen-"
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) }, // IDRefreshName:     resourceName,
@@ -262,10 +266,10 @@ func TestAccKubernetesSecretV1_generatedName(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_binaryData(t *testing.T) {
+func TestAccKubernetesSecret_binaryData(t *testing.T) {
 	var conf corev1.Secret
 	prefix := "tf-acc-test-gen-"
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 	baseDir := "."
 	cwd, _ := os.Getwd()
 	if filepath.Base(cwd) != "kubernetes" { // running from test binary
@@ -304,10 +308,10 @@ func TestAccKubernetesSecretV1_binaryData(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_data_wo(t *testing.T) {
+func TestAccKubernetesSecret_data_wo(t *testing.T) {
 	var conf corev1.Secret
 	prefix := "tf-acc-test-gen-"
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) }, // IDRefreshName:     resourceName,
@@ -341,10 +345,10 @@ func TestAccKubernetesSecretV1_data_wo(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_binaryData_wo(t *testing.T) {
+func TestAccKubernetesSecret_binaryData_wo(t *testing.T) {
 	var conf corev1.Secret
 	prefix := "tf-acc-test-gen-"
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 	baseDir := "."
 	cwd, _ := os.Getwd()
 	if filepath.Base(cwd) != "kubernetes" { // running from test binary
@@ -383,10 +387,10 @@ func TestAccKubernetesSecretV1_binaryData_wo(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_service_account_token(t *testing.T) {
+func TestAccKubernetesSecret_service_account_token(t *testing.T) {
 	var conf corev1.Secret
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) }, // IDRefreshName:     resourceName,
@@ -404,9 +408,9 @@ func TestAccKubernetesSecretV1_service_account_token(t *testing.T) {
 	})
 }
 
-func TestAccKubernetesSecretV1_identity(t *testing.T) {
+func TestAccKubernetesSecret_identity(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -528,7 +532,7 @@ func testAccCheckKubernetesSecretV1Exists(n string, obj *corev1.Secret) resource
 }
 
 const testAccKubernetesSecretV1Config_dotInSecretName = `
-resource "kubernetes_secret_v1" "test" {
+resource "kubernetes_secret" "test" {
   metadata {
     name = "dot.test"
   }
@@ -536,7 +540,7 @@ resource "kubernetes_secret_v1" "test" {
 `
 
 func testAccKubernetesSecretV1Config_emptyData(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -558,7 +562,7 @@ func testAccKubernetesSecretV1Config_emptyData(name string) string {
 }
 
 func testAccKubernetesSecretV1Config_basic(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -583,7 +587,7 @@ func testAccKubernetesSecretV1Config_basic(name string) string {
 }
 
 func testAccKubernetesSecretV1Config_identity(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -594,7 +598,7 @@ func testAccKubernetesSecretV1Config_identity(name string) string {
 }
 
 func testAccKubernetesSecretV1Config_modified(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -619,7 +623,7 @@ func testAccKubernetesSecretV1Config_modified(name string) string {
 }
 
 func testAccKubernetesSecretV1Config_noData(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -630,7 +634,7 @@ func testAccKubernetesSecretV1Config_noData(name string) string {
 }
 
 func testAccKubernetesSecretV1Config_typeSpecified(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -646,7 +650,7 @@ func testAccKubernetesSecretV1Config_typeSpecified(name string) string {
 }
 
 func testAccKubernetesSecretV1Config_generatedName(prefix string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
   }
@@ -660,7 +664,7 @@ func testAccKubernetesSecretV1Config_generatedName(prefix string) string {
 }
 
 func testAccKubernetesSecretV1Config_binaryData(prefix string, bd string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
   }
@@ -673,7 +677,7 @@ func testAccKubernetesSecretV1Config_binaryData(prefix string, bd string) string
 }
 
 func testAccKubernetesSecretV1Config_data_wo(prefix string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
     annotations = {
@@ -693,7 +697,7 @@ func testAccKubernetesSecretV1Config_data_wo(prefix string) string {
 }
 
 func testAccKubernetesSecretV1Config_data_wo2(prefix string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
     annotations = {
@@ -714,7 +718,7 @@ func testAccKubernetesSecretV1Config_data_wo2(prefix string) string {
 }
 
 func testAccKubernetesSecretV1Config_binaryData_wo(prefix string, bd string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
     annotations = {
@@ -734,7 +738,7 @@ func testAccKubernetesSecretV1Config_binaryData_wo(prefix string, bd string) str
 }
 
 func testAccKubernetesSecretV1Config_binaryData_wo2(prefix string, bd string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
     annotations = {
@@ -755,7 +759,7 @@ func testAccKubernetesSecretV1Config_binaryData_wo2(prefix string, bd string) st
 }
 
 func testAccKubernetesSecretV1Config_binaryData2(prefix string, bd string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
   }
@@ -769,7 +773,7 @@ func testAccKubernetesSecretV1Config_binaryData2(prefix string, bd string) strin
 }
 
 func testAccKubernetesSecretV1Config_binaryDataCombined(prefix string, bd string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = "%s"
   }
@@ -788,7 +792,7 @@ func testAccKubernetesSecretV1Config_binaryDataCombined(prefix string, bd string
 }
 
 func testAccKubernetesSecretV1Config_immutable(name string, immutable bool, data string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -820,7 +824,7 @@ func testAccKubernetesSecretV1Config_service_account_token(name string) string {
   }
 }
 
-resource "kubernetes_secret_v1" "test" {
+resource "kubernetes_secret" "test" {
   metadata {
     annotations = {
       "kubernetes.io/service-account.name" = kubernetes_service_account_v1.test.metadata[0].name

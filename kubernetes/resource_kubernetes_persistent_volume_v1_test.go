@@ -1404,7 +1404,7 @@ func testAccKubernetesPersistentVolumeV1Config_azure_PersistentVolumeAzureFileNa
   }
 }
 
-resource "kubernetes_secret_v1" "test" {
+resource "kubernetes_secret" "test" {
   metadata {
     name      = %[3]q
     namespace = %[2]q

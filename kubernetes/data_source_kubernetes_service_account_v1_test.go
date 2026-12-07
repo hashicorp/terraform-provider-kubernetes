@@ -112,20 +112,20 @@ func testAccKubernetesDataSourceServiceAccountV1_basic(name string) string {
     name = "%s"
   }
   secret {
-    name = "${kubernetes_secret_v1.secret.metadata.0.name}"
+    name = "${kubernetes_secret.secret.metadata.0.name}"
   }
   image_pull_secret {
-    name = "${kubernetes_secret_v1.image_pull_secret.metadata.0.name}"
+    name = "${kubernetes_secret.image_pull_secret.metadata.0.name}"
   }
 }
 
-resource "kubernetes_secret_v1" "secret" {
+resource "kubernetes_secret" "secret" {
   metadata {
     name = "%s-secret"
   }
 }
 
-resource "kubernetes_secret_v1" "image_pull_secret" {
+resource "kubernetes_secret" "image_pull_secret" {
   metadata {
     name = "%s-image-pull-secret"
   }
@@ -156,7 +156,7 @@ resource "kubernetes_service_account_v1" "test" {
   }
 }
 
-resource "kubernetes_secret_v1" "test" {
+resource "kubernetes_secret" "test" {
   metadata {
     name = var.token_name
     annotations = {
@@ -177,7 +177,7 @@ func testAccKubernetesDataSourceServiceAccountV1_default_secret_read(name string
     name = "%s"
   }
   depends_on = [
-    kubernetes_secret_v1.test
+    kubernetes_secret.test
   ]
 }
 `, name)

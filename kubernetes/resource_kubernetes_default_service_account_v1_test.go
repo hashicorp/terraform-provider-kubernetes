@@ -156,22 +156,22 @@ resource "kubernetes_default_service_account_v1" "test" {
   }
 
   secret {
-    name = kubernetes_secret_v1.one.metadata[0].name
+    name = kubernetes_secret.one.metadata[0].name
   }
 
   image_pull_secret {
-    name = kubernetes_secret_v1.two.metadata[0].name
+    name = kubernetes_secret.two.metadata[0].name
   }
 }
 
-resource "kubernetes_secret_v1" "one" {
+resource "kubernetes_secret" "one" {
   metadata {
     name      = "%s-one"
     namespace = kubernetes_namespace.test.metadata.0.name
   }
 }
 
-resource "kubernetes_secret_v1" "two" {
+resource "kubernetes_secret" "two" {
   metadata {
     name      = "%s-two"
     namespace = kubernetes_namespace.test.metadata.0.name

@@ -13,7 +13,7 @@ import (
 
 func TestAccKubernetesDataSourceSecretV1_basic(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 	datasourceName := "data.kubernetes_secret_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -51,7 +51,7 @@ func TestAccKubernetesDataSourceSecretV1_basic(t *testing.T) {
 
 func TestAccKubernetesDataSourceSecretV1_generateName(t *testing.T) {
 	generate_name := "testing-name"
-	resourceName := "kubernetes_secret_v1.test"
+	resourceName := "kubernetes_secret.test"
 	datasourceName := "data.kubernetes_secret_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -101,7 +101,7 @@ func TestAccKubernetesDataSourceSecretV1_not_found(t *testing.T) {
 }
 
 func testAccKubernetesDataSourceSecretV1_generateName(generate_name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     generate_name = %q
   }
@@ -119,7 +119,7 @@ func testAccKubernetesDataSourceSecretV1_generateName(generate_name string) stri
 }
 
 func testAccKubernetesDataSourceSecretV1_basic(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -146,7 +146,7 @@ func testAccKubernetesDataSourceSecretV1_basic(name string) string {
 func testAccKubernetesDataSourceSecretV1_readGenerateName() string {
 	return `data "kubernetes_secret_v1" "test" {
   metadata {
-    name = kubernetes_secret_v1.test.metadata.0.name
+    name = kubernetes_secret.test.metadata.0.name
   }
   binary_data = {
     raw = ""
@@ -158,7 +158,7 @@ func testAccKubernetesDataSourceSecretV1_readGenerateName() string {
 func testAccKubernetesDataSourceSecretV1_read() string {
 	return `data "kubernetes_secret_v1" "test" {
   metadata {
-    name = kubernetes_secret_v1.test.metadata.0.name
+    name = kubernetes_secret.test.metadata.0.name
   }
   binary_data = {
     raw = ""

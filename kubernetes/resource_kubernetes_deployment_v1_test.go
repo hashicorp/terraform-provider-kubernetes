@@ -1627,7 +1627,7 @@ resource "kubernetes_deployment_v1" "test" {
             name = "SECRETENV"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret_v1.test.metadata.0.name
+                name = kubernetes_secret.test.metadata.0.name
                 key  = "SECRETENV"
               }
             }
@@ -1700,7 +1700,7 @@ resource "kubernetes_service_v1" "test" {
   }
 }
 
-resource "kubernetes_secret_v1" "test" {
+resource "kubernetes_secret" "test" {
   metadata {
     name      = "%s-test"
     namespace = kubernetes_namespace.test.metadata.0.name
@@ -2437,7 +2437,7 @@ func testAccKubernetesDeploymentV1ConfigWithContainerSecurityContextSeccompProfi
 }
 
 func testAccKubernetesDeploymentV1ConfigWithVolumeMounts(secretName, deploymentName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -2486,7 +2486,7 @@ resource "kubernetes_deployment_v1" "test" {
           name = "db"
 
           secret {
-            secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+            secret_name = "${kubernetes_secret.test.metadata.0.name}"
           }
         }
         termination_grace_period_seconds = 1
@@ -2498,7 +2498,7 @@ resource "kubernetes_deployment_v1" "test" {
 }
 
 func testAccKubernetesDeploymentV1ConfigWithVolumeMountsNone(secretName, deploymentName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -2542,7 +2542,7 @@ resource "kubernetes_deployment_v1" "test" {
           name = "db"
 
           secret {
-            secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+            secret_name = "${kubernetes_secret.test.metadata.0.name}"
           }
         }
 
@@ -3138,7 +3138,7 @@ func testAccKubernetesDeploymentV1ConfigWithAutomountServiceAccountToken(deploym
 }
 
 func testAccKubernetesDeploymentV1Config_ForceNew(secretName, label, name, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = %[1]q
   }
@@ -3187,7 +3187,7 @@ resource "kubernetes_deployment_v1" "test" {
           name = "db"
 
           secret {
-            secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+            secret_name = "${kubernetes_secret.test.metadata.0.name}"
           }
         }
 

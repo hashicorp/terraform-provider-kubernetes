@@ -106,28 +106,32 @@ func testAccSecretV1MoveState(t *testing.T, sdkv2Version, sourceConfig, targetCo
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+	baseConfig := testAccKubernetesSecretV1Config_requiredOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_requiredOnlyGenerateName(prefix)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix))
+	baseConfig := testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_completeName(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeName(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeName(name))
+	baseConfig := testAccKubernetesSecretV1Config_completeName(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_completeGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	baseConfig := testAccKubernetesSecretV1Config_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
@@ -136,7 +140,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_completeGenerateName(t *
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_emptyMetadataMaps(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_emptyMetadataMaps(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_emptyMetadataMaps(name))
+	baseConfig := testAccKubernetesSecretV1Config_emptyMetadataMaps(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionUpdate,
 		"metadata.0.labels", "metadata.0.annotations")
 }
@@ -146,7 +151,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_emptyMetadataMaps(t *tes
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutable(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_immutableWithData(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_immutableWithData(name))
+	baseConfig := testAccKubernetesSecretV1Config_immutableWithData(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2ProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
@@ -158,7 +164,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutable(t *testing.T) 
 // _UpgradeFromSDKV2_immutableBinaryDataRemoved.
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutableBinaryDataRemoved(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name))
+	baseConfig := testAccKubernetesSecretV1Config_immutableBinaryDataRemoved(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	live := map[string]string{"username": "admin"}
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
@@ -232,13 +239,15 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_immutableBinaryDataRemov
 	})
 }
 
-// Both write-only revisions move with the state; the payload was never in it and must not
+// Both write-only revisions move with the state, each its own value (1 and 3, so a swap or a
+// copy of one into the other shows); the payload was never in it and must not
 // appear in the moved state (write-only maps and both readable maps null), and the live bytes
 // are not rewritten. Write-only arguments need Terraform 1.11.
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_writeOnly(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_writeOnly(name))
+	baseConfig := testAccKubernetesSecretV1Config_writeOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
 	expectNoop := []plancheck.PlanCheck{
@@ -291,7 +300,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) 
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(1)),
-					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(1)),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(3)),
 				},
 				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "s3cr3t", "frame.bin": "\x01\x02\x03"}),
 			},
@@ -305,12 +314,26 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) 
 // on the live object.
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesUpdate(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	baseConfig := testAccKubernetesSecretV1Config_ignoreMetadata(name, "one", "a")
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	externalLabels := map[string]string{
 		"ignored.example/external":    "yes",
 		"example.kubernetes.io/owner": "outside",
 	}
 	externalAnnotations := map[string]string{
+		"skip.example/external":       "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+	updatedLiveLabels := map[string]string{
+		"managed":                     "two",
+		"ignored.example/configured":  "b",
+		"ignored.example/external":    "yes",
+		"example.kubernetes.io/owner": "outside",
+	}
+	updatedLiveAnnotations := map[string]string{
+		"note":                        "two",
+		"skip.example/configured":     "b",
 		"skip.example/external":       "yes",
 		"example.kubernetes.io/owner": "outside",
 	}
@@ -341,7 +364,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesU
 					testAccKubernetesSecretV1InjectMetadata(t, "default", name, externalLabels, externalAnnotations)
 				},
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-				Config:                   testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_ignoreMetadata(name, "one", "a")),
+				Config:                   targetConfig,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
@@ -365,7 +388,12 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesU
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.managed", "two"),
 					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.annotations.note", "two"),
-					testAccCheckKubernetesSecretV1LiveMetadata("default", name, externalLabels, externalAnnotations),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.ignored.example/configured", "b"),
+					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.annotations.skip.example/configured", "b"),
+					// The live object holds the updated configured keys (also the ones that
+					// match an ignore pattern) next to the external ones, and nothing else.
+					testAccCheckKubernetesSecretV1LiveMetadataExact("default", name, updatedLiveLabels, updatedLiveAnnotations),
+					testAccCheckKubernetesSecretV1StateMatchesLive(secretV1Address),
 				),
 			},
 		},
@@ -378,12 +406,17 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_ignoredMetadataSurvivesU
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	baseConfig := testAccKubernetesSecretV1Config_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	updatedConfig := testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix)
 	namePattern := regexp.MustCompile("^" + prefix)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	// In state, metadata.name stays the one the SDKv2 release generated.
+	sameName := statecheck.CompareValue(compare.ValuesSame())
 	// The name the SDKv2 release generated, captured in the first step: the planned name and
-	// id after the move must be exactly that object's, not any name with the prefix.
+	// id after the move must be exactly that object's, not any name with the prefix. The
+	// capture stays because no plugin-testing built-in compares a planned (or identity) value
+	// with a value from an earlier step's state.
 	var storedName string
 	isStoredName := knownvalue.StringFunc(func(v string) error {
 		if storedName == "" || v != storedName {
@@ -427,6 +460,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+					sameName.AddStateValue(secretAliasAddress, secretV1NamePath),
 				},
 			},
 			{
@@ -441,6 +475,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameName.AddStateValue(secretV1Address, secretV1NamePath),
 				},
 			},
 			{
@@ -455,6 +490,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_generateNameUpdate(t *te
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameName.AddStateValue(secretV1Address, secretV1NamePath),
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1Address, "metadata.0.labels.TestLabelOne", "updated"),
@@ -479,7 +515,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_namespacedUpdate(t *test
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_namespaced(name, namespace)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_namespaced(name, namespace))
+	baseConfig := testAccKubernetesSecretV1Config_namespaced(name, namespace)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	identity := map[string]knownvalue.Check{
 		"namespace":   knownvalue.StringExact(namespace),
@@ -563,7 +600,8 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_namespacedUpdate(t *test
 func TestAccKubernetesSecretV1_MoveStateFromUnversioned_identity(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+	baseConfig := testAccKubernetesSecretV1Config_requiredOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
@@ -657,28 +695,32 @@ func TestAccKubernetesSecretV1_MoveStateFromOtherTypeIsRejected(t *testing.T) {
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_requiredOnly(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+	baseConfig := testAccKubernetesSecretV1Config_requiredOnly(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_requiredOnlyGenerateName(prefix)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix))
+	baseConfig := testAccKubernetesSecretV1Config_requiredOnlyGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeName(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeName(name)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeName(name))
+	baseConfig := testAccKubernetesSecretV1Config_completeName(name)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	baseConfig := testAccKubernetesSecretV1Config_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	testAccSecretV1MoveState(t, secretV1SDKv2PreIdentityProviderVersion, sourceConfig, targetConfig, plancheck.ResourceActionNoop)
 }
 
@@ -689,12 +731,17 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_completeGener
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameUpdate(t *testing.T) {
 	prefix := fmt.Sprintf("tf-move-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sourceConfig := testAccKubernetesSecretConfig_completeGenerateName(prefix)
-	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_completeGenerateName(prefix))
+	baseConfig := testAccKubernetesSecretV1Config_completeGenerateName(prefix)
+	targetConfig := testAccSecretV1MoveTarget(baseConfig)
 	updatedConfig := testAccKubernetesSecretV1Config_completeGenerateNameUpdated(prefix)
 	namePattern := regexp.MustCompile("^" + prefix)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	// In state, metadata.name stays the one the SDKv2 release generated.
+	sameName := statecheck.CompareValue(compare.ValuesSame())
 	// The name the SDKv2 release generated, captured in the first step: the planned name and
-	// id after the move must be exactly that object's, not any name with the prefix.
+	// id after the move must be exactly that object's, not any name with the prefix. The
+	// capture stays because no plugin-testing built-in compares a planned (or identity) value
+	// with a value from an earlier step's state.
 	var storedName string
 	isStoredName := knownvalue.StringFunc(func(v string) error {
 		if storedName == "" || v != storedName {
@@ -738,6 +785,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+					sameName.AddStateValue(secretAliasAddress, secretV1NamePath),
 				},
 			},
 			{
@@ -752,6 +800,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameName.AddStateValue(secretV1Address, secretV1NamePath),
 				},
 			},
 			{
@@ -766,6 +815,7 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_generateNameU
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameName.AddStateValue(secretV1Address, secretV1NamePath),
 					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("namespace"), knownvalue.StringExact("default")),
 					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("name"), isStoredName),
 					statecheck.ExpectIdentityValue(secretV1Address, tfjsonpath.New("api_version"), knownvalue.StringExact("v1")),
@@ -982,7 +1032,7 @@ func testAccKubernetesSecretConfig_writeOnly(name string) string {
     password = "s3cr3t"
   }
 
-  binary_data_wo_revision = 1
+  binary_data_wo_revision = 3
   binary_data_wo = {
     "frame.bin" = "AQID"
   }

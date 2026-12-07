@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
@@ -387,6 +388,44 @@ func (r *SecretV1) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 		// SDKv2's message, as the summary (see Create).
 		resp.Diagnostics.AddError(err.Error(), "Failed to delete the Secret.")
 	}
+}
+
+// ImportState implements [resource.ResourceWithImportState].
+//
+// By ID ("<namespace>/<name>", as SDKv2's importer took it) or by identity. Either way only id
+// is set here; Read checks the ID format, does the GET and fills state and identity.
+//
+// On the identity path a wrong kind or api_version is refused rather than imported (SDKv2
+// built the ID from the identity without comparing them), an empty name is refused, and an
+// omitted namespace means "default", as in the released namespaced migrations.
+func (r *SecretV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	id := req.ID
+	if id == "" {
+		var identityData common.NamespacedResourceIdentity
+		resp.Diagnostics.Append(req.Identity.Get(ctx, &identityData)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if identityData.Kind.ValueString() != secretKind || identityData.APIVersion.ValueString() != secretAPIVersion {
+			resp.Diagnostics.AddError("invalid identity import",
+				fmt.Sprintf("Expected kind %q and api_version %q, got kind %q and api_version %q.",
+					secretKind, secretAPIVersion, identityData.Kind.ValueString(), identityData.APIVersion.ValueString()))
+			return
+		}
+		name := identityData.Name.ValueString()
+		if name == "" {
+			resp.Diagnostics.AddError("invalid identity import", "Identity attribute \"name\" must not be empty.")
+			return
+		}
+		namespace := identityData.Namespace.ValueString()
+		if namespace == "" {
+			namespace = metav1.NamespaceDefault
+		}
+		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: namespace, Name: name})
+	}
+
+	// Read validates the namespaced ID and populates state and identity.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 }
 
 // secretDataUnwrittenKey is the private state key that records that data in state was never

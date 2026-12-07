@@ -279,9 +279,8 @@ func Provider() *schema.Provider {
 			"kubernetes_resource_quota":             resourceKubernetesResourceQuotaV1("Deprecated; use kubernetes_resource_quota_v1."),
 			"kubernetes_resource_quota_v1":          resourceKubernetesResourceQuotaV1(""),
 
-			// api registration
-			"kubernetes_api_service":    resourceKubernetesAPIServiceV1("Deprecated; use kubernetes_api_service_v1."),
-			"kubernetes_api_service_v1": resourceKubernetesAPIServiceV1(""),
+			// api registration (api_service_v1 is now handled by the Plugin Framework resource)
+			"kubernetes_api_service": resourceKubernetesAPIServiceV1("Deprecated; use kubernetes_api_service_v1."),
 
 			// apps
 			"kubernetes_deployment":      resourceKubernetesDeploymentV1("Deprecated; use kubernetes_deployment_v1."),

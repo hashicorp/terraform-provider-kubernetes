@@ -40,6 +40,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_role_binding_v1` | v3.5.0 | [RoleBinding resource](#resource-kubernetes_role_binding_v1) |
 | Resource | `kubernetes_cluster_role_binding_v1` | v3.5.0 | [ClusterRoleBinding resource](#resource-kubernetes_cluster_role_binding_v1) |
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
+| Resource | `kubernetes_secret_v1` | v3.7.0 | [Secret resource](#resource-kubernetes_secret_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -198,6 +199,40 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_secret_v1
+
+- **Existing state:** Upgrading does not require re-importing Secrets or editing state, including Secrets created before resource identity was added in v2.38.0. The in-place updates described below change only Terraform state: applying them does not write to the Secret or replace it, also when `immutable = true`.
+- **Empty metadata maps:** Explicit `labels = {}` or `annotations = {}` can require a one-time in-place update from SDKv2's `null`. Conversely, a Secret updated or imported with an earlier provider version may have stored empty maps that now change to `null` when omitted from configuration.
+- **Empty data maps:** SDKv2 treated `null` and `{}` as the same value for `data` and `binary_data`. Now `data = {}` or `binary_data = {}` plans an in-place update when state holds `null`, and an omitted `binary_data` plans an update when state holds `{}`. This can appear once after upgrading or importing, and again whenever the configuration switches between the two.
+- **`data` next to a write-only revision:** While `binary_data_wo_revision` is set, a configured `data` is still not written to the Secret. SDKv2 also did not store it when state held `null`; it is now stored as configured, so such a Secret shows a one-time in-place update after upgrading. When one change removes the write-only revision and sets `data` (or switches from `binary_data_wo` back to `binary_data`), a second apply is still needed to write the data, as before. Between the two applies, a normal plan shows the pending update, but `terraform plan -refresh=false` shows no change.
+- **Timeouts:** Changing or removing only `timeouts` now plans an in-place update; earlier versions planned no change. After upgrading, a stored `timeouts.create` that no longer matches the configuration shows a one-time in-place update.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` may show a one-time in-place update for an omitted `metadata.generate_name` (`""` to `null`), and for `wait_for_service_account_token = false` on a Secret imported with an earlier provider version (`null` to `false`). A normal, refresh-enabled plan shows no change for them.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported. A `null` entry in `data` or `binary_data` is still accepted and left out of the Secret.
+- **Import:** IDs must contain a non-empty namespace and name (`namespace/name`). Identity imports require Terraform 1.12 or later and now default an omitted namespace to `default`; earlier versions did not apply this default. Identity imports must use `kind = "Secret"`, `api_version = "v1"` and a non-empty `name`. For a Secret created with `generate_name`, configure the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Configurations with both name and generate_name
+
+Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning, including `generate_name = ""`. For an existing Secret previously managed with both arguments:
+
+- If `generate_name = ""`, remove `generate_name` and keep `name`.
+- If `generate_name` is non-empty, remove `name` and keep the original `generate_name`. The current Secret keeps its name; a future replacement can receive a new name generated from that prefix.
+
+Removing or changing a stored non-empty `generate_name` replaces the Secret. Review the plan before applying either correction.
+
+### Moving from kubernetes_secret
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_secret` resource to `kubernetes_secret_v1`. Change the resource type, keep its configuration, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_secret.example
+  to   = kubernetes_secret_v1.example
+}
+```
+
+Moved state can show the one-time updates described above for explicit empty `labels` or `annotations`, `data` and `binary_data`, and `timeouts`. With `-refresh=false`, the first plan after the move can also show an in-place update with no changed attributes, because Terraform marks `data` and `binary_data` as sensitive again; a normal plan does not show it, and it does not modify the Secret. Verify that the plan does not replace the Secret. See the [Secret resource reference](../resources/secret_v1.md#metadata-and-upgrades) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

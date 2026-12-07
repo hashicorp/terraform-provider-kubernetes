@@ -149,7 +149,7 @@ func (r *SecretV1) setCreateState(ctx context.Context, resp *resource.CreateResp
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	namespace, name := plan.Metadata[0].Namespace.ValueString(), plan.Metadata[0].Name.ValueString()
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(namespace, name))...)
-	unwritten := secretDataUnwrittenAfterApply(false, types.MapNull(types.StringType), plan)
+	unwritten := secretDataUnwrittenAfterApply(false, types.MapNull(types.StringType), plan, secretDataFromPlan, true)
 	resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, unwritten)...)
 }
 
@@ -271,7 +271,7 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		return
 	}
 
-	ops := secretV1PatchOps(secretV1PatchInput{
+	ops, dataSource := secretV1PatchOps(secretV1PatchInput{
 		State:              state,
 		Plan:               plan,
 		DataWO:             config.DataWO,
@@ -313,7 +313,7 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 			failed.Metadata = []common.NamespacedMetadataModel{plan.Metadata[0]}
 			secretKeepPriorWhereUnknown(&failed, state)
 			resp.Diagnostics.Append(resp.State.Set(ctx, &failed)...)
-			unwritten := secretDataUnwrittenAfterApply(stateDataUnwritten, state.Data, failed)
+			unwritten := secretDataUnwrittenAfterApply(stateDataUnwritten, state.Data, failed, dataSource, false)
 			resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, unwritten)...)
 			return
 		}
@@ -321,7 +321,8 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
 	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
-	if plan.Data.IsUnknown() {
+	dataRead := plan.Data.IsUnknown()
+	if dataRead {
 		// data omitted, and SDKv2's Read stored the Secret's keys after this update
 		// (secretOmittedDataRefreshedByApply): the same refresh, from the PATCH response.
 		read := plan
@@ -341,7 +342,8 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(out.Namespace, out.Name))...)
-	unwritten := secretDataUnwrittenAfterApply(stateDataUnwritten, state.Data, plan)
+	// A data read from the Secret is what SDKv2's Read stored.
+	unwritten := !dataRead && secretDataUnwrittenAfterApply(stateDataUnwritten, state.Data, plan, dataSource, true)
 	resp.Diagnostics.Append(secretSetDataUnwritten(ctx, resp.Private, unwritten)...)
 }
 
@@ -452,6 +454,12 @@ func (r *SecretV1) ImportState(ctx context.Context, req resource.ImportStateRequ
 // so state alone cannot tell this data from data that SDKv2 did write; this key does.
 // secretV1PatchOps uses it to rebuild /data from what SDKv2 had in state, so a write-only
 // rotation does not write the never-written data.
+//
+// The same holds after switching from data_wo back to data in one apply: SDKv2 hid the data
+// diff (the stored revision still counted), emptied the text keys and its Read stored none,
+// while the framework stores the configured (or prior) data. The key then stays set until a
+// data is written or Read refreshes data, so an apply that does not refresh (-refresh=false)
+// does not send that data again where SDKv2 had none to send.
 const secretDataUnwrittenKey = "data_unwritten"
 
 // secretPrivateStateReader is the part of req.Private the helpers read.
@@ -480,21 +488,40 @@ func secretSetDataUnwritten(ctx context.Context, private secretPrivateStateWrite
 	return private.SetKey(ctx, secretDataUnwrittenKey, []byte("true"))
 }
 
-// secretDataUnwrittenAfterApply says whether data stored by this Create or Update is data
-// SDKv2 would not have in state (see secretDataUnwrittenKey). priorUnwritten and prior are the
-// key and data before the apply (false and null on Create); planned is the applied plan.
+// secretDataUnwrittenAfterApply says whether the data stored by this Create or Update is data
+// SDKv2 would not have in state, where SDKv2 had none (see secretDataUnwrittenKey).
+// priorUnwritten and prior are the key and data before the apply (false and null on Create);
+// stored is what the apply stores, with a data read from the Secret already filled in (the
+// caller passes false for that case itself); source is the branch that built the text keys of
+// /data (secretDataFromPlan on Create, which sends the planned data); applied is false when
+// the PATCH failed.
 //
-//   - With no write-only revision above 0 after the apply, SDKv2's Read refreshes data from the
-//     Secret, so the key no longer applies.
-//   - Otherwise SDKv2 keeps the data it had before the apply, while the framework stores the
-//     planned data. The plan keeps a non-null prior data (secretDataPlanModifier), so the two
-//     differ only when the prior data was already unwritten, or was empty and the plan holds
-//     the configured data.
-func secretDataUnwrittenAfterApply(priorUnwritten bool, prior types.Map, planned SecretV1Model) bool {
-	if !secretV1RevisionSet(planned) || len(secretStringMap(planned.Data)) == 0 {
+//   - With a write-only revision above 0 after the apply, SDKv2 keeps the data it had before
+//     the apply, while the framework stores the planned data. The plan keeps a non-null prior
+//     data (secretDataPlanModifier), so the two differ only when the prior data was already
+//     unwritten, or was empty and the plan holds the configured data.
+//   - Otherwise, when this apply wrote the planned data (or, on a failed PATCH, SDKv2 stored
+//     the configured data it planned), SDKv2 holds the same data.
+//   - On a failed PATCH SDKv2 kept the data it planned, which is its prior data here.
+//   - Otherwise SDKv2's Read stored the Secret's text keys after the PATCH. A changed
+//     data_wo_revision going to 0 (switching from data_wo to data) wrote no text keys, since
+//     data_wo cannot be configured next to data; with the key set, the data SDKv2 had and
+//     sent again was none. Either way SDKv2 stored no data, so the key stays set until a data
+//     is written or Read refreshes data.
+func secretDataUnwrittenAfterApply(priorUnwritten bool, prior types.Map, stored SecretV1Model, source secretDataSource, applied bool) bool {
+	if len(secretStringMap(stored.Data)) == 0 {
 		return false
 	}
-	return priorUnwritten || len(secretStringMap(prior)) == 0
+	switch {
+	case secretV1RevisionSet(stored):
+		return priorUnwritten || len(secretStringMap(prior)) == 0
+	case source == secretDataFromPlan:
+		return false
+	case !applied:
+		return priorUnwritten || len(secretStringMap(prior)) == 0
+	default:
+		return priorUnwritten || source == secretDataFromWriteOnly
+	}
 }
 
 // secretV1RevisionSet reports whether data_wo_revision or binary_data_wo_revision is above 0
@@ -663,10 +690,24 @@ type secretV1PatchInput struct {
 	StateDataUnwritten bool
 }
 
+// secretDataSource says which of SDKv2's Update branches built the text keys of /data
+// (secretV1PatchOps). It is reported even when /data is not sent.
+type secretDataSource int
+
+const (
+	// secretDataFromWriteOnly: a changed data_wo_revision; the text keys are data_wo's.
+	secretDataFromWriteOnly secretDataSource = iota
+	// secretDataFromPlan: SDKv2's d.HasChange("data"); the text keys are the planned data.
+	secretDataFromPlan
+	// secretDataFromState: the data SDKv2 had in state, sent again.
+	secretDataFromState
+)
+
 // secretV1PatchOps builds the JSON Patch operations SDKv2's Update sent, in the same order:
 // metadata, /data, /immutable. Each part is sent only when SDKv2's d.HasChange saw a change,
 // so an update that changes nothing in the Secret (timeouts, wait_for_service_account_token,
-// null against {}, generate_name "" against null) returns no operations.
+// null against {}, generate_name "" against null) returns no operations. It also returns the
+// branch that built the text keys of /data.
 //
 // /data is replaced as a whole whenever a write-only revision, data or binary_data changed:
 //
@@ -676,36 +717,47 @@ type secretV1PatchInput struct {
 //     not while DiffSuppressFunc hid it, not between null and {}, and not when the plan holds
 //     an unknown data (data omitted, so SDKv2's HasChange saw none; see
 //     secretOmittedDataRefreshedByApply). The data SDKv2 had in state is none when
-//     StateDataUnwritten is set.
+//     StateDataUnwritten is set: then a configured data that is not empty is a change, as it
+//     was for SDKv2, even when it equals the data in framework state.
 //   - binary part, merged over the data part: a changed binary_data_wo_revision sends the
 //     valid base64 values of binary_data_wo; else binary_data is sent as it is. An invalid
 //     base64 binary_data value is not checked here: the API rejects it, as with SDKv2.
 //
 // Revisions compare null and 0 as equal, and maps compare null, {} and null values as SDKv2
 // did (secretStringMap), so a state-only change of these sends nothing.
-func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
+func secretV1PatchOps(in secretV1PatchInput) (kubernetes.PatchOperations, secretDataSource) {
 	ops := common.MetadataPatchOps("/metadata/", in.State.Metadata[0].MetadataModel, in.Plan.Metadata[0].MetadataModel)
 
 	newData := map[string]any{}
 	updateData := false
 
+	// The data SDKv2 had in state.
+	sdkStateData := in.State.Data
+	if in.StateDataUnwritten {
+		sdkStateData = types.MapNull(types.StringType)
+	}
+
+	var source secretDataSource
 	switch {
 	case secretRevisionChanged(in.State.DataWORevision, in.Plan.DataWORevision):
 		updateData = true
+		source = secretDataFromWriteOnly
 		if values, ok := secretWriteOnlyMap(in.DataWO); ok {
 			for k, v := range values {
 				newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 			}
 		}
-	case !in.DataSuppressed && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(in.State.Data, in.Plan.Data):
+	case !in.DataSuppressed && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(sdkStateData, in.Plan.Data):
 		updateData = true
+		source = secretDataFromPlan
 		for k, v := range secretStringMap(in.Plan.Data) {
 			newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 		}
-	case !in.StateDataUnwritten:
+	default:
 		// SDKv2's d.GetOk("data"): with no change it is the data SDKv2 had in state, which
 		// equals the plan unless DiffSuppressFunc hid a configured data.
-		for k, v := range secretStringMap(in.State.Data) {
+		source = secretDataFromState
+		for k, v := range secretStringMap(sdkStateData) {
 			newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 		}
 	}
@@ -746,7 +798,7 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 		})
 	}
 
-	return ops
+	return ops, source
 }
 
 // secretStringMap returns the elements of m that SDKv2 saw: none for a null or unknown map,

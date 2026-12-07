@@ -358,8 +358,8 @@ func secretWriteOnlyRevisionSet(ctx context.Context, config tfsdk.Config, state 
 //     write-only map, if still configured) and its Read then stored the Secret's keys, where
 //     state held data that Read had not refreshed while the revision was set.
 //   - binary_data changes and a binary_data key is in the prior data (a key moved from data to
-//     binary_data), or binary_data is unknown while the prior data is not empty. SDKv2's Read
-//     removed every binary_data key from data.
+//     binary_data, its value possibly unknown), or binary_data is unknown while the prior data
+//     is not empty. SDKv2's Read removed every binary_data key from data.
 func secretOmittedDataRefreshedByApply(ctx context.Context, config tfsdk.Config, state tfsdk.State, priorData types.Map) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	revisionStored := false
@@ -387,6 +387,15 @@ func secretOmittedDataRefreshedByApply(ctx context.Context, config tfsdk.Config,
 	}
 	if configuredBinary.IsUnknown() {
 		return true, diags
+	}
+	// A prior data key configured in binary_data with a value known only at apply time: the
+	// comparison below cannot see it (secretStringMap drops unknown values), but the plan made
+	// at apply time, with the value known, sees the moved key. Planning unknown now keeps the
+	// two plans consistent.
+	for k, v := range configuredBinary.Elements() {
+		if _, ok := prior[k]; ok && v.IsUnknown() {
+			return true, diags
+		}
 	}
 	if secretStringMapsEqual(storedBinary, configuredBinary) {
 		return false, diags

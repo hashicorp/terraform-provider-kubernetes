@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
 var (
@@ -137,6 +138,20 @@ func (r *SecretV1) MoveState(ctx context.Context) []resource.StateMover {
 				}
 				m := prior.Metadata[0]
 
+				// Read and the identity follow the id, so take the namespace and name from it.
+				// The metadata block can lag behind: SDKv2's Create sets the id right after the
+				// POST, and when the service-account-token wait then fails it returns before
+				// Read, so a generate_name Secret keeps an empty metadata.name in state. An
+				// identity built from that empty name fails the next refresh with "Unexpected
+				// Identity Change". An id that does not parse falls back to the metadata block.
+				idNamespace, idName := m.Namespace, m.Name
+				if ns, n, err := kubernetes.IdParts(prior.ID); err == nil && ns != "" && n != "" {
+					idNamespace, idName = ns, n
+				}
+				if m.Name == "" {
+					m.Name = idName
+				}
+
 				var diags diag.Diagnostics
 				meta := common.NamespacedMetadataModel{
 					MetadataModel: common.MetadataModel{
@@ -219,9 +234,9 @@ func (r *SecretV1) MoveState(ctx context.Context) []resource.StateMover {
 				}
 
 				// Build the identity rather than decoding req.SourceIdentity: api_version and
-				// kind are constants, and the namespace and name are in the state just moved.
+				// kind are constants, and the namespace and name come from the id (see above).
 				// This also covers state written before identity existed (2.37.x and older).
-				resp.Diagnostics.Append(resp.TargetIdentity.Set(ctx, secretV1Identity(m.Namespace, m.Name))...)
+				resp.Diagnostics.Append(resp.TargetIdentity.Set(ctx, secretV1Identity(idNamespace, idName))...)
 			},
 		},
 	}

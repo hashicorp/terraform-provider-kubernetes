@@ -323,10 +323,16 @@ data "kubernetes_gateway_v1" "test" {
 
 // testAccGatewayResourceTestCase reuses the shared Gateway API test case and
 // extends CheckDestroy to Gateways, whose IDs are namespace/name. The shared
-// check runs first and skips resource types it does not know.
+// check runs first and skips resource types it does not know. PreCheck also
+// needs the cluster to serve gateways; see testAccPreCheckGatewayAPI.
 func testAccGatewayResourceTestCase(t *testing.T) (resource.TestCase, func() (gatewayclient.Interface, error)) {
 	t.Helper()
 	testCase, client := testAccGatewayTestCase(t)
+	precheckShared := testCase.PreCheck
+	testCase.PreCheck = func() {
+		precheckShared()
+		testAccPreCheckGatewayAPI(t, "gateways")
+	}
 	checkShared := testCase.CheckDestroy
 	testCase.CheckDestroy = func(state *terraform.State) error {
 		if err := checkShared(state); err != nil {

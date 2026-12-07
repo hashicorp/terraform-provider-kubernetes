@@ -638,10 +638,16 @@ data "kubernetes_http_route_v1" "test" {
 }
 
 // testAccHTTPRouteResourceTestCase extends the Gateway TestCase destroy check
-// to verify each managed HTTPRoute is absent from the API.
+// to verify each managed HTTPRoute is absent from the API. PreCheck also needs
+// the cluster to serve httproutes; see testAccPreCheckGatewayAPI.
 func testAccHTTPRouteResourceTestCase(t *testing.T) (resource.TestCase, func() (gatewayclient.Interface, error)) {
 	t.Helper()
 	testCase, client := testAccGatewayResourceTestCase(t)
+	precheckShared := testCase.PreCheck
+	testCase.PreCheck = func() {
+		precheckShared()
+		testAccPreCheckGatewayAPI(t, "httproutes")
+	}
 	testCase.CheckDestroy = httpRouteCheckDestroy(testCase.CheckDestroy, client)
 	return testCase, client
 }
@@ -800,6 +806,9 @@ func TestAccHTTPRouteV1_trafficFlow(t *testing.T) {
 	}
 
 	testCase, gatewayClient, mainClient := testAccHTTPRouteTrafficFlowTestCase(t)
+	// The preflight below reads the GatewayClass before the TestCase PreCheck
+	// runs, so the CRDs are checked here rather than in PreCheck.
+	testAccPreCheckGatewayAPI(t, "gatewayclasses", "gateways", "httproutes")
 	gatewayConn, err := gatewayClient()
 	if err != nil {
 		t.Fatalf("creating Gateway API client: %v", err)

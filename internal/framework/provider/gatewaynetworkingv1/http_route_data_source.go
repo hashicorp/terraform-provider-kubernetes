@@ -59,7 +59,7 @@ func (d *HTTPRouteDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 				Computed: true, AttributeTypes: httpRouteSpecTypes(),
 				Description: "Observed HTTPRoute specification, including API defaults.",
 			},
-			"status": schema.ObjectAttribute{Computed: true, AttributeTypes: httpRouteStatusTypes, Description: "Controller-reported HTTPRoute status."},
+			"status": schema.ObjectAttribute{Computed: true, AttributeTypes: gatewayRouteStatusTypes, Description: "Controller-reported HTTPRoute status."},
 		},
 	}
 }
@@ -117,7 +117,7 @@ func (d *HTTPRouteDataSource) Read(ctx context.Context, req datasource.ReadReque
 	spec, diags := flattenHTTPRouteSpec(ctx, object.Spec, nil)
 	resp.Diagnostics.Append(diags...)
 	model.Spec = &spec
-	model.Status, diags = flattenHTTPRouteStatus(ctx, object.Status)
+	model.Status, diags = flattenGatewayRouteStatus(ctx, object.Status.RouteStatus)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return

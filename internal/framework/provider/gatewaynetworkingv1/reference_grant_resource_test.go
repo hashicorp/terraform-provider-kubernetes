@@ -392,10 +392,17 @@ data "kubernetes_reference_grant_v1" "test" {
 
 // testAccReferenceGrantTestCase reuses the shared Gateway API test case and
 // extends CheckDestroy to ReferenceGrants, whose IDs are namespace/name. The
-// shared check runs first and skips resource types it does not know.
+// shared check runs first and skips resource types it does not know. PreCheck
+// also needs the cluster to serve referencegrants; see
+// testAccPreCheckGatewayAPI.
 func testAccReferenceGrantTestCase(t *testing.T) (resource.TestCase, func() (gatewayclient.Interface, error)) {
 	t.Helper()
 	testCase, client := testAccGatewayTestCase(t)
+	precheckShared := testCase.PreCheck
+	testCase.PreCheck = func() {
+		precheckShared()
+		testAccPreCheckGatewayAPI(t, "referencegrants")
+	}
 	checkShared := testCase.CheckDestroy
 	testCase.CheckDestroy = func(state *terraform.State) error {
 		if err := checkShared(state); err != nil {

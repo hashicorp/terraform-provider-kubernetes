@@ -331,6 +331,12 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 			return
 		}
 		plan.Data = read.Data
+		// SDKv2 planned the prior data here, and its apply kept a planned null in place of
+		// an empty result (normalizeNullValues), so a Secret left with no data keys stores
+		// null when the prior data was null, as SDKv2 did.
+		if state.Data.IsNull() && len(plan.Data.Elements()) == 0 {
+			plan.Data = types.MapNull(types.StringType)
+		}
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)

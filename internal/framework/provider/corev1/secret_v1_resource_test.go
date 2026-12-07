@@ -39,9 +39,11 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	k8sv1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8stypes "k8s.io/apimachinery/pkg/types"
 	k8sclient "k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -4459,6 +4461,91 @@ func TestAccKubernetesSecretV1_timeoutsEmptyBlock(t *testing.T) {
 	})
 }
 
+// TestAccKubernetesSecretV1_emptyMapsSendNoWrite: changing labels, annotations and
+// binary_data from omitted to {} and back changes nothing in the Secret, and no write may be
+// sent for it. SDKv2 plans no change there and sends nothing (recording:
+// immutable-binary_data-null-vs-empty, "no changes", no writes); the framework plans a
+// state-only update (accepted difference A3-state-empty-map) that must not send a PATCH
+// either. An empty PATCH leaves resource_version as it was, so after the create a
+// ValidatingAdmissionPolicy refuses every update of this Secret: a PATCH fails the apply.
+func TestAccKubernetesSecretV1_emptyMapsSendNoWrite(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	unchanged := func() []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+			sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccSecretV1RequireAdmissionPolicy(t)
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:            testAccKubernetesSecretV1Config_mapsOmittedOrEmpty(name, false),
+				ConfigStateChecks: unchanged(),
+				Check:             testAccSecretV1DenyUpdates(t, "default", name),
+			},
+			{
+				Config:            testAccKubernetesSecretV1Config_mapsOmittedOrEmpty(name, true),
+				ConfigStateChecks: unchanged(),
+			},
+			{
+				Config:            testAccKubernetesSecretV1Config_mapsOmittedOrEmpty(name, false),
+				ConfigStateChecks: unchanged(),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"username": "admin"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_timeoutsUpdateSendsNoWrite: a change of timeouts alone is a
+// state-only update that sends no write. Framework only: SDKv2 cannot pass it. SDKv2 runs its
+// Update and sends a PATCH with no operations (recording: timeouts-empty-block, one PATCH);
+// the accepted difference timeouts-sdk-noop-patch allows the framework to send nothing and
+// fails any framework write. As in TestAccKubernetesSecretV1_emptyMapsSendNoWrite, a
+// ValidatingAdmissionPolicy refuses every update of this Secret after the create.
+func TestAccKubernetesSecretV1_timeoutsUpdateSendsNoWrite(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccSecretV1RequireAdmissionPolicy(t)
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_timeoutsEmptyBlock(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+				},
+				Check: testAccSecretV1DenyUpdates(t, "default", name),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_timeoutsCreate(name, "2m"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "timeouts.create"),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+				},
+			},
+		},
+	})
+}
+
 // TestSecretV1ReadMissingWithoutIdentity covers the Read path no acceptance test reaches:
 // Terraform before 1.12 sends no identity, so the framework hands Read a null one. Read of a
 // Secret that is gone must then remove it from state without an error (SDKv2's Read cleared
@@ -4939,6 +5026,112 @@ func testAccKubernetesSecretV1Namespace(t *testing.T, namespace string) {
 	t.Helper()
 	createTestNamespace(t, namespace)
 	t.Cleanup(func() { deleteTestNamespace(t, namespace) })
+}
+
+// testAccSecretV1RequireAdmissionPolicy fails the test on clusters without
+// ValidatingAdmissionPolicy in admissionregistration.k8s.io/v1 (Kubernetes before 1.30).
+// It fails rather than skips, so a cluster that cannot run the check never looks like a pass.
+func testAccSecretV1RequireAdmissionPolicy(t *testing.T) {
+	t.Helper()
+	conn, err := mainClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, err := conn.Discovery().ServerResourcesForGroupVersion(admissionv1.SchemeGroupVersion.String())
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	if resources != nil {
+		for _, r := range resources.APIResources {
+			if r.Name == "validatingadmissionpolicies" {
+				return
+			}
+		}
+	}
+	t.Fatal("the cluster does not serve admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (Kubernetes 1.30 or later is required)")
+}
+
+// testAccSecretV1DenyUpdates is a Check for the step that created the Secret namespace/name.
+// It installs a ValidatingAdmissionPolicy that refuses every UPDATE of that Secret (a PATCH
+// too, even one that changes nothing), removed when the test ends, and waits until the API
+// server applies it: a server-side dry run of an empty JSON patch must be refused. Later
+// steps then fail if the provider sends any write; reads and the final DELETE still work.
+func testAccSecretV1DenyUpdates(t *testing.T, namespace, name string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		ctx := context.Background()
+		conn, err := mainClientset()
+		if err != nil {
+			return err
+		}
+		policyName := "tf-acc-deny-update-" + name
+		failurePolicy := admissionv1.Fail
+		policy := &admissionv1.ValidatingAdmissionPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: policyName},
+			Spec: admissionv1.ValidatingAdmissionPolicySpec{
+				FailurePolicy: &failurePolicy,
+				MatchConstraints: &admissionv1.MatchResources{
+					ResourceRules: []admissionv1.NamedRuleWithOperations{{
+						RuleWithOperations: admissionv1.RuleWithOperations{
+							Operations: []admissionv1.OperationType{admissionv1.Update},
+							Rule: admissionv1.Rule{
+								APIGroups:   []string{""},
+								APIVersions: []string{"v1"},
+								Resources:   []string{"secrets"},
+							},
+						},
+					}},
+				},
+				MatchConditions: []admissionv1.MatchCondition{{
+					Name:       "this-secret",
+					Expression: fmt.Sprintf("request.namespace == %q && request.name == %q", namespace, name),
+				}},
+				Validations: []admissionv1.Validation{{
+					Expression: "false",
+					Message:    "the test expects no update of this Secret",
+				}},
+			},
+		}
+		binding := &admissionv1.ValidatingAdmissionPolicyBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: policyName},
+			Spec: admissionv1.ValidatingAdmissionPolicyBindingSpec{
+				PolicyName:        policyName,
+				ValidationActions: []admissionv1.ValidationAction{admissionv1.Deny},
+			},
+		}
+		admission := conn.AdmissionregistrationV1()
+		t.Cleanup(func() {
+			for _, err := range []error{
+				admission.ValidatingAdmissionPolicyBindings().Delete(context.Background(), policyName, metav1.DeleteOptions{}),
+				admission.ValidatingAdmissionPolicies().Delete(context.Background(), policyName, metav1.DeleteOptions{}),
+			} {
+				if err != nil && !apierrors.IsNotFound(err) {
+					t.Errorf("delete ValidatingAdmissionPolicy %s: %v", policyName, err)
+				}
+			}
+		})
+		if _, err := admission.ValidatingAdmissionPolicies().Create(ctx, policy, metav1.CreateOptions{}); err != nil {
+			return err
+		}
+		if _, err := admission.ValidatingAdmissionPolicyBindings().Create(ctx, binding, metav1.CreateOptions{}); err != nil {
+			return err
+		}
+
+		dryRun := metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}}
+		deadline := time.Now().Add(time.Minute)
+		for {
+			_, err := conn.CoreV1().Secrets(namespace).Patch(ctx, name, k8stypes.JSONPatchType, []byte("[]"), dryRun)
+			if err != nil && strings.Contains(err.Error(), policyName) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("dry-run PATCH of Secret %s/%s: %w", namespace, name, err)
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("ValidatingAdmissionPolicy %s did not refuse an update of Secret %s/%s within a minute", policyName, namespace, name)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
 }
 
 // testAccExpectSecretV1ChangedPaths checks which attributes a planned change touches: exactly
@@ -7264,4 +7457,35 @@ func testAccKubernetesSecretV1Config_timeoutsCreate(name, create string) string 
   }
 }
 `, name, create)
+}
+
+// testAccKubernetesSecretV1Config_mapsOmittedOrEmpty omits labels, annotations and
+// binary_data, or sets each of them to {}.
+func testAccKubernetesSecretV1Config_mapsOmittedOrEmpty(name string, empty bool) string {
+	if !empty {
+		return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    username = "admin"
+  }
+}
+`, name)
+	}
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name        = %q
+    labels      = {}
+    annotations = {}
+  }
+
+  data = {
+    username = "admin"
+  }
+
+  binary_data = {}
+}
+`, name)
 }

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -793,6 +794,48 @@ func TestAccKubernetesSecretV1_MoveStateFromOtherTypeIsRejected(t *testing.T) {
 	})
 }
 
+// testAccSecretV1ForkProviderFactories serves the muxed provider twice: as "kubernetes"
+// (registry.terraform.io/hashicorp/kubernetes) and as "kubernetesfork"
+// (registry.terraform.io/hashicorp/kubernetesfork), a provider that has a kubernetes_secret
+// type but is not this provider.
+var testAccSecretV1ForkProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
+	"kubernetes":     testAccMuxProtoV6ProviderFactories["kubernetes"],
+	"kubernetesfork": testAccMuxProtoV6ProviderFactories["kubernetes"],
+}
+
+// MoveState must accept kubernetes_secret only from this provider. A kubernetes_secret of
+// another provider (here the same code under another address) is refused: its state need not
+// have the shape MoveState decodes.
+func TestAccKubernetesSecretV1_MoveStateFromOtherProviderIsRejected(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sourceConfig := testAccKubernetesSecretConfig_forkProvider(name)
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_requiredOnly(name))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccSecretV1ForkProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: sourceConfig,
+				// Fallback cleanup by uid (after CheckDestroy) in case the move succeeds.
+				Check: testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+			},
+			{
+				Config:      targetConfig,
+				ExpectError: regexp.MustCompile(`(?s)Unable to Move Resource State.*kubernetesfork`),
+			},
+			// Leave the Secret under its own address so the test can destroy it.
+			{
+				Config: sourceConfig,
+			},
+		},
+	})
+}
+
 // Moved from SDKv2 (v2.37.1, before resource identity)
 
 func TestAccKubernetesSecretV1_MoveStateFromUnversionedPreIdentity_basicName(t *testing.T) {
@@ -1201,6 +1244,19 @@ func testAccKubernetesSecretV1Config_configMapMovedToSecret(name string) string 
 moved {
   from = kubernetes_config_map_v1.test
   to   = kubernetes_secret_v1.test
+}
+`, name)
+}
+
+// testAccKubernetesSecretConfig_forkProvider is a kubernetes_secret served by the provider
+// "kubernetesfork" (see testAccSecretV1ForkProviderFactories).
+func testAccKubernetesSecretConfig_forkProvider(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
+  provider = kubernetesfork
+
+  metadata {
+    name = %q
+  }
 }
 `, name)
 }

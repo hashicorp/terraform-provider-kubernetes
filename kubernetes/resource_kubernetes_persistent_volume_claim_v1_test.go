@@ -26,9 +26,9 @@ func TestAccKubernetesPersistentVolumeClaimV1_basic(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_claim_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_basic(name),
@@ -142,9 +142,9 @@ func TestAccKubernetesPersistentVolumeClaimV1_googleCloud_volumeMatch(t *testing
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_volumeMatch(volumeName, claimName, diskName, zone),
@@ -285,9 +285,9 @@ func TestAccKubernetesPersistentVolumeClaimV1_googleCloud_volumeUpdate(t *testin
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_volumeUpdate(volumeName, claimName, "5Gi", diskName, zone),
@@ -345,8 +345,8 @@ func TestAccKubernetesPersistentVolumeClaimV1_googleCloud_storageClass(t *testin
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_storageClass(className, claimName),
@@ -408,9 +408,9 @@ func TestAccKubernetesPersistentVolumeClaimV1_expansionGoogleCloud(t *testing.T)
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{ // GKE specific check -- initial create.
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_updateStorageGKE(name, "1Gi", imageName),
@@ -449,8 +449,8 @@ func TestAccKubernetesPersistentVolumeClaimV1_expansionMinikube(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInMinikube(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{ // Minikube specific check -- initial create.
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_updateStorageMinikube(name, "1Gi", "5Gi"),
@@ -512,9 +512,9 @@ func TestAccKubernetesPersistentVolumeClaimV1_volumeMode(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_claim_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeClaimV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeClaimV1Config_volumeModeDefault(name),

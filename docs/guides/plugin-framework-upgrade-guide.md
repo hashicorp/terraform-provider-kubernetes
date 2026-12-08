@@ -11,6 +11,8 @@ Starting with Kubernetes provider v3.3.0, existing resources and data sources ar
 
 Goal is to avoid breaking changes and preserve existing configurations, state, and Kubernetes objects. However, fixing incorrect behavior and handling empty values more precisely can change validation or plans for some configurations. The Kubernetes API versions used by these resources do not change.
 
+The workload resources `kubernetes_deployment_v1`, `kubernetes_daemon_set_v1`, `kubernetes_stateful_set_v1`, `kubernetes_pod_v1`, `kubernetes_job_v1` and `kubernetes_cron_job_v1` were migrated in v4.0.0 and change the syntax of some arguments. Their upgrade steps and behavior changes are described in the [v4 upgrade guide](v4-upgrade-guide.md).
+
 Existing resource state is supported without re-importing objects or manually editing state.
 
 ## Upgrade checklist
@@ -43,6 +45,14 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
+| Resource | `kubernetes_deployment_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_daemon_set_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_stateful_set_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_pod_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_cron_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
+| Resource | `kubernetes_persistent_volume_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
+| Resource | `kubernetes_persistent_volume_claim_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
 
 ## Resource: kubernetes_namespace_v1
 
@@ -230,3 +240,106 @@ Moved state shows the same one-time update for empty metadata maps. Verify that 
 ## Data source: kubernetes_all_namespaces
 
 Behavior is unchanged; no configuration updates are required.
+
+## Version 4: Persistent volumes and claims
+
+`kubernetes_persistent_volume_claim_v1` keeps its configuration syntax. In
+`kubernetes_persistent_volume_v1`, `spec.claim_ref` changes from a block to an object
+argument (`claim_ref = { ... }`), because Kubernetes sets it when a claim binds the
+volume. Remove the `[0]` after `claim_ref` in references and `ignore_changes` paths.
+Every other block, including `node_affinity` and `persistent_volume_source`, keeps
+its syntax. Follow the [persistent volume instructions](../resources/persistent_volume_v1.md#upgrading-from-provider-3x)
+and the [claim instructions](../resources/persistent_volume_claim_v1.md#upgrading-from-provider-3x).
+
+Existing versioned resources upgrade at the same address without a moved block or
+re-import, and an unchanged configuration normally plans no change. Moving from
+`kubernetes_persistent_volume` and `kubernetes_persistent_volume_claim` requires
+Terraform 1.8 or later and the documented `moved` block.
+
+A persistent volume records `node_affinity` only when the configuration has it. A
+volume whose node affinity something else set in Kubernetes, and whose configuration
+leaves it out, can plan a one-time update that only changes state.
+
+As for the other migrated resources, entries of `labels` and `annotations` must be
+non-null strings: remove entries such as `owner = null`.
+
+State schema versions increase from 0 to 1. Provider 3.x cannot read the upgraded
+state. Back up state and recreate saved plans when upgrading. Until an apply or
+`terraform apply -refresh-only` has rewritten the state, `terraform show` and
+`terraform state show` fail with a schema version error; plans are not affected.
+Run the first plan without `-target`: until a resource's state has been upgraded, a
+targeted plan warns `Failed to decode resource from state` for the resources it skips.
+
+During an in-place update, `metadata[0].generation` and `metadata[0].resource_version`
+show `(known after apply)`. This does not itself indicate a change in Kubernetes.
+
+## Version 4: PodDisruptionBudget
+
+`kubernetes_pod_disruption_budget_v1.spec.selector` changes from a block to a
+required object, and `match_expressions` becomes a list of objects. This is an
+intentional version 4 configuration change. Plugin Framework also supports blocks;
+workload selectors such as Deployment selectors retain their existing syntax.
+
+Follow the [PDB migration instructions](../resources/pod_disruption_budget_v1.md#upgrading-the-provider)
+for object syntax, references, `ignore_changes`, module variables, conditional
+values, and Terraform JSON. `selector = {}` selects every pod in the namespace;
+do not substitute it for an absent selector.
+
+Existing versioned resources upgrade at the same address without a moved block
+or re-import. Moving from the deprecated `kubernetes_pod_disruption_budget` is
+unsupported because it uses `policy/v1beta1`, whose empty-selector semantics differ.
+
+An omitted `match_expressions` can produce a one-time `[]` to `null` update.
+Explicit empty label maps or expression values can normalize legacy `null` to
+empty collections. These updates only change state, make no Kubernetes writes,
+and do not replace the PDB. Changes to the actual specification still replace it.
+
+State schema version increases from 0 to 1. Provider 3.x cannot read the upgraded
+state. Back up state and recreate saved plans when upgrading.
+
+## Version 4: Service
+
+`kubernetes_service_v1` changes `spec.session_affinity_config` and its `client_ip`
+child from blocks to object arguments. Both support values computed by Kubernetes.
+The `metadata`, `spec`, and `port` blocks retain their syntax.
+
+Follow the [Service migration instructions](../resources/service_v1.md#framework-migration-session-affinity-syntax)
+for configuration, references, `ignore_changes`, module types, and automatic port allocation.
+Existing versioned resources upgrade at the same address. Moving from
+`kubernetes_service` requires Terraform 1.8 or later and the documented `moved` block.
+State schema version increases to 2; provider 3.x cannot read the upgraded state.
+Back up state and recreate saved plans when upgrading.
+
+## Version 4: Networking
+
+These resources intentionally adopt object arguments for singular nested objects.
+This is a version 4 configuration change; Plugin Framework does not require every
+singleton block to become an object. Apply the syntax changes only to the paths
+listed in the resource guides. Workload selectors, such as Deployment selectors,
+retain their existing block syntax.
+
+| Resource | Blocks that become objects | Repeated blocks that become object lists |
+| --- | --- | --- |
+| [Ingress](../resources/ingress_v1.md) | `spec.default_backend`, `spec.rule[*].http`, path `backend`, and each backend's `resource`, `service`, and `service.port` | `spec.rule[*].http.path` |
+| [IngressClass](../resources/ingress_class_v1.md) | `spec.parameters` | None |
+| [NetworkPolicy](../resources/network_policy_v1.md) | `spec.pod_selector`, each ingress/egress peer's `pod_selector`, `namespace_selector`, and `ip_block` | Each selector's `match_expressions` |
+
+Use `field = { ... }` for objects and `field = [{ ... }]` for repeated objects.
+Replace affected `dynamic` blocks with object expressions or list comprehensions.
+Remove `[0]` only for converted objects in references and `ignore_changes` paths;
+keep indexes for `metadata`, `spec`, rules, paths, and other retained lists.
+Update module variables from `list(object(...))` to `object(...)` for the singular
+values. The linked resource guides include conditional and Terraform JSON examples.
+Preserve the difference between an omitted selector and an empty selector: an empty
+selector can select every pod or namespace.
+
+Existing versioned resources upgrade at the same address. IngressClass and
+NetworkPolicy support moves from their same-API deprecated aliases with Terraform
+1.8 or later. The beta `kubernetes_ingress` resource is not a supported move source.
+
+Explicit empty label maps or expression values can normalize legacy `null` to an
+empty collection in a one-time update after upgrading. That update changes state
+without writing to Kubernetes or replacing the resource; the next plan should be empty.
+
+State schema versions increase from 0 to 1. Provider 3.x cannot read the upgraded
+state. Back up state and recreate saved plans when upgrading.

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -23,6 +24,13 @@ import (
 )
 
 const limitRangeResourceName = "kubernetes_limit_range_v1.test"
+
+var limitRangeUIDPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+
+// limitPath is the state path of an attribute of spec.0.limit.<index>.
+func limitPath(index int, attribute string) tfjsonpath.Path {
+	return tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("limit").AtSliceIndex(index).AtMapKey(attribute)
+}
 
 // splitID splits a "namespace/name" resource ID — the format BuildId produces.
 func splitID(id string) (string, string, error) {
@@ -574,6 +582,120 @@ func TestAccKubernetesLimitRangeV1_defaultRequestStableOnUpdate(t *testing.T) {
 						return nil
 					},
 				),
+			},
+		},
+	})
+}
+
+// Appending, removing and reordering limits updates the object in place, and
+// default_request stays with its own limit: after the Pod limit moves to the front, it
+// does not inherit the Container limit's request from that position.
+func TestAccKubernetesLimitRangeV1_limitListChanges(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	initialConfig := testAccKubernetesLimitRangeV1Config_limitListInitial(name)
+	appendedConfig := testAccKubernetesLimitRangeV1Config_limitListAppended(name)
+	removedConfig := testAccKubernetesLimitRangeV1Config_limitListRemoved(name)
+	reorderedConfig := testAccKubernetesLimitRangeV1Config_limitListReordered(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	expectUpdate := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+	}
+	containerRequest := knownvalue.MapExact(map[string]knownvalue.Check{"cpu": knownvalue.StringExact("100m")})
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: initialConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "type"), knownvalue.StringExact("Container")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), containerRequest),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "type"), knownvalue.StringExact("PersistentVolumeClaim")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "default_request"), knownvalue.Null()),
+				},
+			},
+			{
+				Config:           appendedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: expectUpdate},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(2, "type"), knownvalue.StringExact("Pod")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(2, "default_request"), knownvalue.Null()),
+				},
+			},
+			{
+				Config:           removedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: expectUpdate},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "type"), knownvalue.StringExact("Pod")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "min"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "default_request"), knownvalue.Null()),
+				},
+			},
+			{
+				Config:           reorderedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: expectUpdate},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "type"), knownvalue.StringExact("Pod")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "type"), knownvalue.StringExact("Container")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "default_request"), containerRequest),
+				},
+			},
+			{
+				// The API holds the same limits, in the same order, as state.
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// Swapping a Container limit whose default_request the API server filled in with a Pod
+// limit: the request stays on the Container limit, and the Pod limit gets none. Before,
+// the request was carried by list position onto the Pod limit until the next refresh.
+func TestAccKubernetesLimitRangeV1_limitSwapServerFilledDefaultRequest(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	containerFirstConfig := testAccKubernetesLimitRangeV1Config_containerThenPod(name)
+	podFirstConfig := testAccKubernetesLimitRangeV1Config_podThenContainer(name)
+	serverFilledRequest := knownvalue.MapExact(map[string]knownvalue.Check{
+		"cpu":    knownvalue.StringExact("300m"),
+		"memory": knownvalue.StringExact("256Mi"),
+	})
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: containerFirstConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), serverFilledRequest),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "default_request"), knownvalue.Null()),
+				},
+			},
+			{
+				Config: podFirstConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "type"), knownvalue.StringExact("Pod")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "type"), knownvalue.StringExact("Container")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "default_request"), serverFilledRequest),
+				},
+			},
+			{
+				// State already matches the API, so a refreshing plan is empty.
+				Config: podFirstConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
 			},
 		},
 	})
@@ -1167,6 +1289,183 @@ resource "kubernetes_limit_range_v1" "test" {
       max = {
         cpu = "lots"
       }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_limitListInitial(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type            = "Container"
+      default         = { cpu = "200m" }
+      default_request = { cpu = "100m" }
+    }
+
+    limit {
+      type = "PersistentVolumeClaim"
+      min  = { storage = "1Gi" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_limitListAppended(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type            = "Container"
+      default         = { cpu = "200m" }
+      default_request = { cpu = "100m" }
+    }
+
+    limit {
+      type = "PersistentVolumeClaim"
+      min  = { storage = "1Gi" }
+    }
+
+    limit {
+      type = "Pod"
+      max  = { cpu = "2" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_limitListRemoved(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type            = "Container"
+      default         = { cpu = "200m" }
+      default_request = { cpu = "100m" }
+    }
+
+    limit {
+      type = "Pod"
+      max  = { cpu = "2" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_limitListReordered(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Pod"
+      max  = { cpu = "2" }
+    }
+
+    limit {
+      type            = "Container"
+      default         = { cpu = "200m" }
+      default_request = { cpu = "100m" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_containerThenPod(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type    = "Container"
+      default = { cpu = "300m", memory = "256Mi" }
+    }
+
+    limit {
+      type = "Pod"
+      max  = { cpu = "1", memory = "1Gi" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_podThenContainer(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Pod"
+      max  = { cpu = "1", memory = "1Gi" }
+    }
+
+    limit {
+      type    = "Container"
+      default = { cpu = "300m", memory = "256Mi" }
     }
   }
 }

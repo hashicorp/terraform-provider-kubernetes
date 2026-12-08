@@ -271,7 +271,8 @@ func TestAccLimitRange_UpgradeFromSDKV2_emptyMapsGenerateName(t *testing.T) {
 	testAccLimitRangeMigrationExpectingUpdate(t, config)
 }
 
-// Every attribute at once — catches a field dropped from FlattenNamespacedMetadata.
+// Every attribute at once, in all three limit types — catches a field dropped from
+// FlattenNamespacedMetadata or from the spec conversion.
 func TestAccLimitRange_UpgradeFromSDKV2_completeName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesLimitRangeV1MigrationConfig_complete(name)
@@ -832,14 +833,66 @@ resource "kubernetes_limit_range_v1" "test" {
     limit {
       type = "Container"
 
-      default = {
-        cpu    = "200m"
-        memory = "512M"
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
       }
 
       default_request = {
-        cpu    = "100m"
-        memory = "256M"
+        cpu               = "250m"
+        memory            = "256Mi"
+        ephemeral-storage = "256Mi"
+      }
+
+      default = {
+        cpu               = "500m"
+        memory            = "512Mi"
+        ephemeral-storage = "512Mi"
+      }
+
+      max = {
+        cpu               = "2"
+        memory            = "4Gi"
+        ephemeral-storage = "2Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "4"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "Pod"
+
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
+      }
+
+      max = {
+        cpu               = "4"
+        memory            = "8Gi"
+        ephemeral-storage = "4Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "4"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "PersistentVolumeClaim"
+
+      min = {
+        storage = "1Gi"
+      }
+
+      max = {
+        storage = "50Gi"
       }
     }
   }
@@ -876,14 +929,66 @@ resource "kubernetes_limit_range_v1" "test" {
     limit {
       type = "Container"
 
-      default = {
-        cpu    = "200m"
-        memory = "512M"
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
       }
 
       default_request = {
-        cpu    = "100m"
-        memory = "256M"
+        cpu               = "250m"
+        memory            = "256Mi"
+        ephemeral-storage = "256Mi"
+      }
+
+      default = {
+        cpu               = "500m"
+        memory            = "512Mi"
+        ephemeral-storage = "512Mi"
+      }
+
+      max = {
+        cpu               = "2"
+        memory            = "4Gi"
+        ephemeral-storage = "2Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "4"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "Pod"
+
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
+      }
+
+      max = {
+        cpu               = "4"
+        memory            = "8Gi"
+        ephemeral-storage = "4Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "4"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "PersistentVolumeClaim"
+
+      min = {
+        storage = "1Gi"
+      }
+
+      max = {
+        storage = "50Gi"
       }
     }
   }

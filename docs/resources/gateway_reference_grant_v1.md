@@ -1,11 +1,11 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_reference_grant_v1"
+page_title: "Kubernetes: kubernetes_gateway_reference_grant_v1"
 description: |-
   Manages a namespaced Gateway API v1 ReferenceGrant.
 ---
 
-# kubernetes_reference_grant_v1
+# kubernetes_gateway_reference_grant_v1
 
 Manages a Gateway API v1 ReferenceGrant authorizing supported cross-namespace references into its namespace. Requires preinstalled CRDs. Does not wait for controller reconciliation.
 
@@ -91,7 +91,7 @@ Optional:
 ## Example Usage
 
 ```terraform
-resource "kubernetes_reference_grant_v1" "gateway_certificate" {
+resource "kubernetes_gateway_reference_grant_v1" "gateway_certificate" {
   metadata {
     name      = "gateway-certificate"
     namespace = "certificates"
@@ -121,7 +121,7 @@ not create the namespaces, the Gateway, or the Secret.
 ### All objects of a kind
 
 ```terraform
-resource "kubernetes_reference_grant_v1" "route_backends" {
+resource "kubernetes_gateway_reference_grant_v1" "route_backends" {
   metadata {
     name      = "route-backends"
     namespace = "backends"
@@ -179,7 +179,7 @@ ReferenceGrant from missing CRDs.
 
 ## Timeouts
 
-`kubernetes_reference_grant_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+`kubernetes_gateway_reference_grant_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
 
 - `create` - Default `10 minutes`
 - `read` - Default `10 minutes`
@@ -194,10 +194,26 @@ finalizers and reports any that remain when the timeout expires.
 ReferenceGrant can be imported using its namespace and name, e.g.
 
 ```
-$ terraform import kubernetes_reference_grant_v1.gateway_certificate certificates/gateway-certificate
+$ terraform import kubernetes_gateway_reference_grant_v1.gateway_certificate certificates/gateway-certificate
 ```
 
 Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
 `kind = "ReferenceGrant"`, `namespace`, and `name`. An identity without a
 `namespace` uses `default`. An identity with a different `kind` or
 `api_version` is rejected.
+
+## Migrating from `kubernetes_reference_grant_v1`
+
+Provider v4.0.0-beta1 named this resource
+`kubernetes_reference_grant_v1`. With Terraform 1.8 or later, rename the type
+in your configuration, keep the rest of the configuration, and add:
+
+```terraform
+moved {
+  from = kubernetes_reference_grant_v1.example
+  to   = kubernetes_gateway_reference_grant_v1.example
+}
+```
+
+Terraform records the address change without replacing the ReferenceGrant.
+After applying the move, an unchanged configuration plans no changes.

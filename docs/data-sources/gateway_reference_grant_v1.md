@@ -1,11 +1,11 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_reference_grant_v1"
+page_title: "Kubernetes: kubernetes_gateway_reference_grant_v1"
 description: |-
   Reads an existing namespaced Gateway API v1 ReferenceGrant.
 ---
 
-# kubernetes_reference_grant_v1
+# kubernetes_gateway_reference_grant_v1
 
 Reads an existing Gateway API v1 ReferenceGrant without managing its permissions. Requires preinstalled CRDs.
 
@@ -75,7 +75,7 @@ Read-Only:
 ## Example Usage
 
 ```terraform
-data "kubernetes_reference_grant_v1" "gateway_certificate" {
+data "kubernetes_gateway_reference_grant_v1" "gateway_certificate" {
   metadata {
     name      = "gateway-certificate"
     namespace = "certificates"
@@ -85,7 +85,7 @@ data "kubernetes_reference_grant_v1" "gateway_certificate" {
 output "trusted_namespaces" {
   description = "Source namespaces named in the grant's from entries."
   value = distinct([
-    for source in data.kubernetes_reference_grant_v1.gateway_certificate.spec.from : source.namespace
+    for source in data.kubernetes_gateway_reference_grant_v1.gateway_certificate.spec.from : source.namespace
   ])
 }
 ```

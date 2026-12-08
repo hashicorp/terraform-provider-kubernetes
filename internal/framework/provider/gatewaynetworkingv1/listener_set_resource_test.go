@@ -696,7 +696,7 @@ func TestAccListenerSetV1_trafficFlow(t *testing.T) {
 	}
 	gatewayResourceName := "kubernetes_gateway_v1.test"
 	listenerSetResourceName := "kubernetes_gateway_listener_set_v1.test"
-	listenerSetRouteResourceName := "kubernetes_http_route_v1.listener_set"
+	listenerSetRouteResourceName := "kubernetes_gateway_http_route_v1.listener_set"
 	gatewayUIDPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
 	listenerSetUIDPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
 	gatewaySameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -963,7 +963,7 @@ resource "kubernetes_gateway_v1" "test" {
   }
 }
 
-resource "kubernetes_http_route_v1" "gateway" {
+resource "kubernetes_gateway_http_route_v1" "gateway" {
   metadata {
     name      = %q
     namespace = kubernetes_namespace_v1.test.metadata[0].name
@@ -992,7 +992,7 @@ resource "kubernetes_gateway_listener_set_v1" "test" {
   }
 }
 
-resource "kubernetes_http_route_v1" "listener_set" {
+resource "kubernetes_gateway_http_route_v1" "listener_set" {
   metadata {
     name      = %q
     namespace = kubernetes_namespace_v1.test.metadata[0].name

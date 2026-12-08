@@ -1,6 +1,6 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_http_route_v1"
+page_title: "Kubernetes: kubernetes_gateway_http_route_v1"
 description: |-
   Reads an existing namespaced Gateway API v1 HTTPRoute.
 ---
@@ -13,7 +13,7 @@ description: |-
 
 ## Example Usage
 
-{{tffile "examples/data-sources/http_route_v1/example_1.tf"}}
+{{tffile "examples/data-sources/gateway_http_route_v1/example_1.tf"}}
 
 `status.parents` has one entry for each parent and controller that reports on
 the route. Select yours by `controller_name`, which matches the

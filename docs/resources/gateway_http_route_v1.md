@@ -1,11 +1,11 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_http_route_v1"
+page_title: "Kubernetes: kubernetes_gateway_http_route_v1"
 description: |-
   Manages a namespaced Gateway API v1 HTTPRoute.
 ---
 
-# kubernetes_http_route_v1
+# kubernetes_gateway_http_route_v1
 
 Manages a namespaced Gateway API v1 HTTPRoute. Requires preinstalled Gateway API CRDs. Creation waits for API persistence, not for a controller to accept the route.
 
@@ -582,7 +582,7 @@ Read-Only:
 ## Example Usage
 
 ```terraform
-resource "kubernetes_http_route_v1" "example" {
+resource "kubernetes_gateway_http_route_v1" "example" {
   metadata {
     name      = "example"
     namespace = "default"
@@ -616,7 +616,7 @@ attributes: write `spec = { ... }` and `rules = [{ ... }]`. `metadata` and
 ### Matches, filters, weights and redirects
 
 ```terraform
-resource "kubernetes_http_route_v1" "canary" {
+resource "kubernetes_gateway_http_route_v1" "canary" {
   metadata {
     name      = "canary"
     namespace = "default"
@@ -771,7 +771,7 @@ missing HTTPRoute from missing CRDs.
 
 ## Timeouts
 
-`kubernetes_http_route_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+`kubernetes_gateway_http_route_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
 
 - `create` - Default `10 minutes`
 - `read` - Default `10 minutes`
@@ -786,10 +786,26 @@ finalizers and reports any that remain when the timeout expires.
 HTTPRoute can be imported using its namespace and name, e.g.
 
 ```
-$ terraform import kubernetes_http_route_v1.example default/example
+$ terraform import kubernetes_gateway_http_route_v1.example default/example
 ```
 
 Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
 `kind = "HTTPRoute"`, `namespace`, and `name`. An identity without a
 `namespace` uses `default`. An identity with a different `kind` or
 `api_version` is rejected.
+
+## Migrating from `kubernetes_http_route_v1`
+
+Provider v4.0.0-beta1 named this resource
+`kubernetes_http_route_v1`. With Terraform 1.8 or later, rename the type in
+your configuration, keep the rest of the configuration, and add:
+
+```terraform
+moved {
+  from = kubernetes_http_route_v1.example
+  to   = kubernetes_gateway_http_route_v1.example
+}
+```
+
+Terraform records the address change without replacing the HTTPRoute. After
+applying the move, an unchanged configuration plans no changes.

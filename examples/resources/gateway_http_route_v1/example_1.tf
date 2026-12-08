@@ -1,4 +1,4 @@
-resource "kubernetes_http_route_v1" "example" {
+resource "kubernetes_gateway_http_route_v1" "example" {
   metadata {
     name      = "example"
     namespace = "default"

@@ -28,14 +28,14 @@ type httpRouteDataModel struct {
 
 var _ datasource.DataSourceWithConfigure = (*HTTPRouteDataSource)(nil)
 
-// NewHTTPRouteDataSource returns the factory for the kubernetes_http_route_v1
+// NewHTTPRouteDataSource returns the factory for the kubernetes_gateway_http_route_v1
 // data source.
 func NewHTTPRouteDataSource() datasource.DataSource { return &HTTPRouteDataSource{} }
 
 // Metadata implements [datasource.DataSource] so lookups use the same v1 type
 // suffix as the managed resource.
 func (d *HTTPRouteDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_http_route_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_http_route_v1"
 }
 
 // Configure implements [datasource.DataSourceWithConfigure] and defers client

@@ -1,4 +1,4 @@
-resource "kubernetes_reference_grant_v1" "gateway_certificate" {
+resource "kubernetes_gateway_reference_grant_v1" "gateway_certificate" {
   metadata {
     name      = "gateway-certificate"
     namespace = "certificates"

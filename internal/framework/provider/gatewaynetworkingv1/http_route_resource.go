@@ -28,14 +28,15 @@ var (
 	_ resource.ResourceWithImportState    = (*HTTPRouteResource)(nil)
 	_ resource.ResourceWithIdentity       = (*HTTPRouteResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*HTTPRouteResource)(nil)
+	_ resource.ResourceWithMoveState      = (*HTTPRouteResource)(nil)
 )
 
-// NewHTTPRoute returns the factory for the kubernetes_http_route_v1 resource.
+// NewHTTPRoute returns the factory for the kubernetes_gateway_http_route_v1 resource.
 func NewHTTPRoute() resource.Resource { return &HTTPRouteResource{} }
 
 // Metadata implements [resource.Resource] with the versioned HTTPRoute type name.
 func (r *HTTPRouteResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_http_route_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_http_route_v1"
 }
 
 // Configure implements [resource.ResourceWithConfigure] and defers client

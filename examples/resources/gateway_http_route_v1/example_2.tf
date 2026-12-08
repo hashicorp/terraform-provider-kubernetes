@@ -1,4 +1,4 @@
-resource "kubernetes_http_route_v1" "canary" {
+resource "kubernetes_gateway_http_route_v1" "canary" {
   metadata {
     name      = "canary"
     namespace = "default"

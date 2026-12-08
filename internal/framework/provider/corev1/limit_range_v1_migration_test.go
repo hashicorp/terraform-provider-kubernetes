@@ -22,8 +22,8 @@ import (
 
 // ── upgrade (same type, SDKv2 state → Framework) ─────────────────────────────
 
-// sdkv2LimitRangeProviderVersion is the last release that served
-// kubernetes_limit_range_v1 from the SDKv2 implementation.
+// sdkv2LimitRangeProviderVersion is a released SDKv2 version that served
+// kubernetes_limit_range_v1 (3.5.0 is the last one); any such release can be pinned.
 const sdkv2LimitRangeProviderVersion = "3.2.1"
 
 // sdkv2PreIdentityLimitRangeProviderVersion predates resource identity (2.38.0).
@@ -695,9 +695,9 @@ resource "kubernetes_limit_range_v1" "test" {
 `, name)
 }
 
-// kubernetes.io/metadata.name is set by the API server to the namespace name; the
-// filtering rules drop it unless the practitioner declared it. Declaring it with the
-// value the server would assign keeps the config valid while exercising that exemption.
+// kubernetes.io/metadata.name has an internal (kubernetes.io/) prefix, so the filtering
+// rules drop it unless the practitioner declared it. The API server does not set it on a
+// LimitRange (it does on a Namespace); declaring it here exercises that exemption.
 func testAccKubernetesLimitRangeV1MigrationConfig_declaredInternalLabel(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
   metadata {
@@ -796,10 +796,10 @@ func testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsGenerateName(prefix, 
 
 resource "kubernetes_limit_range_v1" "test" {
   metadata {
-    annotations  = {}
+    annotations   = {}
     generate_name = %[2]q
-    labels       = {}
-    namespace    = kubernetes_namespace_v1.test.metadata.0.name
+    labels        = {}
+    namespace     = kubernetes_namespace_v1.test.metadata.0.name
   }
 }
 `, ns, prefix)

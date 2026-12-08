@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
@@ -19,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
+	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	corev1api "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -33,15 +33,6 @@ var (
 // limitPath is the state path of an attribute of spec.0.limit.<index>.
 func limitPath(index int, attribute string) tfjsonpath.Path {
 	return tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("limit").AtSliceIndex(index).AtMapKey(attribute)
-}
-
-// splitID splits a "namespace/name" resource ID — the format BuildId produces.
-func splitID(id string) (string, string, error) {
-	parts := strings.SplitN(id, "/", 2)
-	if len(parts) != 2 {
-		return "", "", fmt.Errorf("unexpected ID format %q, expected namespace/name", id)
-	}
-	return parts[0], parts[1], nil
 }
 
 // ── lifecycle tests ───────────────────────────────────────────────────────────
@@ -559,7 +550,7 @@ func testAccKubernetesLimitRangeV1DeleteOutOfBand(n string) resource.TestCheckFu
 		if err != nil {
 			return err
 		}
-		ns, name, err := splitID(rs.Primary.ID)
+		ns, name, err := kubernetes.IdParts(rs.Primary.ID)
 		if err != nil {
 			return err
 		}
@@ -794,7 +785,7 @@ func testAccCheckKubernetesLimitRangeV1Destroy(s *terraform.State) error {
 		if rs.Type != "kubernetes_limit_range_v1" {
 			continue
 		}
-		ns, name, err := splitID(rs.Primary.ID)
+		ns, name, err := kubernetes.IdParts(rs.Primary.ID)
 		if err != nil {
 			return err
 		}
@@ -818,7 +809,7 @@ func testAccCheckKubernetesLimitRangeV1Exists(n string, obj *corev1api.LimitRang
 		if err != nil {
 			return err
 		}
-		ns, name, err := splitID(rs.Primary.ID)
+		ns, name, err := kubernetes.IdParts(rs.Primary.ID)
 		if err != nil {
 			return err
 		}

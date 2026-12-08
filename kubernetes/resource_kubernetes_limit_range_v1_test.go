@@ -309,7 +309,8 @@ func testAccCheckKubernetesLimitRangeExists(n string, obj *api.LimitRange) resou
 	}
 }
 
-// ── HCL configs (shared with framework tests via testAccKubernetesLimitRangeV1Config_* names) ──
+// HCL configs for the deprecated kubernetes_limit_range. The framework tests in
+// internal/framework/provider/corev1 have their own copies for kubernetes_limit_range_v1.
 
 func testAccKubernetesLimitRangeV1Config_empty(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_namespace" "test" {

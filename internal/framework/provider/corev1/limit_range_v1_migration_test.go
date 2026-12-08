@@ -104,6 +104,71 @@ func testAccLimitRangeMigrationWithAction(t *testing.T, sdkv2Version, config str
 	})
 }
 
+// testAccLimitRangeMigrationNoRefresh is the upgrade as `terraform plan -refresh=false` sees
+// it; a refreshing plan rewrites state through Read first and hides it.
+//
+// Step 2 is a PlanOnly step directly after the SDKv2 step. NoRefresh applies to every plan in
+// the test case, so both of its plans compare config with the upgraded state itself. SDKv2
+// stored an unset generate_name as "", which the framework holds as null, so shapes configured
+// with name plan a one-time update. Step 3 applies it: the update must not replace or modify
+// the object, so uid and resource_version stay the same.
+func testAccLimitRangeMigrationNoRefresh(t *testing.T, config string, action plancheck.ResourceActionType) {
+	t.Helper()
+
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectAction := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(limitRangeResourceName, action),
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesLimitRangeV1Destroy,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: sdkv2LimitRangeProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				PlanOnly:                 true,
+				// The kubernetes_namespace_v1 in the config is upgraded from SDKv2 too and
+				// plans its own one-time generate_name update, so the plan is never empty;
+				// the plan checks assert this resource's action.
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh:  expectAction,
+					PostApplyPostRefresh: expectAction,
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectAction,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
+				},
+			},
+		},
+	})
+}
+
 // Minimal shape: name + namespace, no spec.
 func TestAccLimitRange_UpgradeFromSDKV2_empty(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -285,6 +350,46 @@ func TestAccLimitRange_UpgradeFromSDKV2_multipleLimits(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesLimitRangeV1MigrationConfig_multipleLimits(name)
 	testAccLimitRangeMigration(t, config)
+}
+
+// Upgrade from SDKv2, planned with -refresh=false
+
+func TestAccLimitRange_UpgradeFromSDKV2NoRefresh_basicName(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_basic(name)
+	testAccLimitRangeMigrationNoRefresh(t, config, plancheck.ResourceActionUpdate)
+}
+
+func TestAccLimitRange_UpgradeFromSDKV2NoRefresh_generatedName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_generatedName(prefix, ns)
+	testAccLimitRangeMigrationNoRefresh(t, config, plancheck.ResourceActionNoop)
+}
+
+func TestAccLimitRange_UpgradeFromSDKV2NoRefresh_emptyMapsName(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsName(name)
+	testAccLimitRangeMigrationNoRefresh(t, config, plancheck.ResourceActionUpdate)
+}
+
+func TestAccLimitRange_UpgradeFromSDKV2NoRefresh_emptySpecMaps(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_emptySpecMaps(name)
+	testAccLimitRangeMigrationNoRefresh(t, config, plancheck.ResourceActionUpdate)
+}
+
+func TestAccLimitRange_UpgradeFromSDKV2NoRefresh_completeName(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_complete(name)
+	testAccLimitRangeMigrationNoRefresh(t, config, plancheck.ResourceActionUpdate)
+}
+
+func TestAccLimitRange_UpgradeFromSDKV2NoRefresh_completeGenerateName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_completeGenerateName(prefix, ns)
+	testAccLimitRangeMigrationNoRefresh(t, config, plancheck.ResourceActionNoop)
 }
 
 // Pre-identity: state from before 2.38.0 has no identity at all — exercises UpgradeIdentity.

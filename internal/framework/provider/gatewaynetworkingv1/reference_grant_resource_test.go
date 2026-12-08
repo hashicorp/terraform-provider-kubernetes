@@ -27,7 +27,7 @@ import (
 	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
 
-const referenceGrantResourceName = "kubernetes_reference_grant_v1.test"
+const referenceGrantResourceName = "kubernetes_gateway_reference_grant_v1.test"
 
 // TestAccReferenceGrantV1_lifecycle verifies permission updates, import and data-source parity.
 // Omitting the target name must remove it from both state and the API object.
@@ -41,16 +41,16 @@ func TestAccReferenceGrantV1_lifecycle(t *testing.T) {
 		checks := []resource.TestCheckFunc{
 			testAccReferenceGrantSpec(client, namespace, name, referenceGrantExpectedSpec(name, target)),
 			resource.TestCheckResourceAttr(referenceGrantResourceName, "id", namespace+"/"+name),
-			resource.TestCheckResourceAttrPair(referenceGrantResourceName, "metadata.0.uid", "data.kubernetes_reference_grant_v1.test", "metadata.0.uid"),
-			resource.TestCheckResourceAttr("data.kubernetes_reference_grant_v1.test", "spec.from.0.namespace", name),
-			resource.TestCheckResourceAttr("data.kubernetes_reference_grant_v1.test", "spec.to.0.group", ""),
+			resource.TestCheckResourceAttrPair(referenceGrantResourceName, "metadata.0.uid", "data.kubernetes_gateway_reference_grant_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "spec.from.0.namespace", name),
+			resource.TestCheckResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "spec.to.0.group", ""),
 		}
 		if target == "" {
 			checks = append(checks,
 				resource.TestCheckNoResourceAttr(referenceGrantResourceName, "spec.to.0.name"),
-				resource.TestCheckNoResourceAttr("data.kubernetes_reference_grant_v1.test", "spec.to.0.name"))
+				resource.TestCheckNoResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "spec.to.0.name"))
 		} else {
-			checks = append(checks, resource.TestCheckResourceAttr("data.kubernetes_reference_grant_v1.test", "spec.to.0.name", target))
+			checks = append(checks, resource.TestCheckResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "spec.to.0.name", target))
 		}
 		step := resource.TestStep{
 			Config: config, Check: resource.ComposeAggregateTestCheckFunc(checks...),
@@ -96,8 +96,8 @@ to = [
 		{ResourceName: referenceGrantResourceName, ImportState: true, ImportStateVerify: true},
 		{Config: base, Check: resource.ComposeAggregateTestCheckFunc(
 			testAccReferenceGrantSpec(client, namespace, name, referenceGrantExpectedSpec(name, "secret-a")),
-			resource.TestCheckResourceAttr("data.kubernetes_reference_grant_v1.test", "spec.from.#", "1"),
-			resource.TestCheckResourceAttr("data.kubernetes_reference_grant_v1.test", "spec.to.#", "1"),
+			resource.TestCheckResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "spec.from.#", "1"),
+			resource.TestCheckResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "spec.to.#", "1"),
 		), ConfigPlanChecks: resource.ConfigPlanChecks{
 			PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(referenceGrantResourceName, plancheck.ResourceActionUpdate)},
 			PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
@@ -146,7 +146,7 @@ func TestAccReferenceGrantV1_metadata(t *testing.T) {
 			}
 			return resource.ComposeAggregateTestCheckFunc(
 				resource.TestCheckNoResourceAttr(referenceGrantResourceName, "metadata.0.labels.external.example/owner"),
-				resource.TestCheckResourceAttr("data.kubernetes_reference_grant_v1.test", "metadata.0.labels.external.example/owner", "controller"),
+				resource.TestCheckResourceAttr("data.kubernetes_gateway_reference_grant_v1.test", "metadata.0.labels.external.example/owner", "controller"),
 			)(state)
 		}, ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
 	}
@@ -378,7 +378,7 @@ func TestAccReferenceGrantV1_dataSourceNotFound(t *testing.T) {
 	testCase, _ := testAccReferenceGrantTestCase(t)
 	testCase.Steps = []resource.TestStep{{
 		Config: fmt.Sprintf(`
-data "kubernetes_reference_grant_v1" "test" {
+data "kubernetes_gateway_reference_grant_v1" "test" {
   metadata {
     name      = %q
     namespace = %q
@@ -409,7 +409,7 @@ func testAccReferenceGrantTestCase(t *testing.T) (resource.TestCase, func() (gat
 			return err
 		}
 		for address, rs := range state.RootModule().Resources {
-			if strings.HasPrefix(address, "data.") || rs.Type != "kubernetes_reference_grant_v1" {
+			if strings.HasPrefix(address, "data.") || rs.Type != "kubernetes_gateway_reference_grant_v1" {
 				continue
 			}
 			if rs.Primary == nil {
@@ -483,10 +483,10 @@ func referenceGrantConfig(name, namespace, target string) string {
 // resource state.
 func referenceGrantDataSourceConfig() string {
 	return `
-data "kubernetes_reference_grant_v1" "test" {
+data "kubernetes_gateway_reference_grant_v1" "test" {
   metadata {
-    name      = kubernetes_reference_grant_v1.test.metadata[0].name
-    namespace = kubernetes_reference_grant_v1.test.metadata[0].namespace
+    name      = kubernetes_gateway_reference_grant_v1.test.metadata[0].name
+    namespace = kubernetes_gateway_reference_grant_v1.test.metadata[0].namespace
   }
 }
 `
@@ -517,7 +517,7 @@ to = [{
 // validation scenarios.
 func referenceGrantResourceConfigWithSpec(name, namespace, spec string) string {
 	return fmt.Sprintf(`
-resource "kubernetes_reference_grant_v1" "test" {
+resource "kubernetes_gateway_reference_grant_v1" "test" {
   metadata {
     name      = %q
     namespace = %q

@@ -235,6 +235,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		policyv1.NewPodDisruptionBudgetV1,
 		rbacv1.NewClusterRoleBindingV1,
 		generic.NewAnnotations,
+		generic.NewEnv,
 		rbacv1.NewRoleBindingV1,
 		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,

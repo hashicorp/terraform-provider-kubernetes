@@ -1,0 +1,7 @@
+```release-note:note
+`resource/kubernetes_env`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. A first plan with `-refresh=false` may show a one-time in-place update that normalizes an unset `metadata.namespace` from `""` to `null`; it does not replace the resource or write to the target object.
+```
+
+```release-note:bug
+`resource/kubernetes_env`: `value_from.field_ref` and `value_from.resource_field_ref` now work. Earlier versions did not send `field_path`, `resource` or `divisor` to the API, so every apply that used them failed.
+```

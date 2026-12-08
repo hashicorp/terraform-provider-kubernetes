@@ -894,3 +894,147 @@ func validateGatewayRouteMirror(ctx context.Context, value types.Object, mirrorP
 		}
 	}
 }
+
+// gatewayL4RouteRulesSchema is the single-rule schema shared by TLSRoute, TCPRoute, and UDPRoute.
+func gatewayL4RouteRulesSchema() schema.ListNestedAttribute {
+	rules := gatewayList(map[string]schema.Attribute{
+		"name":         gatewayRouteSectionName(),
+		"backend_refs": gatewayList(gatewayRouteBackendRefAttributes(), true, 1, 16),
+	}, true, 1, 1)
+	rules.Description = "Exactly one rule."
+	return rules
+}
+
+func gatewayL4RouteRuleTypes() map[string]attr.Type {
+	return gatewayL4RouteRulesSchema().GetType().(types.ListType).ElemType.(types.ObjectType).AttrTypes
+}
+
+func gatewayL4RouteBackendRefTypes() map[string]attr.Type {
+	return gatewayL4RouteRuleTypes()["backend_refs"].(types.ListType).ElemType.(types.ObjectType).AttrTypes
+}
+
+type gatewayL4RouteRule struct {
+	Name        types.String `tfsdk:"name"`
+	BackendRefs types.List   `tfsdk:"backend_refs"`
+}
+
+type gatewayL4RouteBackendRef struct {
+	Group     types.String `tfsdk:"group"`
+	Kind      types.String `tfsdk:"kind"`
+	Name      types.String `tfsdk:"name"`
+	Namespace types.String `tfsdk:"namespace"`
+	Port      types.Int64  `tfsdk:"port"`
+	Weight    types.Int64  `tfsdk:"weight"`
+}
+
+// gatewayL4RouteAPIRule is a read-only neutral view; per-element conversions share BackendRefs.
+type gatewayL4RouteAPIRule struct {
+	Name        *gatewayv1.SectionName
+	BackendRefs []gatewayv1.BackendRef
+}
+
+type gatewayL4RouteRuleType interface {
+	gatewayv1.TLSRouteRule | gatewayv1.TCPRouteRule | gatewayv1.UDPRouteRule
+}
+
+func expandGatewayL4RouteRules[R gatewayL4RouteRuleType](ctx context.Context, values types.List, diags *diag.Diagnostics) []R {
+	if values.IsNull() || values.IsUnknown() {
+		return nil
+	}
+
+	var rules []gatewayL4RouteRule
+	diags.Append(values.ElementsAs(ctx, &rules, false)...)
+	if diags.HasError() {
+		return nil
+	}
+
+	out := make([]R, len(rules))
+	for index, rule := range rules {
+		var name *gatewayv1.SectionName
+		if !rule.Name.IsNull() && !rule.Name.IsUnknown() {
+			if value := rule.Name.ValueString(); value != "" {
+				sectionName := gatewayv1.SectionName(value)
+				name = &sectionName
+			}
+		}
+
+		var backendRefs []gatewayv1.BackendRef
+		if !rule.BackendRefs.IsNull() && !rule.BackendRefs.IsUnknown() {
+			var backends []gatewayL4RouteBackendRef
+			diags.Append(rule.BackendRefs.ElementsAs(ctx, &backends, false)...)
+			if diags.HasError() {
+				return nil
+			}
+			backendRefs = make([]gatewayv1.BackendRef, 0, len(backends))
+			for _, backend := range backends {
+				backendRefs = append(backendRefs, expandGatewayRouteBackendRef(gatewayRouteBackendObject{
+					Group: backend.Group, Kind: backend.Kind, Name: backend.Name, Namespace: backend.Namespace, Port: backend.Port,
+				}, backend.Weight))
+			}
+		}
+
+		out[index] = R(gatewayL4RouteAPIRule{Name: name, BackendRefs: backendRefs})
+	}
+	return out
+}
+
+func flattenGatewayL4RouteRules[R gatewayL4RouteRuleType](ctx context.Context, rules []R, diags *diag.Diagnostics) types.List {
+	out := make([]gatewayL4RouteRule, 0, len(rules))
+	for _, rule := range rules {
+		apiRule := gatewayL4RouteAPIRule(rule)
+		name := types.StringNull()
+		if apiRule.Name != nil {
+			name = types.StringValue(string(*apiRule.Name))
+		}
+
+		backendRefs := make([]gatewayL4RouteBackendRef, 0, len(apiRule.BackendRefs))
+		for _, ref := range apiRule.BackendRefs {
+			backend, weight := flattenGatewayRouteBackendRef(ref)
+			backendRefs = append(backendRefs, gatewayL4RouteBackendRef{
+				Group: backend.Group, Kind: backend.Kind, Name: backend.Name, Namespace: backend.Namespace,
+				Port: backend.Port, Weight: weight,
+			})
+		}
+		backendRefsList := gatewayObjects(ctx, gatewayL4RouteBackendRefTypes(), backendRefs, diags)
+		out = append(out, gatewayL4RouteRule{Name: name, BackendRefs: backendRefsList})
+	}
+
+	list := gatewayObjects(ctx, gatewayL4RouteRuleTypes(), out, diags)
+	return gatewayPreserveEmptyList(list, nil)
+}
+
+func validateGatewayL4RouteRules(ctx context.Context, values types.List, kind string, diags *diag.Diagnostics) {
+	if values.IsNull() || values.IsUnknown() {
+		return
+	}
+
+	for ruleIndex, value := range values.Elements() {
+		ruleObject, ok := value.(types.Object)
+		if !ok || ruleObject.IsNull() || ruleObject.IsUnknown() {
+			continue
+		}
+		var rule gatewayL4RouteRule
+		d := ruleObject.As(ctx, &rule, basetypes.ObjectAsOptions{})
+		diags.Append(d...)
+		if d.HasError() || rule.BackendRefs.IsNull() || rule.BackendRefs.IsUnknown() {
+			continue
+		}
+
+		for backendIndex, backendValue := range rule.BackendRefs.Elements() {
+			backendObject, ok := backendValue.(types.Object)
+			if !ok || backendObject.IsNull() || backendObject.IsUnknown() {
+				continue
+			}
+			var backend gatewayL4RouteBackendRef
+			d := backendObject.As(ctx, &backend, basetypes.ObjectAsOptions{})
+			diags.Append(d...)
+			if d.HasError() {
+				continue
+			}
+			backendPath := path.Root("spec").AtName("rules").AtListIndex(ruleIndex).AtName("backend_refs").AtListIndex(backendIndex)
+			validateGatewayRouteBackendPort(gatewayRouteBackendObject{
+				Group: backend.Group, Kind: backend.Kind, Name: backend.Name, Namespace: backend.Namespace, Port: backend.Port,
+			}, backendPath, kind, diags)
+		}
+	}
+}

@@ -48,12 +48,12 @@ Nested Schema for `spec`
 
 ### Required
 
-- `audit_annotations` (Block List, Min: 1) AuditAnnotations contains CEL expressions which are used to produce audit annotations for the audit event of the API request. (see below for nested schema)
 - `failure_policy` (String) FailurePolicy defines how to handle failures for the admission policy. Failures can occur from CEL expression parse errors, type check errors, runtime errors and invalid or misconfigured policy definitions or bindings. Allowed values are Fail or Ignore. Defaults to Fail.
 - `match_constraints` (Block, Min: 1, Max: 1) MatchConstraints specifies what resources this policy is designed to validate. The policy cares about a request if it matches all Constraints. (see below for nested schema)
 
 ### Optional
 
+- `audit_annotations` (Block List) AuditAnnotations contains CEL expressions which are used to produce audit annotations for the audit event of the API request. At least one of `validations` or `audit_annotations` is required. (see below for nested schema)
 - `match_conditions` (Block List) MatchConditions is a list of conditions that must be met for a request to be validated. Match conditions filter requests that have already been matched by the rules. An empty list of matchConditions matches all requests. (see below for nested schema)
 - `param_kind` (Block, Max: 1) ParamKind specifies the kind of resources used to parameterize this policy. If absent, there are no parameters for this policy. (see below for nested schema)
 - `validations` (Block List) Validations contain CEL expressions which is used to apply the validation. (see below for nested schema)
@@ -171,10 +171,10 @@ Nested Schema for `spec.validations`
 ### Required
 
 - `expression` (String) Expression represents the CEL expression which is evaluated to validate the resource. Must evaluate to bool.
-- `message` (String) Message represents the message displayed when validation fails. The message is required if the Expression contains line breaks.
 
 ### Optional
 
+- `message` (String) Message represents the message displayed when validation fails. The message is required if the Expression contains line breaks.
 - `message_expression` (String) MessageExpression declares a CEL expression that evaluates to the validation failure message that is returned when this rule fails.
 - `reason` (String) Reason represents a machine-readable description of why this validation failed. Valid values are: Unauthorized, Forbidden, Invalid, RequestEntityTooLarge. If not set, Invalid is used.
 

@@ -27,6 +27,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
@@ -169,6 +170,42 @@ func TestNamespaceUpdateNoPatch(t *testing.T) {
 				t.Errorf("identity = %v, want %v", gotIdentity, wantIdentity)
 			}
 		})
+	}
+}
+
+// Terraform before 1.12 sends no identity; Read must still return one when it removes a missing namespace.
+func TestNamespaceReadMissingWithoutIdentity(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Error(writer, `{"kind":"Status","apiVersion":"v1","reason":"NotFound","code":404}`, http.StatusNotFound)
+	}))
+	defer server.Close()
+	client, err := k8sclient.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	namespace := &corev1.NamespaceV1{SDKv2Meta: func() any { return namespaceUpdateClientsets{client: client} }}
+	var schemaResponse fwresource.SchemaResponse
+	namespace.Schema(ctx, fwresource.SchemaRequest{}, &schemaResponse)
+	stateValue, err := tfprotov6.RawState{JSON: []byte(`{"id":"test","metadata":[{"name":"test"}]}`)}.Unmarshal(schemaResponse.Schema.Type().TerraformType(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := tfsdk.State{Schema: schemaResponse.Schema, Raw: stateValue}
+	identitySchema := common.IdentitySchema()
+	response := fwresource.ReadResponse{State: state, Identity: &tfsdk.ResourceIdentity{
+		Schema: identitySchema, Raw: tftypes.NewValue(identitySchema.Type().TerraformType(ctx), nil),
+	}}
+	namespace.Read(ctx, fwresource.ReadRequest{State: state}, &response)
+	if response.Diagnostics.HasError() || !response.State.Raw.IsNull() {
+		t.Fatalf("missing namespace was not removed: %v", response.Diagnostics)
+	}
+	var got common.ResourceIdentity
+	if diags := response.Identity.Get(ctx, &got); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if want := (common.ResourceIdentity{APIVersion: types.StringValue("v1"), Kind: types.StringValue("Namespace"), Name: types.StringValue("test")}); got != want {
+		t.Errorf("identity = %v, want %v", got, want)
 	}
 }
 

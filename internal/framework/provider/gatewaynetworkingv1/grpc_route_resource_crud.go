@@ -89,6 +89,7 @@ func (r *GRPCRouteResource) Read(ctx context.Context, req resource.ReadRequest, 
 		resp.Diagnostics.AddError("Invalid GRPCRoute state", err.Error())
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, grpcRouteIdentity(namespace, name))...)
 	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -106,12 +107,6 @@ func (r *GRPCRouteResource) Read(ctx context.Context, req resource.ReadRequest, 
 		if endpointErr := gatewayEndpoint(ctx, discover, "grpcroutes", "GRPCRoute"); endpointErr != nil {
 			resp.Diagnostics.AddError("GRPCRoute API unavailable", endpointErr.Error())
 			return
-		}
-		// Terraform before 1.12 sends no identity on refresh, upgraded pre-identity
-		// state has only null fields, and the framework requires one when Read
-		// removes a missing object.
-		if resp.Identity != nil && resp.Identity.Raw.IsFullyNull() {
-			resp.Diagnostics.Append(resp.Identity.Set(ctx, grpcRouteIdentity(namespace, name))...)
 		}
 		resp.State.RemoveResource(ctx)
 		return
@@ -138,7 +133,6 @@ func (r *GRPCRouteResource) Read(ctx context.Context, req resource.ReadRequest, 
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, grpcRouteIdentity(namespace, name))...)
 }
 
 // Update implements [resource.Resource]. It uses resourceVersion to guard

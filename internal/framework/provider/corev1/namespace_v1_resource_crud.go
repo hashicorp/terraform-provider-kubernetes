@@ -147,6 +147,11 @@ func (n *NamespaceV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 	}
 
 	name := state.ID.ValueString()
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, common.ResourceIdentity{
+		APIVersion: types.StringValue(namespaceAPIVersion),
+		Kind:       types.StringValue(namespaceKind),
+		Name:       types.StringValue(name),
+	})...)
 	namespace, err := conn.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		// Not-found is not an error: it means the namespace was removed outside
@@ -182,12 +187,6 @@ func (n *NamespaceV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 		state.WaitForDefaultServiceAccount = types.BoolValue(false)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, common.ResourceIdentity{
-		APIVersion: types.StringValue(namespaceAPIVersion),
-		Kind:       types.StringValue(namespaceKind),
-		Name:       types.StringValue(namespace.Name),
-	})...)
 }
 
 func (n *NamespaceV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

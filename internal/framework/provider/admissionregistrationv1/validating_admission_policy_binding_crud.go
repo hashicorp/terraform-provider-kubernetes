@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 
 	arv1 "k8s.io/api/admissionregistration/v1"
@@ -90,14 +91,9 @@ func (r *ValidatingAdmissionPolicyBinding) Read(ctx context.Context, req resourc
 	}
 
 	name := state.Metadata.Name.ValueString()
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, validatingAdmissionPolicyBindingIdentity(name))...)
 	out, err := conn.AdmissionregistrationV1().ValidatingAdmissionPolicyBindings().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		// Terraform before 1.12 sends no identity on refresh, upgraded pre-identity
-		// state has only null fields, and the framework requires one when Read
-		// removes a missing object.
-		if resp.Identity != nil && resp.Identity.Raw.IsFullyNull() {
-			resp.Diagnostics.Append(resp.Identity.Set(ctx, validatingAdmissionPolicyBindingIdentity(name))...)
-		}
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -120,7 +116,6 @@ func (r *ValidatingAdmissionPolicyBinding) Read(ctx context.Context, req resourc
 	state.Spec = refreshValidatingAdmissionPolicyBindingSpec(state.Spec, out.Spec)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, validatingAdmissionPolicyBindingIdentity(out.Name))...)
 }
 
 func (r *ValidatingAdmissionPolicyBinding) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

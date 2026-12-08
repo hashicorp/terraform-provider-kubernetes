@@ -89,6 +89,7 @@ func (r *TLSRouteResource) Read(ctx context.Context, req resource.ReadRequest, r
 		resp.Diagnostics.AddError("Invalid TLSRoute state", err.Error())
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, tlsRouteIdentity(namespace, name))...)
 	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -132,7 +133,6 @@ func (r *TLSRouteResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, tlsRouteIdentity(namespace, name))...)
 }
 
 // Update implements [resource.Resource]. It uses resourceVersion to guard

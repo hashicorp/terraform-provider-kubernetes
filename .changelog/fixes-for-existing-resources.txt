@@ -57,3 +57,11 @@
 ```release-note:new-data-source
 `kubernetes_gateway_grpc_route_v1`: Add a new data source for reading a Gateway API v1 GRPCRoute.
 ```
+
+```release-note:bug
+`resource/kubernetes_validating_admission_policy_v1`: Make `spec.audit_annotations` and `spec.validations.message` optional, matching the Kubernetes API. A policy can now use only `validations`, and a validation can use only `message_expression`.
+```
+
+```release-note:bug
+`resource/kubernetes_namespace_v1`, `resource/kubernetes_validating_admission_policy_v1`, `resource/kubernetes_gateway_class_v1`, `resource/kubernetes_gateway_v1`, `resource/kubernetes_http_route_v1`, `resource/kubernetes_gateway_tls_route_v1`, `resource/kubernetes_reference_grant_v1`, `resource/kubernetes_gateway_backend_tls_policy_v1`: Fix `Missing Resource Identity After Read` when an object deleted outside Terraform is refreshed with Terraform earlier than 1.12 or with state that has no identity. The plan now recreates the object.
+```

@@ -282,7 +282,9 @@ func flattenValidatingAdmissionPolicySpec(spec *arv1.ValidatingAdmissionPolicySp
 		for i, v := range spec.Validations {
 			validation := ValidationModel{
 				Expression: types.StringValue(v.Expression),
-				Message:    types.StringValue(v.Message),
+			}
+			if v.Message != "" {
+				validation.Message = types.StringValue(v.Message)
 			}
 			if v.MessageExpression != "" {
 				validation.MessageExpression = types.StringValue(v.MessageExpression)

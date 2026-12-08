@@ -125,8 +125,6 @@ func gatewayTLSConfigSchema(required bool) schema.SingleNestedAttribute {
 // gatewaySpecSchema defines the desired Gateway API v1 shape; the data source
 // reuses its attribute types so observed fields stay structurally aligned.
 func gatewaySpecSchema() schema.SingleNestedAttribute {
-	mode := gatewayDefaultString(gatewayString(false, 0, 0, ""), "Terminate")
-	mode.Validators = []validator.String{stringvalidator.OneOf("Terminate", "Passthrough")}
 	parameters := gatewayReferenceAttributes(false)
 	delete(parameters, "namespace")
 	mapKeys := []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(gatewayKeyPattern), "must be a qualified Kubernetes name")}
@@ -135,21 +133,7 @@ func gatewaySpecSchema() schema.SingleNestedAttribute {
 		Description: "Gateway API v1 Standard-channel specification. Requires the Gateway API CRDs and a compatible controller.",
 		Attributes: map[string]schema.Attribute{
 			"gateway_class_name": gatewayString(true, 1, 253, ""),
-			"listeners": gatewayList(map[string]schema.Attribute{
-				"name":           gatewayString(true, 1, 253, "^"+gatewayDNSPattern+"$"),
-				"hostname":       gatewayString(false, 1, 253, gatewayHostnamePattern),
-				"port":           gatewayPort(),
-				"protocol":       gatewayString(true, 1, 255, `^[a-zA-Z0-9]([-a-zA-Z0-9]*[a-zA-Z0-9])?$|`+gatewayDNSPattern+`/[A-Za-z0-9]+$`),
-				"allowed_routes": gatewayAllowedRoutesSchema(),
-				"tls": schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{
-					"mode":             mode,
-					"certificate_refs": gatewayList(gatewayReferenceAttributes(true), false, 0, 64),
-					"options": schema.MapAttribute{Optional: true, ElementType: types.StringType, Validators: []validator.Map{
-						mapvalidator.SizeAtMost(16),
-						mapvalidator.ValueStringsAre(stringvalidator.LengthAtMost(4096)),
-					}},
-				}},
-			}, true, 1, 64),
+			"listeners":          gatewayList(gatewayListenerAttributes(), true, 1, 64),
 			"addresses": gatewayList(map[string]schema.Attribute{
 				"type":  gatewayDefaultString(gatewayString(false, 1, 253, `^Hostname|IPAddress|NamedAddress|`+gatewayDNSPattern+`/[A-Za-z0-9/\-._~%!$&'()*+,;=:]+$`), "IPAddress"),
 				"value": gatewayString(false, 0, 253, ""),
@@ -179,6 +163,26 @@ func gatewaySpecSchema() schema.SingleNestedAttribute {
 				}},
 			}},
 		},
+	}
+}
+
+func gatewayListenerAttributes() map[string]schema.Attribute {
+	mode := gatewayDefaultString(gatewayString(false, 0, 0, ""), "Terminate")
+	mode.Validators = []validator.String{stringvalidator.OneOf("Terminate", "Passthrough")}
+	return map[string]schema.Attribute{
+		"name":           gatewayString(true, 1, 253, "^"+gatewayDNSPattern+"$"),
+		"hostname":       gatewayString(false, 1, 253, gatewayHostnamePattern),
+		"port":           gatewayPort(),
+		"protocol":       gatewayString(true, 1, 255, `^[a-zA-Z0-9]([-a-zA-Z0-9]*[a-zA-Z0-9])?$|`+gatewayDNSPattern+`/[A-Za-z0-9]+$`),
+		"allowed_routes": gatewayAllowedRoutesSchema(),
+		"tls": schema.SingleNestedAttribute{Optional: true, Attributes: map[string]schema.Attribute{
+			"mode":             mode,
+			"certificate_refs": gatewayList(gatewayReferenceAttributes(true), false, 0, 64),
+			"options": schema.MapAttribute{Optional: true, ElementType: types.StringType, Validators: []validator.Map{
+				mapvalidator.SizeAtMost(16),
+				mapvalidator.ValueStringsAre(stringvalidator.LengthAtMost(4096)),
+			}},
+		}},
 	}
 }
 

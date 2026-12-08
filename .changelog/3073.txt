@@ -1,3 +1,0 @@
-```release-note:note
-provider: Bump `terraform-plugin-framework` from v1.16.1 to v1.18.0, along with `terraform-plugin-go` to v0.30.0, `terraform-plugin-sdk/v2` to v2.39.0, and `terraform-plugin-mux` to v0.22.0.
-```

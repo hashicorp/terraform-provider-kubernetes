@@ -13,7 +13,7 @@ import (
 
 // hpaSDKv2ProviderVersion is the last release in which kubernetes_horizontal_pod_autoscaler_v1
 // was implemented with SDKv2.
-const hpaSDKv2ProviderVersion = "3.5.0"
+const hpaSDKv2ProviderVersion = "3.6.0"
 
 type hpaMigrationScenario struct {
 	name   string

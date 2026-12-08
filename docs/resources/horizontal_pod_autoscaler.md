@@ -507,3 +507,4 @@ $ terraform import kubernetes_horizontal_pod_autoscaler.example default/terrafor
 An autoscaler that scales only on `target_cpu_utilization_percentage`, without `metric` or
 `behavior` blocks, can move to `kubernetes_horizontal_pod_autoscaler_v1` without replacement.
 See [Migrating from `kubernetes_horizontal_pod_autoscaler`](horizontal_pod_autoscaler_v1.md#migrating-from-kubernetes_horizontal_pod_autoscaler).
+An autoscaler with `metric` or `behavior` blocks can move to [`kubernetes_horizontal_pod_autoscaler_v2`](horizontal_pod_autoscaler_v2.md#moving-from-other-resource-types) instead.

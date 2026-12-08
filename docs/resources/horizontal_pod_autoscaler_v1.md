@@ -116,7 +116,8 @@ plan may return exit code 2 with `-detailed-exitcode`, even with no infrastructu
 changes. After applying the move, an unchanged configuration plans no changes.
 
 The move is rejected when the existing state contains `metric` or `behavior` blocks,
-because the `autoscaling/v1` API cannot represent them.
+because the `autoscaling/v1` API cannot represent them. Move those autoscalers to
+[`kubernetes_horizontal_pod_autoscaler_v2`](horizontal_pod_autoscaler_v2.md#moving-from-other-resource-types) instead.
 
 Configurations specifying both `metadata.name` and `metadata.generate_name` are
 rejected during planning, including `generate_name = ""`. To keep the existing

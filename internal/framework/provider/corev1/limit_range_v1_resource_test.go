@@ -25,7 +25,10 @@ import (
 
 const limitRangeResourceName = "kubernetes_limit_range_v1.test"
 
-var limitRangeUIDPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+var (
+	limitRangeUIDPath             = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+	limitRangeResourceVersionPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
+)
 
 // limitPath is the state path of an attribute of spec.0.limit.<index>.
 func limitPath(index int, attribute string) tfjsonpath.Path {

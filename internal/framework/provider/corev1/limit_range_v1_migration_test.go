@@ -16,7 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
-	corev1api "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 )
@@ -32,12 +31,6 @@ const sdkv2LimitRangeProviderVersion = "3.2.1"
 // exercises UpgradeIdentity rather than carrying an existing identity across.
 const sdkv2PreIdentityLimitRangeProviderVersion = "2.37.1"
 
-// testAccLimitRangeMigration applies config under the last SDKv2 release, then
-// re-plans the identical config under the local framework provider and asserts
-// the upgrade produces no changes.
-//
-// Step 2 runs the framework Read path, so these tests exercise FlattenNamespacedMetadata
-// and its filtering rather than Create. The two configs must stay byte-identical.
 func testAccLimitRangeMigration(t *testing.T, config string) {
 	t.Helper()
 	testAccLimitRangeMigrationFrom(t, sdkv2LimitRangeProviderVersion, config)
@@ -45,6 +38,32 @@ func testAccLimitRangeMigration(t *testing.T, config string) {
 
 func testAccLimitRangeMigrationFrom(t *testing.T, sdkv2Version, config string) {
 	t.Helper()
+	testAccLimitRangeMigrationWithAction(t, sdkv2Version, config, plancheck.ResourceActionNoop)
+}
+
+// testAccLimitRangeMigrationExpectingUpdate is testAccLimitRangeMigration for the shapes that
+// cannot migrate with an empty plan: SDKv2 stored null for `annotations = {}` and `min = {}`
+// because its type system cannot tell them apart. The framework can, and Read keeps the null
+// it was given, but config still says `{}`, so the first plan after the upgrade is a
+// state-only update.
+func testAccLimitRangeMigrationExpectingUpdate(t *testing.T, config string) {
+	t.Helper()
+	testAccLimitRangeMigrationWithAction(t, sdkv2LimitRangeProviderVersion, config, plancheck.ResourceActionUpdate)
+}
+
+// testAccLimitRangeMigrationWithAction applies config under an SDKv2 release, then plans the
+// identical config under the framework provider and asserts the planned action. Whether the
+// action is a no-op or an update, the object keeps its uid (not replaced) and resource_version
+// (not modified), and an import afterwards matches state.
+//
+// Step 2 runs the framework Read path, so these tests exercise FlattenNamespacedMetadata and
+// its filtering rather than Create. The two configs must stay byte-identical.
+func testAccLimitRangeMigrationWithAction(t *testing.T, sdkv2Version, config string, action plancheck.ResourceActionType) {
+	t.Helper()
+
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
 		CheckDestroy: testAccCheckKubernetesLimitRangeV1Destroy,
@@ -57,30 +76,79 @@ func testAccLimitRangeMigrationFrom(t *testing.T, sdkv2Version, config string) {
 					},
 				},
 				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
+				},
 			},
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectEmptyPlan(),
+						plancheck.ExpectResourceAction(limitRangeResourceName, action),
 					},
 				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				ResourceName:             limitRangeResourceName,
+				ImportState:              true,
+				ImportStateVerify:        true,
 			},
 		},
 	})
 }
 
-// testAccLimitRangeMigrationExpectingUpdate is testAccLimitRangeMigration for the one shape
-// that cannot migrate cleanly: SDKv2 writes null for a config that says `annotations = {}`
-// because its type system cannot represent the difference. The framework can, and Read
-// preserves the null it was given — but config still says `{}`, so the first plan after
-// upgrade is an in-place update to reconcile them.
-//
-// An update is the acceptable one-off; a replacement would destroy the object. Asserting
-// the specific action (not merely a non-empty plan) keeps that distinction enforced.
-func testAccLimitRangeMigrationExpectingUpdate(t *testing.T, config string) {
-	t.Helper()
+// Minimal shape: name + namespace, no spec.
+func TestAccLimitRange_UpgradeFromSDKV2_empty(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_empty(name)
+	testAccLimitRangeMigration(t, config)
+}
+
+// Container limit with default and default_request — exercises Optional+Computed map.
+func TestAccLimitRange_UpgradeFromSDKV2_basic(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_basic(name)
+	testAccLimitRangeMigration(t, config)
+}
+
+// generate_name: the server assigns a name, so this settles UseStateForUnknown / RequiresReplace.
+func TestAccLimitRange_UpgradeFromSDKV2_generatedName(t *testing.T) {
+	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_generatedName(prefix, ns)
+	testAccLimitRangeMigration(t, config)
+}
+
+// Annotations populated, labels absent — one map stored null and one not, in the direction
+// where the API also adds an internal annotation that has to be filtered back out on Read.
+func TestAccLimitRange_UpgradeFromSDKV2_annotations(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_annotations(name)
+	testAccLimitRangeMigration(t, config)
+}
+
+// The mirror: labels populated, annotations absent.
+func TestAccLimitRange_UpgradeFromSDKV2_labels(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_labels(name)
+	testAccLimitRangeMigration(t, config)
+}
+
+// A key that the filtering rules would normally strip, declared in config so it must
+// survive. Covers the branch where prior state exempts a key from removal.
+func TestAccLimitRange_UpgradeFromSDKV2_declaredInternalLabel(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_declaredInternalLabel(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
 		CheckDestroy: testAccCheckKubernetesLimitRangeV1Destroy,
@@ -93,84 +161,64 @@ func testAccLimitRangeMigrationExpectingUpdate(t *testing.T, config string) {
 					},
 				},
 				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
+				},
 			},
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
-					},
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				ResourceName:             limitRangeResourceName,
+				ImportState:              true,
+				ImportStateVerify:        true,
+				// Import has no prior state to exempt the internal-prefix label, so Read
+				// filters it out, as for any key nobody declared.
+				ImportStateVerifyIgnore: []string{"metadata.0.labels.%", "metadata.0.labels.kubernetes.io/metadata.name"},
 			},
 		},
 	})
-}
-
-// Minimal shape: name + namespace, no spec.
-func TestAccLimitRange_UpgradeFromSDKV2_empty(t *testing.T) {
-	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_empty(name))
-}
-
-// Container limit with default and default_request — exercises Optional+Computed map.
-func TestAccLimitRange_UpgradeFromSDKV2_basic(t *testing.T) {
-	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_basic(name))
-}
-
-// generate_name: the server assigns a name, so this settles UseStateForUnknown / RequiresReplace.
-func TestAccLimitRange_UpgradeFromSDKV2_generatedName(t *testing.T) {
-	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_generatedName(prefix, ns))
-}
-
-// Annotations populated, labels absent — one map stored null and one not, in the direction
-// where the API also adds an internal annotation that has to be filtered back out on Read.
-func TestAccLimitRange_UpgradeFromSDKV2_annotations(t *testing.T) {
-	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_annotations(name))
-}
-
-// The mirror: labels populated, annotations absent.
-func TestAccLimitRange_UpgradeFromSDKV2_labels(t *testing.T) {
-	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_labels(name))
-}
-
-// A key that the filtering rules would normally strip, declared in config so it must
-// survive. Covers the branch where prior state exempts a key from removal.
-func TestAccLimitRange_UpgradeFromSDKV2_declaredInternalLabel(t *testing.T) {
-	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_declaredInternalLabel(name))
 }
 
 // Every optional metadata field declared but empty. SDKv2 stores null for `annotations = {}`
 // so the first plan after the upgrade reconciles null→{} with an in-place update.
 func TestAccLimitRange_UpgradeFromSDKV2_emptyMapsName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationExpectingUpdate(t, testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsName(name))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsName(name)
+	testAccLimitRangeMigrationExpectingUpdate(t, config)
 }
 
 // The same empty-maps shape named by generate_name rather than name.
 func TestAccLimitRange_UpgradeFromSDKV2_emptyMapsGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationExpectingUpdate(t, testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsGenerateName(prefix, ns))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsGenerateName(prefix, ns)
+	testAccLimitRangeMigrationExpectingUpdate(t, config)
 }
 
 // Every attribute at once — catches a field dropped from FlattenNamespacedMetadata.
 func TestAccLimitRange_UpgradeFromSDKV2_completeName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_complete(name))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_complete(name)
+	testAccLimitRangeMigration(t, config)
 }
 
 // The complete shape named by generate_name.
 func TestAccLimitRange_UpgradeFromSDKV2_completeGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_completeGenerateName(prefix, ns))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_completeGenerateName(prefix, ns)
+	testAccLimitRangeMigration(t, config)
 }
 
 // Spec limit maps explicitly set to empty map `{}`: SDKv2 stores null for `min = {}`,
@@ -178,7 +226,8 @@ func TestAccLimitRange_UpgradeFromSDKV2_completeGenerateName(t *testing.T) {
 // Subsequent plans remain empty.
 func TestAccLimitRange_UpgradeFromSDKV2_emptySpecMaps(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationExpectingUpdate(t, testAccKubernetesLimitRangeV1MigrationConfig_emptySpecMaps(name))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_emptySpecMaps(name)
+	testAccLimitRangeMigrationExpectingUpdate(t, config)
 }
 
 // `spec {}`: SDKv2 stored spec = [] for an empty block and planned `+ spec {}` after every
@@ -234,34 +283,35 @@ func TestAccLimitRange_UpgradeFromSDKV2_emptySpecBlock(t *testing.T) {
 // Multiple limits in a single spec block.
 func TestAccLimitRange_UpgradeFromSDKV2_multipleLimits(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigration(t, testAccKubernetesLimitRangeV1MigrationConfig_multipleLimits(name))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_multipleLimits(name)
+	testAccLimitRangeMigration(t, config)
 }
 
 // Pre-identity: state from before 2.38.0 has no identity at all — exercises UpgradeIdentity.
 func TestAccLimitRange_UpgradeFromSDKV2PreIdentity_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion,
-		testAccKubernetesLimitRangeV1MigrationConfig_basic(name))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_basic(name)
+	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion, config)
 }
 
 func TestAccLimitRange_UpgradeFromSDKV2PreIdentity_basicGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion,
-		testAccKubernetesLimitRangeV1MigrationConfig_generatedName(prefix, ns))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_generatedName(prefix, ns)
+	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion, config)
 }
 
 func TestAccLimitRange_UpgradeFromSDKV2PreIdentity_completeName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion,
-		testAccKubernetesLimitRangeV1MigrationConfig_complete(name))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_complete(name)
+	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion, config)
 }
 
 func TestAccLimitRange_UpgradeFromSDKV2PreIdentity_completeGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	ns := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion,
-		testAccKubernetesLimitRangeV1MigrationConfig_completeGenerateName(prefix, ns))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_completeGenerateName(prefix, ns)
+	testAccLimitRangeMigrationFrom(t, sdkv2PreIdentityLimitRangeProviderVersion, config)
 }
 
 // ignoredLimitRangeMetadataKey is filtered out of state by FlattenNamespacedMetadata
@@ -305,89 +355,79 @@ func testAccCheckIgnoredLimitRangeMetadata(ns, name, field, key string) resource
 	}
 }
 
-// testAccCheckLimitRangeNotRecreated confirms the object's UID did not change between two
-// captured snapshots, which would indicate a destroy+create.
-func testAccCheckLimitRangeNotRecreated(before, after *corev1api.LimitRange) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		if before.UID != after.UID {
-			return fmt.Errorf("LimitRange was recreated: before UID %s, after UID %s", before.UID, after.UID)
-		}
-		return nil
-	}
-}
-
-// testAccStoreLimitRange records the live limit range for a before/after UID comparison.
-func testAccStoreLimitRange(ns, name string, out *corev1api.LimitRange) resource.TestCheckFunc {
-	return func(*terraform.State) error {
-		client, err := mainClientset()
-		if err != nil {
-			return err
-		}
-		lr, err := client.CoreV1().LimitRanges(ns).Get(context.Background(), name, metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		*out = *lr
-		return nil
-	}
-}
-
 // Metadata written by another controller must survive the upgrade AND the first update
 // after it. The dangerous half is the update: prior SDKv2 state has no keys for the
 // unmanaged map, so Update would replace the live map with {} without common.MetadataPatchOps'
 // skip guard. Both annotation↔label directions are covered.
 func TestAccLimitRange_UpgradeFromSDKV2_ignoredMetadataSurvivesUpdate(t *testing.T) {
-	for _, tc := range []struct{ ignored, managed string }{
-		{ignored: "annotations", managed: "labels"},
-		{ignored: "labels", managed: "annotations"},
-	} {
-		t.Run(tc.ignored, func(t *testing.T) {
-			var before, after corev1api.LimitRange
-			name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-			sdkv2Providers := map[string]resource.ExternalProvider{
-				"kubernetes": {VersionConstraint: sdkv2LimitRangeProviderVersion, Source: "hashicorp/kubernetes"},
-			}
+	t.Run("annotations", func(t *testing.T) {
+		name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+		beforeConfig := testAccKubernetesLimitRangeV1MigrationConfig_managedLabel(name, "before")
+		afterConfig := testAccKubernetesLimitRangeV1MigrationConfig_managedLabel(name, "after")
+		testAccLimitRangeIgnoredMetadataSurvivesUpdate(t, name, "annotations", beforeConfig, afterConfig)
+	})
+	t.Run("labels", func(t *testing.T) {
+		name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+		beforeConfig := testAccKubernetesLimitRangeV1MigrationConfig_managedAnnotation(name, "before")
+		afterConfig := testAccKubernetesLimitRangeV1MigrationConfig_managedAnnotation(name, "after")
+		testAccLimitRangeIgnoredMetadataSurvivesUpdate(t, name, "labels", beforeConfig, afterConfig)
+	})
+}
 
-			resource.ParallelTest(t, resource.TestCase{
-				PreCheck:     func() { testAccPreCheck(t) },
-				CheckDestroy: testAccCheckKubernetesLimitRangeV1Destroy,
-				Steps: []resource.TestStep{
-					{
-						ExternalProviders: sdkv2Providers,
-						Config:            testAccKubernetesLimitRangeV1MigrationConfig_managedMetadata(name, tc.managed, "before"),
-						Check:             testAccStoreLimitRange(name, name, &before),
-					},
-					{
-						// Another controller writes to the unmanaged map while SDKv2 still owns it.
-						PreConfig: func() {
-							testAccInjectIgnoredLimitRangeMetadata(t, name, name, tc.ignored, ignoredLimitRangeMetadataKey)
-						},
-						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-						Config:                   testAccKubernetesLimitRangeV1MigrationConfig_managedMetadata(name, tc.managed, "before"),
-						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PreApply:             []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-						},
-						Check: testAccCheckIgnoredLimitRangeMetadata(name, name, tc.ignored, ignoredLimitRangeMetadataKey),
-					},
-					{
-						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-						Config:                   testAccKubernetesLimitRangeV1MigrationConfig_managedMetadata(name, tc.managed, "after"),
-						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate)},
-							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-						},
-						Check: resource.ComposeAggregateTestCheckFunc(
-							testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &after),
-							testAccCheckLimitRangeNotRecreated(&before, &after),
-							resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0."+tc.managed+".managed", "after"),
-							testAccCheckIgnoredLimitRangeMetadata(name, name, tc.ignored, ignoredLimitRangeMetadataKey),
-						),
+// testAccLimitRangeIgnoredMetadataSurvivesUpdate applies beforeConfig under SDKv2, injects
+// ignoredLimitRangeMetadataKey into the ignored map (labels or annotations) that the config
+// never mentions, upgrades, then applies afterConfig, which changes the one managed key in the
+// other map. The object keeps its uid, and the injected key is still on the live object.
+func testAccLimitRangeIgnoredMetadataSurvivesUpdate(t *testing.T, name, ignored, beforeConfig, afterConfig string) {
+	t.Helper()
+
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: sdkv2LimitRangeProviderVersion,
+						Source:            "hashicorp/kubernetes",
 					},
 				},
-			})
-		})
-	}
+				Config: beforeConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+				},
+			},
+			{
+				// Another controller writes to the unmanaged map while SDKv2 still owns it.
+				PreConfig: func() {
+					testAccInjectIgnoredLimitRangeMetadata(t, name, name, ignored, ignoredLimitRangeMetadataKey)
+				},
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   beforeConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: testAccCheckIgnoredLimitRangeMetadata(name, name, ignored, ignoredLimitRangeMetadataKey),
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   afterConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+				},
+				Check: testAccCheckIgnoredLimitRangeMetadata(name, name, ignored, ignoredLimitRangeMetadataKey),
+			},
+		},
+	})
 }
 
 // ── migration HCL configs ─────────────────────────────────────────────────────
@@ -746,10 +786,9 @@ resource "kubernetes_limit_range_v1" "test" {
 `, ns, prefix)
 }
 
-// testAccKubernetesLimitRangeV1MigrationConfig_managedMetadata is the shape both
-// upgrade and move-state tests use for the ignored-metadata coverage: one managed key
-// in the given field, the other map never mentioned.
-func testAccKubernetesLimitRangeV1MigrationConfig_managedMetadata(name, field, value string) string {
+// testAccKubernetesLimitRangeV1MigrationConfig_managedLabel manages one label and never
+// mentions annotations, for the ignored-metadata coverage.
+func testAccKubernetesLimitRangeV1MigrationConfig_managedLabel(name, value string) string {
 	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
   metadata {
     name = %[1]q
@@ -758,13 +797,35 @@ func testAccKubernetesLimitRangeV1MigrationConfig_managedMetadata(name, field, v
 
 resource "kubernetes_limit_range_v1" "test" {
   metadata {
-    %[2]s = {
-      managed = %[3]q
+    labels = {
+      managed = %[2]q
     }
 
     name      = %[1]q
     namespace = kubernetes_namespace_v1.test.metadata.0.name
   }
 }
-`, name, field, value)
+`, name, value)
+}
+
+// testAccKubernetesLimitRangeV1MigrationConfig_managedAnnotation manages one annotation and
+// never mentions labels, for the ignored-metadata coverage.
+func testAccKubernetesLimitRangeV1MigrationConfig_managedAnnotation(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    annotations = {
+      managed = %[2]q
+    }
+
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+}
+`, name, value)
 }

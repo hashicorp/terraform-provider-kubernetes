@@ -37,9 +37,17 @@ func limitPath(index int, attribute string) tfjsonpath.Path {
 
 // ── lifecycle tests ───────────────────────────────────────────────────────────
 
+// _basic starts from the required fields only, then sets the SDKv2 test's fields, then
+// updates metadata and spec. Its steps and assertions are a superset of SDKv2's
+// TestAccKubernetesLimitRangeV1_basic.
 func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	requiredConfig := testAccKubernetesLimitRangeV1Config_empty(name)
+	basicConfig := testAccKubernetesLimitRangeV1Config_basic(name)
+	metaModifiedConfig := testAccKubernetesLimitRangeV1Config_metaModified(name)
+	specModifiedConfig := testAccKubernetesLimitRangeV1Config_specModified(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -47,7 +55,26 @@ func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_basic(name),
+				Config: requiredConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.#", "0"),
+				),
+			},
+			{
+				Config: basicConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.annotations.%", "1"),
@@ -76,15 +103,19 @@ func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 			},
-			// Verify import produces a no-op plan (ImportStateVerify cannot see null vs empty).
+			// An import block plans the config against the imported state (not the state
+			// from apply) and must be a no-op.
 			{
-				Config: testAccKubernetesLimitRangeV1Config_basic(name),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
+				Config:          basicConfig,
+				ResourceName:    limitRangeResourceName,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithID,
 			},
 			{
-				Config: testAccKubernetesLimitRangeV1Config_metaModified(name),
+				Config: metaModifiedConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.annotations.%", "2"),
@@ -95,21 +126,41 @@ func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.labels.TestLabelTwo", "two"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.labels.TestLabelThree", "three"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.uid"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "1"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.%", "2"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.cpu", "200m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.memory", "512M"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default_request.%", "2"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default_request.cpu", "100m"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default_request.memory", "256M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.type", "Container"),
 				),
 			},
 			{
-				Config: testAccKubernetesLimitRangeV1Config_specModified(name),
+				// default_request leaves the config: Optional+Computed keeps the prior value,
+				// as SDKv2 did.
+				Config: specModifiedConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.annotations.%", "0"),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.labels.%", "0"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.uid"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "1"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.%", "2"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.cpu", "200m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.memory", "1024M"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default_request.%", "2"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default_request.cpu", "100m"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default_request.memory", "256M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.%", "1"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.cpu", "500m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.min.%", "2"),
@@ -118,6 +169,12 @@ func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.type", "Container"),
 				),
 			},
+			{
+				// The API holds the updated values, not only state.
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
 		},
 	})
 }
@@ -125,6 +182,7 @@ func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 func TestAccKubernetesLimitRangeV1_empty(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_empty(name)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -132,11 +190,13 @@ func TestAccKubernetesLimitRangeV1_empty(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_empty(name),
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.annotations.%", "0"),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.labels.%", "0"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
 					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
 					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
@@ -152,6 +212,7 @@ func TestAccKubernetesLimitRangeV1_generatedName(t *testing.T) {
 	var conf corev1api.LimitRange
 	prefix := "tf-acc-test-"
 	ns := fmt.Sprintf("%s-%s", prefix, acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_generatedName(prefix, ns)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -159,11 +220,13 @@ func TestAccKubernetesLimitRangeV1_generatedName(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_generatedName(prefix, ns),
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.annotations.%", "0"),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.labels.%", "0"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.generate_name", prefix),
 					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
 					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
@@ -179,6 +242,11 @@ func TestAccKubernetesLimitRangeV1_generatedName(t *testing.T) {
 func TestAccKubernetesLimitRangeV1_typeChange(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	containerConfig := testAccKubernetesLimitRangeV1Config_typeChange(name)
+	podConfig := testAccKubernetesLimitRangeV1Config_typeChangeModified(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	annotationsPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations")
+	labelsPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels")
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -186,22 +254,55 @@ func TestAccKubernetesLimitRangeV1_typeChange(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_typeChange(name),
+				Config: containerConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, annotationsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, labelsPath, knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "1"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.%", "2"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.cpu", "200m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.memory", "1024M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.type", "Container"),
 				),
 			},
 			{
-				Config: testAccKubernetesLimitRangeV1Config_typeChangeModified(name),
+				Config: podConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, annotationsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, labelsPath, knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.uid"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "1"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.min.%", "2"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.min.cpu", "200m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.min.memory", "1024M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.type", "Pod"),
 				),
+			},
+			{
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 		},
 	})
@@ -210,6 +311,7 @@ func TestAccKubernetesLimitRangeV1_typeChange(t *testing.T) {
 func TestAccKubernetesLimitRangeV1_multipleLimits(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_multipleLimits(name)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -217,19 +319,184 @@ func TestAccKubernetesLimitRangeV1_multipleLimits(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_multipleLimits(name),
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.generation"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.resource_version"),
+					resource.TestCheckResourceAttrSet(limitRangeResourceName, "metadata.0.uid"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "3"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.%", "2"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.cpu", "200m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.memory", "1024M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.type", "Pod"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.1.min.%", "1"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.1.min.storage", "24M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.1.type", "PersistentVolumeClaim"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.2.default.%", "2"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.2.default.cpu", "50m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.2.default.memory", "24M"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.2.type", "Container"),
 				),
+			},
+		},
+	})
+}
+
+// Every attribute in all three limit types, named by name: create, import, update every
+// limit (including a configured default_request and max_limit_request_ratio), import again.
+func TestAccKubernetesLimitRangeV1_completeName(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_complete(name)
+	updatedConfig := testAccKubernetesLimitRangeV1Config_completeNameUpdated(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"cpu": knownvalue.StringExact("250m"), "memory": knownvalue.StringExact("256Mi"), "ephemeral-storage": knownvalue.StringExact("256Mi"),
+					})),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "max_limit_request_ratio"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"cpu": knownvalue.StringExact("4"), "memory": knownvalue.StringExact("2"),
+					})),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(1, "max_limit_request_ratio"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"cpu": knownvalue.StringExact("4"), "memory": knownvalue.StringExact("2"),
+					})),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(2, "max"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"storage": knownvalue.StringExact("50Gi"),
+					})),
+				},
+			},
+			{
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: updatedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"cpu": knownvalue.StringExact("300m"), "memory": knownvalue.StringExact("256Mi"), "ephemeral-storage": knownvalue.StringExact("256Mi"),
+					})),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "max_limit_request_ratio"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"cpu": knownvalue.StringExact("3"), "memory": knownvalue.StringExact("2"),
+					})),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(2, "max"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"storage": knownvalue.StringExact("100Gi"),
+					})),
+				},
+			},
+			{
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// The complete shape named by generate_name.
+func TestAccKubernetesLimitRangeV1_completeGenerateName(t *testing.T) {
+	prefix := "tf-acc-test-"
+	ns := fmt.Sprintf("%s-%s", prefix, acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_completeGenerateName(prefix, ns)
+	updatedConfig := testAccKubernetesLimitRangeV1Config_completeGenerateNameUpdated(prefix, ns)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("generate_name"), knownvalue.StringExact(prefix)),
+				},
+			},
+			{
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: updatedConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, limitPath(0, "default_request"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"cpu": knownvalue.StringExact("300m"), "memory": knownvalue.StringExact("256Mi"), "ephemeral-storage": knownvalue.StringExact("256Mi"),
+					})),
+				},
+			},
+			{
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// `labels = {}` and `annotations = {}` stay {} in state through create and update, and the
+// plan after each apply is empty.
+func TestAccKubernetesLimitRangeV1_emptyMetadataMaps(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	emptyMapsConfig := testAccKubernetesLimitRangeV1MigrationConfig_emptyMapsName(name)
+	labelledConfig := testAccKubernetesLimitRangeV1MigrationConfig_labels(name)
+	emptyMaps := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.MapExact(map[string]knownvalue.Check{})),
+		statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.MapExact(map[string]knownvalue.Check{})),
+	}
+	emptyPlan := resource.ConfigPlanChecks{
+		PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:            emptyMapsConfig,
+				ConfigPlanChecks:  emptyPlan,
+				ConfigStateChecks: emptyMaps,
+			},
+			{
+				Config:           labelledConfig,
+				ConfigPlanChecks: emptyPlan,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels").AtMapKey("TestLabelOne"), knownvalue.StringExact("one")),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
+				},
+			},
+			{
+				Config:            emptyMapsConfig,
+				ConfigPlanChecks:  emptyPlan,
+				ConfigStateChecks: emptyMaps,
 			},
 		},
 	})
@@ -240,6 +507,7 @@ func TestAccKubernetesLimitRangeV1_multipleLimits(t *testing.T) {
 func TestAccKubernetesLimitRangeV1_emptySpecMaps(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_emptySpecMaps(name)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -247,7 +515,7 @@ func TestAccKubernetesLimitRangeV1_emptySpecMaps(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_emptySpecMaps(name),
+				Config: config,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "2"),
@@ -260,7 +528,7 @@ func TestAccKubernetesLimitRangeV1_emptySpecMaps(t *testing.T) {
 			},
 			{
 				// Subsequent plan must be completely empty (no perpetual diff).
-				Config: testAccKubernetesLimitRangeV1Config_emptySpecMaps(name),
+				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
@@ -271,9 +539,18 @@ func TestAccKubernetesLimitRangeV1_emptySpecMaps(t *testing.T) {
 				ImportStateVerify: true,
 			},
 			{
-				Config: testAccKubernetesLimitRangeV1Config_emptySpecMaps(name),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				// An import block plans the config against the imported state. Import has
+				// no config to tell `min = {}` from an omitted min, so it stores null, as for
+				// labels and annotations: the plan is a one-time state-only update.
+				Config:             config,
+				ResourceName:       limitRangeResourceName,
+				ImportState:        true,
+				ImportStateKind:    resource.ImportBlockWithID,
+				ExpectNonEmptyPlan: true,
+				ImportPlanChecks: resource.ImportPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
 				},
 			},
 		},
@@ -1706,4 +1983,200 @@ resource "kubernetes_limit_range_v1" "test" {
   }
 }
 `, namespace, apiVersion, kind, name)
+}
+
+// testAccKubernetesLimitRangeV1Config_completeNameUpdated changes every limit of the complete
+// config: default and default_request on the Container limit, the ratio, the PVC max, and a
+// label.
+func testAccKubernetesLimitRangeV1Config_completeNameUpdated(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+      TestLabelFour  = "four"
+    }
+
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Container"
+
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
+      }
+
+      default_request = {
+        cpu               = "300m"
+        memory            = "256Mi"
+        ephemeral-storage = "256Mi"
+      }
+
+      default = {
+        cpu               = "600m"
+        memory            = "512Mi"
+        ephemeral-storage = "512Mi"
+      }
+
+      max = {
+        cpu               = "2"
+        memory            = "4Gi"
+        ephemeral-storage = "2Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "3"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "Pod"
+
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
+      }
+
+      max = {
+        cpu               = "4"
+        memory            = "8Gi"
+        ephemeral-storage = "4Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "4"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "PersistentVolumeClaim"
+
+      min = {
+        storage = "1Gi"
+      }
+
+      max = {
+        storage = "100Gi"
+      }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_completeGenerateNameUpdated(prefix, ns string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    annotations = {
+      TestAnnotationOne = "one"
+      TestAnnotationTwo = "two"
+    }
+
+    generate_name = %[2]q
+
+    labels = {
+      TestLabelOne   = "one"
+      TestLabelTwo   = "two"
+      TestLabelThree = "three"
+      TestLabelFour  = "four"
+    }
+
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Container"
+
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
+      }
+
+      default_request = {
+        cpu               = "300m"
+        memory            = "256Mi"
+        ephemeral-storage = "256Mi"
+      }
+
+      default = {
+        cpu               = "600m"
+        memory            = "512Mi"
+        ephemeral-storage = "512Mi"
+      }
+
+      max = {
+        cpu               = "2"
+        memory            = "4Gi"
+        ephemeral-storage = "2Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "3"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "Pod"
+
+      min = {
+        cpu               = "100m"
+        memory            = "128Mi"
+        ephemeral-storage = "100Mi"
+      }
+
+      max = {
+        cpu               = "4"
+        memory            = "8Gi"
+        ephemeral-storage = "4Gi"
+      }
+
+      max_limit_request_ratio = {
+        cpu    = "4"
+        memory = "2"
+      }
+    }
+
+    limit {
+      type = "PersistentVolumeClaim"
+
+      min = {
+        storage = "1Gi"
+      }
+
+      max = {
+        storage = "100Gi"
+      }
+    }
+  }
+}
+`, ns, prefix)
 }

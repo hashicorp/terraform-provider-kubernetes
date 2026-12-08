@@ -82,10 +82,52 @@ resource "kubernetes_storage_class_v1" "example" {
 }
 ```
 
+## Metadata and upgrades
+
+Set either `name` or `generate_name` in `metadata`, not both. Label and annotation
+values must be non-null strings, and so must the values in `parameters`; omit an
+entry to remove it.
+
+After upgrading from SDKv2, the first plan may show a one-time in-place update for
+`labels`, `annotations`, `parameters` or `mount_options`: `null` to `{}` (or `[]`) if
+you explicitly configure an empty value. None of these changes replaces the storage
+class.
+
+Changing `reclaim_policy`, `storage_provisioner` or `volume_binding_mode` replaces the
+storage class, because Kubernetes does not allow them to be changed on an existing
+object. Changes to `allowed_topologies`, `allow_volume_expansion`, `labels` and
+`annotations` are applied in place.
+
+With Terraform 1.8 or later, migrate the deprecated resource name without recreating
+the storage class:
+
+```terraform
+moved {
+  from = kubernetes_storage_class.example
+  to   = kubernetes_storage_class_v1.example
+}
+```
+
+Change the corresponding resource declaration to `kubernetes_storage_class_v1` and
+retain its configuration.
+
 ## Import
 
 kubernetes_storage_class_v1 can be imported using its name, e.g.
 
 ```
 $ terraform import kubernetes_storage_class_v1.example terraform-example
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_storage_class_v1.example
+  identity = {
+    api_version = "storage.k8s.io/v1"
+    kind        = "StorageClass"
+    name        = "terraform-example"
+  }
+}
 ```

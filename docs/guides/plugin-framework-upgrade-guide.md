@@ -209,6 +209,28 @@ moved {
 
 Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
 
+## Resource: kubernetes_storage_class_v1
+
+- **Replacement:** Changing `reclaim_policy` now replaces the storage class, because Kubernetes does not allow it to change on an existing object. Earlier versions planned an in-place update, never sent the new value to Kubernetes, and showed the same change again on the next plan. `storage_provisioner`, `volume_binding_mode`, `parameters` and `mount_options` still replace the class. Changes to `allowed_topologies` are now applied in place instead of replacing the class.
+- **Empty collections:** If you explicitly configure `parameters = {}` or `mount_options = []`, the first plan shows a one-time in-place update from `null`, because SDKv2 stored them as `null`. The same applies to `labels = {}` and `annotations = {}`. None of these replaces the class.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a storage class configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the class, and applying it does not modify the Kubernetes object.
+- **Null map entries:** `metadata.labels`, `metadata.annotations` and `parameters` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the storage class name. Identity imports are new and require Terraform 1.12 or later. For a storage class created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_storage_class
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_storage_class` resource to `kubernetes_storage_class_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_storage_class.example
+  to   = kubernetes_storage_class_v1.example
+}
+```
+
+Moved state shows the same one-time updates for empty collections. Verify that the plan does not replace the storage class. See the [StorageClass resource reference](../resources/storage_class_v1.md#metadata-and-upgrades) for further details.
+
 ## Data source: kubernetes_namespace_v1
 
 - **Required name:** Omitting `metadata.name` now fails validation instead of failing during the read.

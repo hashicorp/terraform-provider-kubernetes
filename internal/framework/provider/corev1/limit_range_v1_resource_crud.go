@@ -71,8 +71,7 @@ func (r *LimitRangeV1) Create(ctx context.Context, req resource.CreateRequest, r
 	// Metadata server-assigned fields are taken from the response; labels/annotations
 	// are left as the plan wrote them — filtering is Read's job.
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	common.PopulateMetadataFromResponse(&plan.Metadata[0].MetadataModel, out.ObjectMeta)
-	plan.Metadata[0].Namespace = types.StringValue(out.Namespace)
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
 
 	// spec.limit[*].default_request is Optional+Computed: the API server back-fills it
 	// when omitted. The plan carries it as unknown, so we must resolve it from the
@@ -113,9 +112,11 @@ func (r *LimitRangeV1) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 
+	// IdParts checks the separator, but permits an empty namespace or name.
 	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid resource ID", err.Error())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("Invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
 		return
 	}
 
@@ -207,9 +208,11 @@ func (r *LimitRangeV1) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	namespace, name, err := kubernetes.IdParts(plan.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid resource ID", err.Error())
+	// IdParts checks the separator, but permits an empty namespace or name.
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("Invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
 		return
 	}
 
@@ -249,8 +252,7 @@ func (r *LimitRangeV1) Update(ctx context.Context, req resource.UpdateRequest, r
 
 	// Metadata server-assigned fields from response; labels/annotations from plan.
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	common.PopulateMetadataFromResponse(&plan.Metadata[0].MetadataModel, out.ObjectMeta)
-	plan.Metadata[0].Namespace = types.StringValue(out.Namespace)
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
 
 	// Resolve default_request (Optional+Computed) from the API response.
 	flatSpec, flatDiags := flattenLimitRangeSpec(ctx, out.Spec, plan.Spec)
@@ -286,9 +288,11 @@ func (r *LimitRangeV1) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 
+	// IdParts checks the separator, but permits an empty namespace or name.
 	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid resource ID", err.Error())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("Invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
 		return
 	}
 

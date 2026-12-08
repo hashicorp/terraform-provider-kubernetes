@@ -310,14 +310,12 @@ func Provider() *schema.Provider {
 			"kubernetes_certificate_signing_request_v1": resourceKubernetesCertificateSigningRequestV1(),
 
 			// rbac
-			// kubernetes_role_v1 has migrated to the Plugin Framework provider (internal/framework/provider/rbacv1).
-			"kubernetes_role":                    resourceKubernetesRoleV1("Deprecated; use kubernetes_role_v1."),
-			"kubernetes_role_binding":            resourceKubernetesRoleBindingV1("Deprecated; use kubernetes_role_binding_v1."),
-			"kubernetes_role_binding_v1":         resourceKubernetesRoleBindingV1(""),
-			"kubernetes_cluster_role":            resourceKubernetesClusterRoleV1("Deprecated; use kubernetes_cluster_role_v1."),
-			"kubernetes_cluster_role_v1":         resourceKubernetesClusterRoleV1(""),
-			"kubernetes_cluster_role_binding":    resourceKubernetesClusterRoleBindingV1("Deprecated; use kubernetes_cluster_role_binding_v1."),
-			"kubernetes_cluster_role_binding_v1": resourceKubernetesClusterRoleBindingV1(""),
+			// kubernetes_role_v1, kubernetes_role_binding_v1 and kubernetes_cluster_role_binding_v1 have migrated to the Plugin Framework provider (internal/framework/provider/rbacv1).
+			"kubernetes_role":                 resourceKubernetesRoleV1("Deprecated; use kubernetes_role_v1."),
+			"kubernetes_role_binding":         resourceKubernetesRoleBindingV1("Deprecated; use kubernetes_role_binding_v1."),
+			"kubernetes_cluster_role":         resourceKubernetesClusterRoleV1("Deprecated; use kubernetes_cluster_role_v1."),
+			"kubernetes_cluster_role_v1":      resourceKubernetesClusterRoleV1(""),
+			"kubernetes_cluster_role_binding": resourceKubernetesClusterRoleBindingV1("Deprecated; use kubernetes_cluster_role_binding_v1."),
 
 			// networking
 			"kubernetes_ingress":           resourceKubernetesIngressV1Beta1("Deprecated; use kubernetes_ingress_v1."),
@@ -331,9 +329,8 @@ func Provider() *schema.Provider {
 			"kubernetes_pod_disruption_budget":    resourceKubernetesPodDisruptionBudget(),
 			"kubernetes_pod_disruption_budget_v1": resourceKubernetesPodDisruptionBudgetV1(),
 
-			// scheduling
-			"kubernetes_priority_class":    resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
-			"kubernetes_priority_class_v1": resourceKubernetesPriorityClassV1(""),
+			// scheduling (priority_class_v1 is now handled by the Plugin Framework resource)
+			"kubernetes_priority_class": resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
 
 			// admission control
 			"kubernetes_validating_webhook_configuration":    resourceKubernetesValidatingWebhookConfigurationV1Beta1("Deprecated; use kubernetes_validating_webhook_configuration_v1."),

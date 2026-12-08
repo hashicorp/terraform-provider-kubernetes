@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
 	pfunctions "github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/functions"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/storagev1"
 )
 
@@ -198,9 +199,12 @@ func (p *KubernetesProvider) Schema(ctx context.Context, req provider.SchemaRequ
 func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
+		rbacv1.NewClusterRoleBindingV1,
 		corev1.NewNamespaceV1,
+		rbacv1.NewRoleBindingV1,
 		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,
+		schedulingv1.NewPriorityClassV1,
 	}
 }
 

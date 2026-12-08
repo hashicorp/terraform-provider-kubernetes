@@ -59,7 +59,7 @@ func (r *Annotations) Create(ctx context.Context, req resource.CreateRequest, re
 		return
 	}
 
-	plan.ID = types.StringValue(buildID(plan.APIVersion.ValueString(), plan.Kind.ValueString(), plan.Metadata[0]))
+	plan.ID = types.StringValue(buildID(plan.APIVersion.ValueString(), plan.Kind.ValueString(), plan.Metadata[0].Name.ValueString(), plan.Metadata[0].Namespace.ValueString()))
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -125,7 +125,7 @@ func (r *Annotations) Read(ctx context.Context, req resource.ReadRequest, resp *
 		resp.Diagnostics.AddError("Failed to read managed fields", err.Error())
 		return
 	}
-	state.Annotations, diags = flattenManagedAnnotations(ctx, res.GetAnnotations(), managedAnnotations, state.Annotations)
+	state.Annotations, diags = flattenManagedKeys(ctx, res.GetAnnotations(), managedAnnotations, state.Annotations)
 	resp.Diagnostics.Append(diags...)
 
 	managedTemplateAnnotations, err := getTemplateManagedAnnotations(res.GetManagedFields(), fieldManager, kind)
@@ -143,7 +143,7 @@ func (r *Annotations) Read(ctx context.Context, req resource.ReadRequest, resp *
 		resp.Diagnostics.AddError("Failed to read template annotations", err.Error())
 		return
 	}
-	state.TemplateAnnotations, diags = flattenManagedAnnotations(ctx, templateAnnotations, managedTemplateAnnotations, state.TemplateAnnotations)
+	state.TemplateAnnotations, diags = flattenManagedKeys(ctx, templateAnnotations, managedTemplateAnnotations, state.TemplateAnnotations)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -369,10 +369,10 @@ func restMapping(meta kubernetes.KubeClientsets, gvk k8sschema.GroupVersionKind)
 }
 
 // buildID reproduces SDKv2's buildIdWithVersionKind, so IDs in existing state still parse.
-func buildID(apiVersion, kind string, metadata AnnotationsMetadataModel) string {
-	id := fmt.Sprintf("apiVersion=%v,kind=%v,name=%s", apiVersion, kind, metadata.Name.ValueString())
-	if ns := metadata.Namespace.ValueString(); ns != "" {
-		id += fmt.Sprintf(",namespace=%v", ns)
+func buildID(apiVersion, kind, name, namespace string) string {
+	id := fmt.Sprintf("apiVersion=%v,kind=%v,name=%s", apiVersion, kind, name)
+	if namespace != "" {
+		id += fmt.Sprintf(",namespace=%v", namespace)
 	}
 	return id
 }
@@ -393,10 +393,10 @@ func nilIfEmpty(m map[string]string) map[string]string {
 	return m
 }
 
-// flattenManagedAnnotations keeps the live annotations that the field manager owns or that
+// flattenManagedKeys keeps the live annotations or labels that the field manager owns or that
 // prior state holds. When none are left it returns null for a null prior and {} for an
 // empty one, so a configured {} does not drift to null.
-func flattenManagedAnnotations(ctx context.Context, live map[string]string, managed map[string]any, prior types.Map) (types.Map, diag.Diagnostics) {
+func flattenManagedKeys(ctx context.Context, live map[string]string, managed map[string]any, prior types.Map) (types.Map, diag.Diagnostics) {
 	priorElems := prior.Elements()
 	out := map[string]string{}
 	for k, v := range live {

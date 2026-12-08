@@ -324,9 +324,6 @@ func Provider() *schema.Provider {
 			"kubernetes_csi_driver":    resourceKubernetesCSIDriverV1Beta1("Deprecated; use kubernetes_csi_driver_v1."),
 			"kubernetes_csi_driver_v1": resourceKubernetesCSIDriverV1(""),
 
-			// provider helper resources
-			"kubernetes_labels": resourceKubernetesLabels(),
-
 			// authentication
 			"kubernetes_token_request_v1": resourceKubernetesTokenRequestV1(),
 

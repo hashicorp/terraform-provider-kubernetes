@@ -5,6 +5,7 @@ package generic_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -46,7 +47,10 @@ var testAccMuxProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderSe
 	},
 }
 
-const annotationsAddress = "kubernetes_annotations.test"
+const (
+	annotationsAddress = "kubernetes_annotations.test"
+	labelsAddress      = "kubernetes_labels.test"
+)
 
 func testAccPreCheck(t *testing.T) {
 	ctx := context.TODO()
@@ -101,6 +105,25 @@ func createConfigMap(t *testing.T, name, namespace string, annotations map[strin
 			Name:        name,
 			Namespace:   namespace,
 			Annotations: annotations,
+		},
+		Data: map[string]string{"key": "value"},
+	}
+	if _, err := conn.CoreV1().ConfigMaps(namespace).Create(context.Background(), &cm, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func createConfigMapWithLabels(t *testing.T, name, namespace string, labels map[string]string) {
+	t.Helper()
+	conn, err := testAccClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+			Labels:    labels,
 		},
 		Data: map[string]string{"key": "value"},
 	}
@@ -212,7 +235,7 @@ func testAccCheckConfigMapAnnotationsDestroy(name, namespace string, managedKeys
 		if err != nil {
 			return err
 		}
-		if err := checkAnnotationsRemoved(cm.Annotations, managedKeys, unmanaged); err != nil {
+		if err := checkKeysRemoved(cm.Annotations, managedKeys, unmanaged); err != nil {
 			return fmt.Errorf("ConfigMap %s/%s: %w", namespace, name, err)
 		}
 		return conn.CoreV1().ConfigMaps(namespace).Delete(ctx, name, metav1.DeleteOptions{})
@@ -230,10 +253,10 @@ func testAccCheckDeploymentAnnotationsDestroy(name, namespace string, managedKey
 		if err != nil {
 			return err
 		}
-		if err := checkAnnotationsRemoved(d.Annotations, managedKeys, nil); err != nil {
+		if err := checkKeysRemoved(d.Annotations, managedKeys, nil); err != nil {
 			return fmt.Errorf("Deployment %s/%s: %w", namespace, name, err)
 		}
-		if err := checkAnnotationsRemoved(d.Spec.Template.Annotations, managedKeys, nil); err != nil {
+		if err := checkKeysRemoved(d.Spec.Template.Annotations, managedKeys, nil); err != nil {
 			return fmt.Errorf("Deployment %s/%s template: %w", namespace, name, err)
 		}
 		return conn.AppsV1().Deployments(namespace).Delete(ctx, name, metav1.DeleteOptions{})
@@ -251,25 +274,49 @@ func testAccCheckCronJobAnnotationsDestroy(name, namespace string, managedKeys [
 		if err != nil {
 			return err
 		}
-		if err := checkAnnotationsRemoved(cj.Annotations, managedKeys, nil); err != nil {
+		if err := checkKeysRemoved(cj.Annotations, managedKeys, nil); err != nil {
 			return fmt.Errorf("CronJob %s/%s: %w", namespace, name, err)
 		}
-		if err := checkAnnotationsRemoved(cj.Spec.JobTemplate.Spec.Template.Annotations, managedKeys, nil); err != nil {
+		if err := checkKeysRemoved(cj.Spec.JobTemplate.Spec.Template.Annotations, managedKeys, nil); err != nil {
 			return fmt.Errorf("CronJob %s/%s template: %w", namespace, name, err)
 		}
 		return conn.BatchV1().CronJobs(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	}
 }
 
-func checkAnnotationsRemoved(live map[string]string, managedKeys []string, unmanaged map[string]string) error {
+// testAccCheckConfigMapLabelsDestroy asserts that destroying kubernetes_labels removed the
+// keys Terraform applied and kept the ones it does not manage, then deletes the ConfigMap.
+func testAccCheckConfigMapLabelsDestroy(name, namespace string, managedKeys []string, unmanaged map[string]string) func(*terraform.State) error {
+	return func(_ *terraform.State) error {
+		conn, err := testAccClientset()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		cm, err := conn.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			// The disappears tests delete the object themselves.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkKeysRemoved(cm.Labels, managedKeys, unmanaged); err != nil {
+			return fmt.Errorf("ConfigMap %s/%s labels: %w", namespace, name, err)
+		}
+		return conn.CoreV1().ConfigMaps(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	}
+}
+
+func checkKeysRemoved(live map[string]string, managedKeys []string, unmanaged map[string]string) error {
 	for _, k := range managedKeys {
 		if v, ok := live[k]; ok {
-			return fmt.Errorf("annotation %q=%q still present after destroy", k, v)
+			return fmt.Errorf("key %q=%q still present after destroy", k, v)
 		}
 	}
 	for k, want := range unmanaged {
 		if got, ok := live[k]; !ok || got != want {
-			return fmt.Errorf("unmanaged annotation %q: want %q, got %q (present: %t)", k, want, got, ok)
+			return fmt.Errorf("unmanaged key %q: want %q, got %q (present: %t)", k, want, got, ok)
 		}
 	}
 	return nil
@@ -309,6 +356,70 @@ func testAccCheckConfigMapAnnotationAbsent(name, namespace, key string) func(*te
 			return fmt.Errorf("ConfigMap %s/%s annotation %q: want absent, got %q", namespace, name, key, got)
 		}
 		return nil
+	}
+}
+
+func testAccCheckConfigMapLabel(name, namespace, key, want string) func(*terraform.State) error {
+	return func(_ *terraform.State) error {
+		conn, err := testAccClientset()
+		if err != nil {
+			return err
+		}
+		cm, err := conn.CoreV1().ConfigMaps(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if got, ok := cm.Labels[key]; !ok || got != want {
+			return fmt.Errorf("ConfigMap %s/%s label %q: want %q, got %q (present: %t)", namespace, name, key, want, got, ok)
+		}
+		return nil
+	}
+}
+
+func testAccCheckConfigMapLabelAbsent(name, namespace, key string) func(*terraform.State) error {
+	return func(_ *terraform.State) error {
+		conn, err := testAccClientset()
+		if err != nil {
+			return err
+		}
+		cm, err := conn.CoreV1().ConfigMaps(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if got, ok := cm.Labels[key]; ok {
+			return fmt.Errorf("ConfigMap %s/%s label %q: want absent, got %q", namespace, name, key, got)
+		}
+		return nil
+	}
+}
+
+// testAccCheckConfigMapFieldManagerOwnsLabel shows a field_manager change reached the API:
+// the new manager must appear in managedFields as an owner of the label.
+func testAccCheckConfigMapFieldManagerOwnsLabel(name, namespace, manager, key string) func(*terraform.State) error {
+	return func(_ *terraform.State) error {
+		conn, err := testAccClientset()
+		if err != nil {
+			return err
+		}
+		cm, err := conn.CoreV1().ConfigMaps(namespace).Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		for _, mf := range cm.ManagedFields {
+			if mf.Manager != manager || mf.FieldsV1 == nil {
+				continue
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(mf.FieldsV1.Raw, &fields); err != nil {
+				return err
+			}
+			md, _ := fields["f:metadata"].(map[string]any)
+			labels, _ := md["f:labels"].(map[string]any)
+			if _, ok := labels["f:"+key]; ok {
+				return nil
+			}
+		}
+		return fmt.Errorf("ConfigMap %s/%s: field manager %q does not own label %q", namespace, name, manager, key)
 	}
 }
 

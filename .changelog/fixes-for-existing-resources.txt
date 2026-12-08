@@ -51,6 +51,10 @@
 ```
 
 ```release-note:new-resource
+`kubernetes_volume_attributes_class_v1`: Add a new resource for managing a VolumeAttributesClass.
+```
+
+```release-note:new-resource
 `kubernetes_gateway_grpc_route_v1`: Add a new resource for managing a Gateway API v1 GRPCRoute.
 ```
 
@@ -63,5 +67,17 @@
 ```
 
 ```release-note:bug
-`resource/kubernetes_namespace_v1`, `resource/kubernetes_validating_admission_policy_v1`, `resource/kubernetes_gateway_class_v1`, `resource/kubernetes_gateway_v1`, `resource/kubernetes_http_route_v1`, `resource/kubernetes_gateway_tls_route_v1`, `resource/kubernetes_reference_grant_v1`, `resource/kubernetes_gateway_backend_tls_policy_v1`: Fix `Missing Resource Identity After Read` when an object deleted outside Terraform is refreshed with Terraform earlier than 1.12 or with state that has no identity. The plan now recreates the object.
+`resource/kubernetes_validating_admission_policy_v1`: Fix `Missing Resource Identity After Read` when a policy deleted outside Terraform is refreshed with Terraform earlier than 1.12. The plan now recreates the policy.
+```
+
+```release-note:new-resource
+`kubernetes_device_class_v1`: Add a new resource for managing a Dynamic Resource Allocation DeviceClass.
+```
+
+```release-note:new-resource
+`kubernetes_resource_claim_v1`: Add a new resource for managing a Dynamic Resource Allocation ResourceClaim.
+```
+
+```release-note:new-resource
+`kubernetes_resource_claim_template_v1`: Add a new resource for managing a Dynamic Resource Allocation ResourceClaimTemplate.
 ```

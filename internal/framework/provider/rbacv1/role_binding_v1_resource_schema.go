@@ -12,7 +12,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 
@@ -101,10 +100,12 @@ func roleBindingV1Schema() schema.Schema {
 							Required:            true,
 						},
 						"namespace": schema.StringAttribute{
-							MarkdownDescription: "The namespace of the referenced ServiceAccount. Defaults to `default`. Used only for `ServiceAccount` subjects.",
+							MarkdownDescription: "The namespace of a `ServiceAccount` subject. Defaults to `default` for `ServiceAccount` subjects; leave it unset for `User` and `Group` subjects, which are not namespaced.",
 							Optional:            true,
 							Computed:            true,
-							Default:             stringdefault.StaticString("default"),
+							PlanModifiers: []planmodifier.String{
+								subjectNamespaceDefault{},
+							},
 						},
 					},
 				},

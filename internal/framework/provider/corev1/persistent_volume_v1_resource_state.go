@@ -9,8 +9,10 @@ import (
 	"fmt"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
@@ -40,9 +42,13 @@ func (r *PersistentVolumeV1) MoveState(context.Context) []resource.StateMover {
 			}
 			state, diags := r.decodeLegacyState(ctx, req.SourceRawState, "Unable to move kubernetes_persistent_volume state")
 			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() {
-				resp.TargetState = state
+			if resp.Diagnostics.HasError() {
+				return
 			}
+			resp.TargetState = state
+			var id types.String
+			resp.Diagnostics.Append(state.GetAttribute(ctx, path.Root("id"), &id)...)
+			resp.Diagnostics.Append(common.SetIdentity(ctx, resp.TargetIdentity, persistentVolumeIdentity(id.ValueString()))...)
 		},
 	}}
 }

@@ -364,6 +364,18 @@ func podAffinityTerms(affinity *corev1.Affinity) []*corev1.PodAffinityTerm {
 	return terms
 }
 
+// CheckSchedulingGates reports a scheduling gate that Kubernetes did not keep
+// when it created a Pod. Gates can only be removed afterwards, so later reads
+// accept a removal; at creation a missing gate means admission removed it.
+func CheckSchedulingGates(expected, actual *corev1.PodSpec) error {
+	for _, gate := range expected.SchedulingGates {
+		if !slices.ContainsFunc(actual.SchedulingGates, func(candidate corev1.PodSchedulingGate) bool { return candidate.Name == gate.Name }) {
+			return fmt.Errorf("Kubernetes did not keep the scheduling gate %q when it created the Pod. Check that admission policies do not remove it", gate.Name)
+		}
+	}
+	return nil
+}
+
 func featureNotPreserved(field, gate string) error {
 	return fmt.Errorf("Kubernetes did not preserve the requested %s. Check that the API server supports the %s feature and that admission policies do not remove or change the configured value", field, gate)
 }

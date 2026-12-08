@@ -91,6 +91,7 @@ func persistentVolumeSpecBlock() schema.ListNestedBlock {
 			"mount_options":                    pvSet("A list of mount options, e.g. [\"ro\", \"soft\"]. Not validated - mount will simply fail if one is invalid."),
 			"persistent_volume_reclaim_policy": pvString("What happens to a persistent volume when released from its claim. Valid options are Retain (default) and Recycle. Recycling must be supported by the volume plugin underlying this persistent volume. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#reclaiming", "Retain", stringvalidator.OneOf("Recycle", "Delete", "Retain")),
 			"storage_class_name":               pvString("A description of the persistent volume's class. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes/#class", ""),
+			"volume_attributes_class_name":     pvAssignedString("Name of the VolumeAttributesClass this volume belongs to. Requires Kubernetes 1.34 or later, or the VolumeAttributesClass feature gate on Kubernetes 1.29 to 1.33."),
 			"volume_mode":                      volumeMode,
 		},
 		Blocks: map[string]schema.Block{

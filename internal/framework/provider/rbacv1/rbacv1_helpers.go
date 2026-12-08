@@ -8,10 +8,13 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	rbacv1api "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func expandStringSet(set types.Set) ([]string, diag.Diagnostics) {
@@ -209,23 +212,95 @@ func (m subjectAPIGroupUseState) MarkdownDescription(ctx context.Context) string
 
 func (subjectAPIGroupUseState) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if !req.ConfigValue.IsNull() || !req.PlanValue.IsUnknown() ||
-		req.StateValue.IsNull() || req.StateValue.IsUnknown() ||
-		req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		req.StateValue.IsNull() || req.StateValue.IsUnknown() {
 		return
 	}
+	if sameSubjectInState(ctx, req, resp) {
+		resp.PlanValue = req.StateValue
+	}
+}
 
-	// Lists are positional: a different subject must not inherit this one's API group.
+// sameSubjectInState reports whether the subject at req's list index has the same
+// kind and name in state and plan. Lists are positional, so a different subject
+// must not inherit a value stored for the one that used to be at this index.
+func sameSubjectInState(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) bool {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return false
+	}
 	for _, field := range []string{"kind", "name"} {
 		var prior, planned types.String
 		fieldPath := req.Path.ParentPath().AtName(field)
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, fieldPath, &prior)...)
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, fieldPath, &planned)...)
 		if resp.Diagnostics.HasError() {
-			return
+			return false
 		}
 		if prior.IsNull() || prior.IsUnknown() || planned.IsNull() || planned.IsUnknown() || !prior.Equal(planned) {
-			return
+			return false
 		}
 	}
-	resp.PlanValue = req.StateValue
+	return true
 }
+
+// subjectNamespaceDefault defaults an omitted subject namespace to "default" for
+// ServiceAccount subjects only; User and Group subjects are not namespaced. A
+// subject that keeps its kind and name keeps a stored "default", which earlier
+// versions wrote for every kind, so their bindings show no diff.
+type subjectNamespaceDefault struct{}
+
+func (subjectNamespaceDefault) Description(context.Context) string {
+	return "Defaults to \"default\" for ServiceAccount subjects and to \"\" for other kinds."
+}
+
+func (m subjectNamespaceDefault) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (subjectNamespaceDefault) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	var kind types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, req.Path.ParentPath().AtName("kind"), &kind)...)
+	if resp.Diagnostics.HasError() || kind.IsUnknown() {
+		return
+	}
+	switch {
+	case kind.ValueString() == rbacv1api.ServiceAccountKind:
+		resp.PlanValue = types.StringValue(metav1.NamespaceDefault)
+	case req.StateValue.Equal(types.StringValue(metav1.NamespaceDefault)) && sameSubjectInState(ctx, req, resp):
+		resp.PlanValue = req.StateValue
+	default:
+		resp.PlanValue = types.StringValue("")
+	}
+}
+
+// planBindingResourceVersion leaves resource_version unknown when the planned
+// subjects differ from state. subjectNamespaceDefault can change a subject after
+// Terraform found no change in the proposed state, which would otherwise keep
+// the stored version and fail the apply as an inconsistent result.
+func planBindingResourceVersion(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var planned, prior types.List
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("subject"), &planned)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("subject"), &prior)...)
+	if resp.Diagnostics.HasError() || planned.Equal(prior) {
+		return
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("metadata").AtListIndex(0).AtName("resource_version"), types.StringUnknown())...)
+}
+
+func (r *RoleBindingV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	planBindingResourceVersion(ctx, req, resp)
+}
+
+func (r *ClusterRoleBindingV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	planBindingResourceVersion(ctx, req, resp)
+}
+
+var (
+	_ resource.ResourceWithModifyPlan = (*RoleBindingV1)(nil)
+	_ resource.ResourceWithModifyPlan = (*ClusterRoleBindingV1)(nil)
+)

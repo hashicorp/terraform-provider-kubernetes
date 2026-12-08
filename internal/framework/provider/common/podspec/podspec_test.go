@@ -58,6 +58,14 @@ func TestReplacementMatchesSDKv2(t *testing.T) {
 			sdkForceNew("spec", legacy, want)
 			// Framework-only, and replaced on change like the claim template fields beside it.
 			want["spec.volume.ephemeral.volume_claim_template.spec.volume_attributes_class_name"] = true
+			if !tc.options.Immutable {
+				// A workload's pod template is mutable; SDKv2 still forced replacement here.
+				for path := range want {
+					if strings.HasPrefix(path, "spec.volume.ephemeral.") || strings.Contains(path, ".match_fields") || path == "spec.volume.azure_file.secret_namespace" {
+						want[path] = false
+					}
+				}
+			}
 			if tc.options.Immutable {
 				// SDKv2 omitted ForceNew here, but the API rejects the change.
 				want["spec.dns_config.searches"] = true
@@ -70,7 +78,7 @@ func TestReplacementMatchesSDKv2(t *testing.T) {
 				want["spec.volume.image"] = true
 				want["spec.volume.image.reference"] = false
 				want["spec.volume.image.pull_policy"] = false
-				for _, field := range []string{"set_hostname_as_fqdn", "hostname_override", "resources", "resources.limits", "resources.requests", "resource_claims", "volume.projected.sources.cluster_trust_bundle", "volume.projected.sources.pod_certificate", "security_context.app_armor_profile", "security_context.supplemental_groups_policy", "security_context.se_linux_change_policy"} {
+				for _, field := range []string{"set_hostname_as_fqdn", "hostname_override", "resources", "resources.limits", "resources.requests", "resource_claims", "scheduling_gates", "volume.projected.sources.cluster_trust_bundle", "volume.projected.sources.pod_certificate", "security_context.app_armor_profile", "security_context.supplemental_groups_policy", "security_context.se_linux_change_policy"} {
 					want["spec."+field] = true
 				}
 				for _, affinity := range []string{"pod_affinity", "pod_anti_affinity"} {
@@ -728,7 +736,7 @@ func TestAddedElementReplacement(t *testing.T) {
 			return map[string]attr.Value{"name": types.StringValue("v"), "azure_file": one(elem(v, "azure_file"), map[string]attr.Value{
 				"secret_name": types.StringValue("s"), "share_name": types.StringValue("s"), "secret_namespace": types.StringUnknown(),
 			})}
-		}, true},
+		}, false},
 		"unknown empty_dir on a template": {DaemonSet(), volume, func(v attr.Type) map[string]attr.Value {
 			return map[string]attr.Value{"name": types.StringValue("v"), "empty_dir": types.ListUnknown(elem(v, "empty_dir"))}
 		}, false},
@@ -747,7 +755,7 @@ func TestAddedElementReplacement(t *testing.T) {
 			return nodeTerms(a, func(term attr.Type) types.List {
 				return one(term, map[string]attr.Value{"match_fields": types.ListUnknown(elem(term, "match_fields"))})
 			})
-		}, true},
+		}, false},
 		"known match_expressions": {Deployment(), affinity, func(a attr.Type) map[string]attr.Value {
 			return nodeTerms(a, func(term attr.Type) types.List {
 				expression := elem(term, "match_expressions")

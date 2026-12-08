@@ -16,6 +16,7 @@ import (
 var (
 	_ resource.Resource                   = (*PersistentVolumeV1)(nil)
 	_ resource.ResourceWithConfigure      = (*PersistentVolumeV1)(nil)
+	_ resource.ResourceWithIdentity       = (*PersistentVolumeV1)(nil)
 	_ resource.ResourceWithImportState    = (*PersistentVolumeV1)(nil)
 	_ resource.ResourceWithModifyPlan     = (*PersistentVolumeV1)(nil)
 	_ resource.ResourceWithMoveState      = (*PersistentVolumeV1)(nil)
@@ -46,10 +47,20 @@ func (r *PersistentVolumeV1) Configure(_ context.Context, req resource.Configure
 	r.SDKv2Meta = configureSDKv2Meta(req, resp)
 }
 
+func (r *PersistentVolumeV1) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+	resp.IdentitySchema = common.IdentitySchema()
+}
+
 func (r *PersistentVolumeV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	if req.ID == "" {
+	id, diags := importIDFromIdentity(ctx, req, persistentVolumeKind, false)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if id == "" {
 		resp.Diagnostics.AddError("Invalid persistent volume import ID", "The import ID is the name of the persistent volume.")
 		return
 	}
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeIdentity(id))...)
 }

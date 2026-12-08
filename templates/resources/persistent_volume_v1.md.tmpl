@@ -88,3 +88,5 @@ Persistent Volume can be imported using its name, e.g.
 ```
 $ terraform import kubernetes_persistent_volume_v1.example terraform-example
 ```
+
+Identity import requires Terraform 1.12 or later. Use `api_version = "v1"`, `kind = "PersistentVolume"`, and the volume's `name`.

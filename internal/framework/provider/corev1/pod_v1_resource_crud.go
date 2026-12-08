@@ -61,10 +61,13 @@ func (p *PodV1) Create(ctx context.Context, req resource.CreateRequest, resp *re
 	}
 
 	obj := corev1.Pod{ObjectMeta: metadata, Spec: spec}
-	if podspec.HasGatedFeatures(&spec) {
+	if podspec.HasGatedFeatures(&spec) || len(spec.SchedulingGates) > 0 {
 		preview, err := conn.CoreV1().Pods(metadata.Namespace).Create(ctx, &obj, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
 		if err == nil {
 			err = podspec.CheckPodFeaturePreservation(&spec, &preview.Spec)
+		}
+		if err == nil {
+			err = podspec.CheckSchedulingGates(&spec, &preview.Spec)
 		}
 		if err != nil {
 			resp.Diagnostics.AddError("Kubernetes Pod feature preflight failed", err.Error())
@@ -81,6 +84,10 @@ func (p *PodV1) Create(ctx context.Context, req resource.CreateRequest, resp *re
 	resp.Diagnostics.Append(podV1WriteResult(ctx, &resp.State, req.Plan, plan, pod)...)
 	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, podV1Identity(pod.Namespace, pod.Name))...)
 	if err := podspec.CheckPodFeaturePreservation(&spec, &pod.Spec); err != nil {
+		resp.Diagnostics.AddError("Kubernetes did not preserve Pod features", err.Error())
+		return
+	}
+	if err := podspec.CheckSchedulingGates(&spec, &pod.Spec); err != nil {
 		resp.Diagnostics.AddError("Kubernetes did not preserve Pod features", err.Error())
 		return
 	}

@@ -207,6 +207,7 @@ func (p *KubernetesProvider) Schema(ctx context.Context, req provider.SchemaRequ
 func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
+		admissionregistrationv1.NewValidatingAdmissionPolicyBinding,
 		autoscalingv2.NewHorizontalPodAutoscalerV2,
 		appsv1.NewDeploymentV1,
 		appsv1.NewDaemonSetV1,
@@ -230,6 +231,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		gatewaynetworkingv1.NewGatewayClass,
 		gatewaynetworkingv1.NewReferenceGrant,
 		gatewaynetworkingv1.NewGateway,
+		gatewaynetworkingv1.NewGRPCRoute,
 		gatewaynetworkingv1.NewHTTPRoute,
 		gatewaynetworkingv1.NewTLSRoute,
 		gatewaynetworkingv1.NewBackendTLSPolicy,
@@ -244,6 +246,7 @@ func (p *KubernetesProvider) DataSources(ctx context.Context) []func() datasourc
 		gatewaynetworkingv1.NewGatewayClassDataSource,
 		gatewaynetworkingv1.NewReferenceGrantDataSource,
 		gatewaynetworkingv1.NewGatewayDataSource,
+		gatewaynetworkingv1.NewGRPCRouteDataSource,
 		gatewaynetworkingv1.NewHTTPRouteDataSource,
 		gatewaynetworkingv1.NewTLSRouteDataSource,
 		gatewaynetworkingv1.NewBackendTLSPolicyDataSource,

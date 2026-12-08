@@ -1,0 +1,59 @@
+```release-note:bug
+`resource/kubernetes_role_binding_v1`, `resource/kubernetes_cluster_role_binding_v1`: Default `subject.namespace` to `default` only for `ServiceAccount` subjects. `User` and `Group` subjects are no longer sent with `namespace = "default"`; bindings that already store it show no diff.
+```
+
+```release-note:bug
+`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_cron_job_v1`: Changes to an ephemeral volume claim template, node affinity `match_fields` or `azure_file.secret_namespace` update the pod template in place instead of replacing the workload.
+```
+
+```release-note:bug
+`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_pod_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Inserting or removing a container no longer moves API-populated values, such as an init container's `restart_policy`, onto the container that takes its position.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_persistent_volume_claim_v1`: A new claim with `storage_class_name = ""`, including one that replaces an existing claim, is created without a storage class, as with kubectl, instead of with the cluster default. Leave `storage_class_name` null for the cluster default. Existing claims keep their storage class.
+```
+
+```release-note:bug
+`resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: An omitted `backoff_limit` defaults to 2147483647, as in Kubernetes, when an Indexed job sets `backoff_limit_per_index` above zero. Existing jobs keep their stored value.
+```
+
+```release-note:bug
+`resource/kubernetes_service_v1`: Accept `load_balancer_ip = ""`.
+```
+
+```release-note:enhancement
+`resource/kubernetes_pod_v1`, `resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Add `scheduling_gates` to the pod spec.
+```
+
+```release-note:enhancement
+`resource/kubernetes_deployment_v1`, `resource/kubernetes_daemon_set_v1`, `resource/kubernetes_stateful_set_v1`, `resource/kubernetes_job_v1`, `resource/kubernetes_cron_job_v1`: Accept `image_pull_secrets = []` and `readiness_gate = []` in the pod template to remove them.
+```
+
+```release-note:enhancement
+`resource/kubernetes_persistent_volume_claim_v1`: Add `spec.data_source`, `spec.data_source_ref` and `spec.volume_attributes_class_name`.
+```
+
+```release-note:enhancement
+`resource/kubernetes_persistent_volume_v1`: Add `spec.volume_attributes_class_name`.
+```
+
+```release-note:enhancement
+`resource/kubernetes_pod_disruption_budget_v1`: Add `spec.unhealthy_pod_eviction_policy`.
+```
+
+```release-note:enhancement
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`, `resource/kubernetes_pod_disruption_budget_v1`: Support resource identity and import by identity with Terraform 1.12 or later.
+```
+
+```release-note:new-resource
+`kubernetes_validating_admission_policy_binding_v1`: Add a new resource for managing a ValidatingAdmissionPolicyBinding, which puts a `kubernetes_validating_admission_policy_v1` into effect.
+```
+
+```release-note:new-resource
+`kubernetes_gateway_grpc_route_v1`: Add a new resource for managing a Gateway API v1 GRPCRoute.
+```
+
+```release-note:new-data-source
+`kubernetes_gateway_grpc_route_v1`: Add a new data source for reading a Gateway API v1 GRPCRoute.
+```

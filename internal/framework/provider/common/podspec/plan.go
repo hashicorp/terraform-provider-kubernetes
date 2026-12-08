@@ -7,11 +7,13 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/mapplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	kquantity "k8s.io/apimachinery/pkg/api/resource"
@@ -585,4 +587,146 @@ func podNonzeroValue(value attr.Value) bool {
 		return len(v.Elements()) != 0
 	}
 	return true
+}
+
+// podContainerStateGuard replaces a value that UseStateForUnknown copied from
+// state by position: containers are matched by name, so an inserted or removed
+// container does not shift API-populated values, such as an init container's
+// restart_policy, onto its neighbour. A moved container keeps its own stored
+// value; a new one leaves the value unknown. It is a no-op outside container
+// and init_container elements.
+type podContainerStateGuard struct{}
+
+func (podContainerStateGuard) Description(context.Context) string {
+	return "matches computed container values to state by container name"
+}
+func (m podContainerStateGuard) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (podContainerStateGuard) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if !req.ConfigValue.IsNull() && req.ConfigValue.ValueString() != "" || resp.PlanValue.IsUnknown() {
+		return
+	}
+	if at, moved := podContainerStatePath(ctx, req.Path, req.State, req.Plan); moved {
+		// Terraform accepts only the configured value in place of a configured "".
+		if !req.ConfigValue.IsNull() {
+			resp.PlanValue = req.ConfigValue
+			return
+		}
+		resp.PlanValue = types.StringUnknown()
+		var prior types.String
+		if at != nil && !req.State.GetAttribute(ctx, *at, &prior).HasError() && !prior.IsNull() {
+			resp.PlanValue = prior
+		}
+	}
+}
+
+func (podContainerStateGuard) PlanModifyBool(ctx context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if !req.ConfigValue.IsNull() || resp.PlanValue.IsUnknown() {
+		return
+	}
+	if at, moved := podContainerStatePath(ctx, req.Path, req.State, req.Plan); moved {
+		resp.PlanValue = types.BoolUnknown()
+		var prior types.Bool
+		if at != nil && !req.State.GetAttribute(ctx, *at, &prior).HasError() && !prior.IsNull() {
+			resp.PlanValue = prior
+		}
+	}
+}
+
+func (podContainerStateGuard) PlanModifyInt64(ctx context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
+	if !req.ConfigValue.IsNull() || resp.PlanValue.IsUnknown() {
+		return
+	}
+	if at, moved := podContainerStatePath(ctx, req.Path, req.State, req.Plan); moved {
+		resp.PlanValue = types.Int64Unknown()
+		var prior types.Int64
+		if at != nil && !req.State.GetAttribute(ctx, *at, &prior).HasError() && !prior.IsNull() {
+			resp.PlanValue = prior
+		}
+	}
+}
+
+func (podContainerStateGuard) PlanModifyMap(ctx context.Context, req planmodifier.MapRequest, resp *planmodifier.MapResponse) {
+	if !req.ConfigValue.IsNull() || resp.PlanValue.IsUnknown() {
+		return
+	}
+	if at, moved := podContainerStatePath(ctx, req.Path, req.State, req.Plan); moved {
+		resp.PlanValue = types.MapUnknown(req.PlanValue.ElementType(ctx))
+		var prior types.Map
+		if at != nil && !req.State.GetAttribute(ctx, *at, &prior).HasError() && !prior.IsNull() {
+			resp.PlanValue = prior
+		}
+	}
+}
+
+func (podContainerStateGuard) PlanModifyObject(ctx context.Context, req planmodifier.ObjectRequest, resp *planmodifier.ObjectResponse) {
+	if !req.ConfigValue.IsNull() || resp.PlanValue.IsUnknown() {
+		return
+	}
+	if at, moved := podContainerStatePath(ctx, req.Path, req.State, req.Plan); moved {
+		resp.PlanValue = types.ObjectUnknown(req.PlanValue.AttributeTypes(ctx))
+		var prior types.Object
+		if at != nil && !req.State.GetAttribute(ctx, *at, &prior).HasError() && !prior.IsNull() {
+			resp.PlanValue = prior
+		}
+	}
+}
+
+// podContainerStatePath reports whether p lies inside a container or
+// init_container element whose name differs between state and plan at that
+// index, and if so the path of the same attribute under the state container of
+// that name, or nil when state has no such container.
+func podContainerStatePath(ctx context.Context, p path.Path, state tfsdk.State, plan tfsdk.Plan) (*path.Path, bool) {
+	if state.Raw.IsNull() || plan.Raw.IsNull() {
+		return nil, false
+	}
+	steps := p.Steps()
+	for i := 0; i+1 < len(steps); i++ {
+		attribute, ok := steps[i].(path.PathStepAttributeName)
+		if !ok || (attribute != "container" && attribute != "init_container") {
+			continue
+		}
+		if _, ok := steps[i+1].(path.PathStepElementKeyInt); !ok {
+			continue
+		}
+		element := p
+		for len(element.Steps()) > i+2 {
+			element = element.ParentPath()
+		}
+		var prior, planned types.String
+		if diags := plan.GetAttribute(ctx, element.AtName("name"), &planned); diags.HasError() || planned.IsUnknown() {
+			return nil, false
+		}
+		if diags := state.GetAttribute(ctx, element.AtName("name"), &prior); !diags.HasError() && prior.Equal(planned) {
+			continue
+		}
+		var containers types.List
+		if diags := state.GetAttribute(ctx, element.ParentPath(), &containers); diags.HasError() {
+			return nil, true
+		}
+		for j, entry := range containers.Elements() {
+			object, ok := entry.(types.Object)
+			if !ok || !object.Attributes()["name"].Equal(planned) {
+				continue
+			}
+			at := element.ParentPath().AtListIndex(j)
+			for _, step := range steps[i+2:] {
+				switch step := step.(type) {
+				case path.PathStepAttributeName:
+					at = at.AtName(string(step))
+				case path.PathStepElementKeyInt:
+					at = at.AtListIndex(int(step))
+				case path.PathStepElementKeyString:
+					at = at.AtMapKey(string(step))
+				default:
+					return nil, true
+				}
+			}
+			return &at, true
+		}
+		return nil, true
+	}
+	return nil, false
 }

@@ -8,10 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"context"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/kubetest"
 	api "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestAccKubernetesPodV1_podResourcesAndResizePolicy(t *testing.T) {
@@ -132,4 +136,59 @@ func testAccPodV1With(name, podSpec, container string) string {
   }
 }
 `, name, strings.TrimPrefix(podSpec, "\n"), kubetest.BusyboxImage, strings.TrimPrefix(container, "\n"))
+}
+
+// A Pod created with scheduling gates stays Pending until another client
+// removes them; that removal is not drift, and a later in-place update does not
+// replace the Pod.
+func TestAccKubernetesPodV1_schedulingGatesRemovedByController(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := func(deadline int) string {
+		return fmt.Sprintf(`resource "kubernetes_pod_v1" "test" {
+  metadata {
+    name = %q
+  }
+  target_state = ["Pending", "Running"]
+  spec {
+    active_deadline_seconds = %d
+    scheduling_gates        = [{ name = "example.com/hold" }]
+    container {
+      name    = "main"
+      image   = %q
+      command = ["sleep", "3600"]
+    }
+  }
+}
+`, name, deadline, kubetest.BusyboxImage)
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPodV1Destroy,
+		Steps: []resource.TestStep{
+			{Config: config(600)},
+			{
+				PreConfig: func() {
+					conn, err := kubetest.Clientset()
+					if err != nil {
+						t.Fatal(err)
+					}
+					patch := []byte(`[{"op":"remove","path":"/spec/schedulingGates"}]`)
+					if _, err := conn.CoreV1().Pods("default").Patch(context.Background(), name, types.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config:             config(600),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: false,
+			},
+			{
+				Config: config(300),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction("kubernetes_pod_v1.test", plancheck.ResourceActionUpdate)},
+				},
+			},
+		},
+	})
 }

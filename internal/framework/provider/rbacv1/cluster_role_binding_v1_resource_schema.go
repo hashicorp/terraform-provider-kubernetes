@@ -12,7 +12,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
@@ -89,10 +88,12 @@ func (r *ClusterRoleBindingV1) Schema(_ context.Context, _ resource.SchemaReques
 							Required:    true,
 						},
 						"namespace": schema.StringAttribute{
-							Description: "The Namespace of the subject resource.",
+							Description: "The namespace of a `ServiceAccount` subject. Defaults to `default` for `ServiceAccount` subjects; leave it unset for `User` and `Group` subjects, which are not namespaced.",
 							Optional:    true,
 							Computed:    true,
-							Default:     stringdefault.StaticString("default"),
+							PlanModifiers: []planmodifier.String{
+								subjectNamespaceDefault{},
+							},
 						},
 					},
 				},

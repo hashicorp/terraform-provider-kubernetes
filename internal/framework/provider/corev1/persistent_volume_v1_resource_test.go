@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/kubetest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -44,6 +45,7 @@ func TestAccKubernetesPersistentVolumeV1_updateAndReplace(t *testing.T) {
 		PreCheck:                 func() { kubetest.PreCheck(t) },
 		ProtoV6ProviderFactories: kubetest.ProviderFactories,
 		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)},
 		Steps: []resource.TestStep{
 			{
 				Config: testAccPersistentVolumeV1Config(name, "1Gi", `["ReadWriteOnce"]`, "Retain", "first", "/tmp/first", ""),
@@ -69,6 +71,11 @@ func TestAccKubernetesPersistentVolumeV1_updateAndReplace(t *testing.T) {
 				ResourceName:      resourceName,
 				ImportState:       true,
 				ImportStateVerify: true,
+			},
+			{
+				ResourceName:    resourceName,
+				ImportState:     true,
+				ImportStateKind: resource.ImportBlockWithResourceIdentity,
 			},
 			{
 				// An equal quantity in another spelling is no change.

@@ -151,8 +151,8 @@ func TestPDBSchemaContract(t *testing.T) {
 		t.Fatalf("unexpected schema surface: %#v", s)
 	}
 	r := NewPodDisruptionBudgetV1()
-	if _, ok := r.(resource.ResourceWithIdentity); ok {
-		t.Fatal("PDB must not gain a new identity")
+	if _, ok := r.(resource.ResourceWithIdentity); !ok {
+		t.Fatal("PDB must have a resource identity")
 	}
 	if _, ok := r.(resource.ResourceWithMoveState); ok {
 		t.Fatal("policy/v1beta1 is not a compatible alias")

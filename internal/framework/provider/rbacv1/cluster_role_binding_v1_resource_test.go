@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -319,6 +320,119 @@ func TestAccClusterRoleBinding_groupSubject(t *testing.T) {
 	})
 }
 
+// TestAccClusterRoleBinding_subjectNamespace covers #710: only ServiceAccount
+// subjects get the default namespace, and removing the leading subject must not
+// shift its namespace onto the Group that moves to index 0.
+func TestAccClusterRoleBinding_subjectNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	checkUID := testAccClusterRoleBindingCheckSameUID()
+	subjects := []string{
+		`subject {
+    kind = "ServiceAccount"
+    name = "default"
+  }`,
+		`subject {
+    kind      = "Group"
+    name      = "notagroup"
+    api_group = "rbac.authorization.k8s.io"
+  }`,
+		`subject {
+    kind      = "User"
+    name      = "notauser"
+    api_group = "rbac.authorization.k8s.io"
+  }`,
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccKubernetesClusterRoleBindingV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesClusterRoleBindingV1Config_subjects(name, subjects...),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.namespace", "default"),
+					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.1.namespace", ""),
+					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.2.namespace", ""),
+					testAccCheckClusterRoleBindingSubjectNamespaces(name, "default", "", ""),
+					checkUID,
+				),
+			},
+			{
+				Config: testAccKubernetesClusterRoleBindingV1Config_subjects(name, subjects[1:]...),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleBindingResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.namespace", ""),
+					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.1.namespace", ""),
+					testAccCheckClusterRoleBindingSubjectNamespaces(name, "", ""),
+					checkUID,
+				),
+			},
+			{
+				ResourceName:      clusterRoleBindingResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				// An explicit namespace on a Group is cleared when it is removed.
+				Config: testAccKubernetesClusterRoleBindingV1Config_subjects(name, strings.Replace(subjects[1], `api_group = "rbac.authorization.k8s.io"`, `api_group = "rbac.authorization.k8s.io"
+    namespace = "kube-system"`, 1), subjects[2]),
+				Check: testAccCheckClusterRoleBindingSubjectNamespaces(name, "kube-system", ""),
+			},
+			{
+				Config: testAccKubernetesClusterRoleBindingV1Config_subjects(name, subjects[1:]...),
+				Check:  testAccCheckClusterRoleBindingSubjectNamespaces(name, "", ""),
+			},
+		},
+	})
+}
+
+func testAccCheckClusterRoleBindingSubjectNamespaces(name string, want ...string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		meta, err := sdkv2providerMeta()
+		if err != nil {
+			return err
+		}
+		conn, err := meta().(kubernetes.KubeClientsets).MainClientset()
+		if err != nil {
+			return err
+		}
+		out, err := conn.RbacV1().ClusterRoleBindings().Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		got := make([]string, len(out.Subjects))
+		for i, s := range out.Subjects {
+			got[i] = s.Namespace
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			return fmt.Errorf("subject namespaces: got %q, want %q", got, want)
+		}
+		return nil
+	}
+}
+
+func testAccKubernetesClusterRoleBindingV1Config_subjects(name string, subjects ...string) string {
+	return fmt.Sprintf(`resource "kubernetes_cluster_role_binding_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = "view"
+  }
+
+  %s
+}
+`, name, strings.Join(subjects, "\n\n  "))
+}
+
 // TestAccClusterRoleBinding_updatePatchOperationsOrderWithRemovals ports SDKv2's
 // TestAccKubernetesClusterRoleBindingV1_UpdatePatchOperationsOrderWithRemovals with the
 // same sequence, 1,2,3 -> 2,4 -> 0,1,2,3: it removes from the front, adds a new name
@@ -452,7 +566,7 @@ func TestAccClusterRoleBinding_completeGeneratedName(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestMatchResourceAttr(clusterRoleBindingResourceName, "metadata.0.name", regexp.MustCompile("^"+regexp.QuoteMeta(prefix))),
 					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "metadata.0.generate_name", prefix),
-					testAccCheckClusterRoleBindingV1Complete("one"),
+					testAccCheckClusterRoleBindingV1Complete("one", ""),
 					checkUID,
 				),
 			},
@@ -470,7 +584,7 @@ func TestAccClusterRoleBinding_completeGeneratedName(t *testing.T) {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "metadata.0.generate_name", prefix),
-					testAccCheckClusterRoleBindingV1Complete("two"),
+					testAccCheckClusterRoleBindingV1Complete("two", ""),
 					checkUID,
 				),
 			},
@@ -507,7 +621,7 @@ func TestAccClusterRoleBinding_completeName(t *testing.T) {
 				Config: testAccKubernetesClusterRoleBindingV1Config_completeName(name, "one"),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "metadata.0.name", name),
-					testAccCheckClusterRoleBindingV1Complete("one"),
+					testAccCheckClusterRoleBindingV1Complete("one", ""),
 					checkUID,
 				),
 			},
@@ -524,7 +638,7 @@ func TestAccClusterRoleBinding_completeName(t *testing.T) {
 					}, testAccClusterRoleBindingExpectOmittedAPIGroupsKnown()...),
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckClusterRoleBindingV1Complete("two"),
+					testAccCheckClusterRoleBindingV1Complete("two", ""),
 					checkUID,
 				),
 			},
@@ -551,7 +665,7 @@ func TestAccClusterRoleBinding_completeName(t *testing.T) {
 				Config:           testAccKubernetesClusterRoleBindingV1Config_completeName(name, "one"),
 				ConfigPlanChecks: update,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckClusterRoleBindingV1Complete("one"),
+					testAccCheckClusterRoleBindingV1Complete("one", ""),
 					checkUID,
 				),
 			},
@@ -1142,7 +1256,9 @@ func testAccClusterRoleBindingExpectOmittedAPIGroupsKnown() []plancheck.PlanChec
 // testAccKubernetesClusterRoleBindingV1Config_completeName and
 // testAccKubernetesClusterRoleBindingV1Config_completeGeneratedName, whose
 // label and annotation values are all value.
-func testAccCheckClusterRoleBindingV1Complete(value string) resource.TestCheckFunc {
+// userGroupNamespace is "" for a binding this provider created and "default" for
+// one written by a released version, whose stored value is kept.
+func testAccCheckClusterRoleBindingV1Complete(value, userGroupNamespace string) resource.TestCheckFunc {
 	return resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttrSet(clusterRoleBindingResourceName, "metadata.0.generation"),
 		resource.TestCheckResourceAttrSet(clusterRoleBindingResourceName, "metadata.0.resource_version"),
@@ -1161,7 +1277,7 @@ func testAccCheckClusterRoleBindingV1Complete(value string) resource.TestCheckFu
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.kind", "User"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.name", "notauser"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.api_group", "rbac.authorization.k8s.io"),
-		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.namespace", "default"),
+		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.0.namespace", userGroupNamespace),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.1.kind", "ServiceAccount"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.1.name", "default"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.1.namespace", "kube-system"),
@@ -1169,7 +1285,7 @@ func testAccCheckClusterRoleBindingV1Complete(value string) resource.TestCheckFu
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.2.kind", "Group"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.2.name", "system:masters"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.2.api_group", "rbac.authorization.k8s.io"),
-		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.2.namespace", "default"),
+		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.2.namespace", userGroupNamespace),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.3.kind", "User"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.3.name", "empty-namespace"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.3.api_group", "rbac.authorization.k8s.io"),
@@ -1181,11 +1297,11 @@ func testAccCheckClusterRoleBindingV1Complete(value string) resource.TestCheckFu
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.5.kind", "User"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.5.name", "notauser"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.5.api_group", "rbac.authorization.k8s.io"),
-		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.5.namespace", "default"),
+		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.5.namespace", userGroupNamespace),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.6.kind", "Group"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.6.name", "system:masters"),
 		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.6.api_group", "rbac.authorization.k8s.io"),
-		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.6.namespace", "default"),
+		resource.TestCheckResourceAttr(clusterRoleBindingResourceName, "subject.6.namespace", userGroupNamespace),
 	)
 }
 

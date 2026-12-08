@@ -65,6 +65,9 @@ func applyPlanResult(
 		if plan.Subject[i].APIGroup.IsUnknown() {
 			plan.Subject[i].APIGroup = types.StringValue(out.Subjects[i].APIGroup)
 		}
+		if plan.Subject[i].Namespace.IsUnknown() {
+			plan.Subject[i].Namespace = types.StringValue(out.Subjects[i].Namespace)
+		}
 	}
 }
 

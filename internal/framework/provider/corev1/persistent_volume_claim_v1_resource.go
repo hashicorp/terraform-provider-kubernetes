@@ -20,6 +20,7 @@ import (
 var (
 	_ resource.Resource                 = (*PersistentVolumeClaimV1)(nil)
 	_ resource.ResourceWithConfigure    = (*PersistentVolumeClaimV1)(nil)
+	_ resource.ResourceWithIdentity     = (*PersistentVolumeClaimV1)(nil)
 	_ resource.ResourceWithImportState  = (*PersistentVolumeClaimV1)(nil)
 	_ resource.ResourceWithModifyPlan   = (*PersistentVolumeClaimV1)(nil)
 	_ resource.ResourceWithMoveState    = (*PersistentVolumeClaimV1)(nil)
@@ -50,13 +51,23 @@ func (r *PersistentVolumeClaimV1) Configure(_ context.Context, req resource.Conf
 	r.SDKv2Meta = configureSDKv2Meta(req, resp)
 }
 
+func (r *PersistentVolumeClaimV1) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
+	resp.IdentitySchema = common.NamespacedIdentitySchema()
+}
+
 func (r *PersistentVolumeClaimV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	namespace, name, err := kubernetes.IdParts(req.ID)
+	id, diags := importIDFromIdentity(ctx, req, persistentVolumeClaimKind, true)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	namespace, name, err := kubernetes.IdParts(id)
 	if err != nil || namespace == "" || name == "" {
 		resp.Diagnostics.AddError("Invalid persistent volume claim import ID", "The import ID must have the form namespace/name.")
 		return
 	}
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeClaimIdentity(namespace, name))...)
 	// This provider-only setting cannot be read from Kubernetes.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("wait_until_bound"), true)...)
 }

@@ -21,7 +21,7 @@ In version 4 this resource uses the Terraform Plugin Framework. The configuratio
 
 An unchanged configuration normally plans no change. An explicitly empty value that earlier versions stored as null, such as `labels = {}`, `annotations = {}`, `limits = {}` or a selector's `match_labels = {}`, can plan a one-time in-place update that changes only Terraform state.
 
-As before, only `resources.requests` can change on an existing claim: a larger storage request is applied in place, and a smaller one, or a change to any other argument of `spec`, replaces the claim. An empty string on `storage_class_name` or `volume_name` means unset, as in 3.x, and keeps the value Kubernetes assigned. Removing `resources.requests.storage` from an existing claim, or setting it to zero or less, is an error.
+Only `resources.requests` and `volume_attributes_class_name` can change on an existing claim: a larger storage request is applied in place, and a smaller one, or a change to any other argument of `spec`, replaces the claim. On an existing claim an empty string on `storage_class_name` or `volume_name` means unset, as in 3.x, and keeps the value Kubernetes assigned. A new claim, including the one that replaces an existing claim, is created with `storage_class_name = ""` as written, so it gets no storage class instead of the cluster default; set `storage_class_name` to null for the cluster default. Removing `resources.requests.storage` from an existing claim, or setting it to zero or less, is an error.
 
 Entries of `labels` and `annotations` must be non-null strings, as for the other resources on the Plugin Framework. Remove entries such as `owner = null`.
 
@@ -53,3 +53,5 @@ Persistent Volume Claim can be imported using its namespace and name, e.g.
 ```
 $ terraform import kubernetes_persistent_volume_claim_v1.example default/example-name
 ```
+
+Identity import requires Terraform 1.12 or later. Use `api_version = "v1"`, `kind = "PersistentVolumeClaim"`, and the claim's `name`; an omitted `namespace` defaults to `default`.

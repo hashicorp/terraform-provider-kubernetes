@@ -383,7 +383,7 @@ func testAccMigrateClusterRoleBinding_thenUpdateFrom(t *testing.T, version strin
 					}, testAccClusterRoleBindingExpectOmittedAPIGroupsKnown()...),
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckClusterRoleBindingV1Complete("two"),
+					testAccCheckClusterRoleBindingV1Complete("two", "default"),
 					checkUID,
 				),
 			},

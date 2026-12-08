@@ -44,10 +44,18 @@ func TestPersistentVolumeSchemasMatchSDKv2(t *testing.T) {
 	}
 }
 
+// frameworkOnlyFields are newer Kubernetes fields that only the Framework schemas have.
+var frameworkOnlyFields = map[string]bool{
+	"kubernetes_persistent_volume.spec.volume_attributes_class_name":       true,
+	"kubernetes_persistent_volume_claim.spec.volume_attributes_class_name": true,
+	"kubernetes_persistent_volume_claim.spec.data_source":                  true,
+	"kubernetes_persistent_volume_claim.spec.data_source_ref":              true,
+}
+
 func compareWithSDKv2(t *testing.T, at string, fields map[string]*sdkschema.Schema, attributes map[string]schema.Attribute, blocks map[string]schema.Block) {
 	t.Helper()
 	for name := range attributes {
-		if fields[name] == nil {
+		if fields[name] == nil && !frameworkOnlyFields[at+"."+name] {
 			t.Errorf("%s.%s is not in the SDKv2 schema", at, name)
 		}
 	}

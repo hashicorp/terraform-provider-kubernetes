@@ -65,9 +65,10 @@ func jobSpecBlock(job bool) schema.ListNestedBlock {
 					Validators: []validator.Int64{int64validator.AtLeast(1)},
 				},
 				"backoff_limit": schema.Int64Attribute{
-					Description: "Number of retries before the job is marked failed. Defaults to 6.",
+					Description: "Number of retries before the job is marked failed. Defaults to 6, or to 2147483647 when an Indexed job sets backoff_limit_per_index above zero, as in Kubernetes.",
 					Optional:    true, Computed: true, Default: int64default.StaticInt64(6),
-					Validators: []validator.Int64{int64validator.AtLeast(0)},
+					Validators:    []validator.Int64{int64validator.AtLeast(0)},
+					PlanModifiers: []planmodifier.Int64{backoffLimitPerIndexDefault{}},
 				},
 				"backoff_limit_per_index": schema.Int64Attribute{
 					Description: "Maximum retries per index in an Indexed job. Applies only when completion_mode is Indexed, where omission sends zero. Changes require replacement.",

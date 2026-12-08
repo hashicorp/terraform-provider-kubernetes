@@ -11,17 +11,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// applySubjectComputedFields resolves unknown computed fields in plan subjects from the
-// Kubernetes API response, while preserving all configured values.
-//
-// subject.api_group is Optional+Computed with no default. When a subject is configured
-// without api_group (e.g. a ServiceAccount), the plan carries an unknown value for that
-// field. After the API call succeeds, Kubernetes returns a concrete value. This helper
-// fills in only those unknown slots; configured (known) values are left untouched.
-//
-// The number of subject blocks is never changed: Terraform requires the applied block
-// count to equal the planned count, so any extra API subjects are ignored here and
-// surface as drift on the next Read instead.
+// applySubjectComputedFields fills the subject values the plan left unknown,
+// api_group and namespace, from the API response. Extra API subjects are
+// ignored: the applied block count must match the plan, so they surface as
+// drift on the next Read.
 func applySubjectComputedFields(plan *[]SubjectModel, apiSubjects []rbacv1api.Subject) {
 	for i := range *plan {
 		if i >= len(apiSubjects) {
@@ -30,9 +23,11 @@ func applySubjectComputedFields(plan *[]SubjectModel, apiSubjects []rbacv1api.Su
 		s := &(*plan)[i]
 		api := apiSubjects[i]
 
-		// Resolve api_group only when the plan left it unknown (omitted by the caller).
 		if s.APIGroup.IsUnknown() {
 			s.APIGroup = types.StringValue(api.APIGroup)
+		}
+		if s.Namespace.IsUnknown() {
+			s.Namespace = types.StringValue(api.Namespace)
 		}
 	}
 }

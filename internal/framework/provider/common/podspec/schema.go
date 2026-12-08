@@ -96,6 +96,9 @@ func (b builder) str(required, computed bool, f forceNew, fallback string, valid
 	if keep := podSpelling(validators); keep != nil && a.Computed {
 		a.PlanModifiers = append(a.PlanModifiers, podSpellingPlanModifier{keep})
 	}
+	if computed {
+		a.PlanModifiers = append(a.PlanModifiers, podContainerStateGuard{})
+	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podStringRequiresReplace{stringplanmodifier.RequiresReplace()})
 	}
@@ -117,7 +120,7 @@ func (b builder) boolean(computed bool, f forceNew, fallback bool) schema.BoolAt
 		a.Default = booldefault.StaticBool(fallback)
 	}
 	if computed {
-		a.PlanModifiers = append(a.PlanModifiers, boolplanmodifier.UseStateForUnknown())
+		a.PlanModifiers = append(a.PlanModifiers, boolplanmodifier.UseStateForUnknown(), podContainerStateGuard{})
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podBoolRequiresReplace{boolplanmodifier.RequiresReplace()})
@@ -139,7 +142,7 @@ func (b builder) integer(required, computed bool, f forceNew, fallback int64, va
 		a.Default = int64default.StaticInt64(fallback)
 	}
 	if computed {
-		a.PlanModifiers = append(a.PlanModifiers, int64planmodifier.UseStateForUnknown())
+		a.PlanModifiers = append(a.PlanModifiers, int64planmodifier.UseStateForUnknown(), podContainerStateGuard{})
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podInt64RequiresReplace{int64planmodifier.RequiresReplace()})
@@ -190,7 +193,7 @@ func (b builder) set(f forceNew, element attr.Type) schema.SetAttribute {
 func (b builder) mapping(computed bool, f forceNew) schema.MapAttribute {
 	a := schema.MapAttribute{Optional: true, Computed: computed, ElementType: types.StringType}
 	if computed {
-		a.PlanModifiers = append(a.PlanModifiers, mapplanmodifier.UseStateForUnknown())
+		a.PlanModifiers = append(a.PlanModifiers, mapplanmodifier.UseStateForUnknown(), podContainerStateGuard{})
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podMapRequiresReplace{mapplanmodifier.RequiresReplace()})
@@ -247,6 +250,7 @@ func (b builder) podSpecObject() schema.NestedBlockObject {
 			"resources":                       b.podResourcesAttribute(),
 			"restart_policy":                  b.str(false, false, immutable, b.o.RestartPolicy, stringvalidator.OneOf(restartPolicy...)),
 			"runtime_class_name":              b.str(false, false, immutable, ""),
+			"scheduling_gates":                b.podSchedulingGatesAttribute(),
 			"scheduler_name":                  b.str(false, true, immutable, ""),
 			"service_account_name":            b.str(false, true, immutable, ""),
 			"set_hostname_as_fqdn": schema.BoolAttribute{
@@ -305,10 +309,15 @@ func (b builder) podResourcesAttribute() schema.SingleNestedAttribute {
 func (b builder) references(child string, f forceNew) schema.ListAttribute {
 	a := schema.ListAttribute{
 		Optional: true, Computed: true,
-		Description:   "List of reference objects. Omit or use null to retain API-populated references. When configured, supply at least one reference; an empty list is not omission.",
+		Description:   "List of reference objects. Omit or use null to retain API-populated references. Use [] to remove them.",
 		ElementType:   types.ObjectType{AttrTypes: map[string]attr.Type{child: types.StringType}},
-		Validators:    []validator.List{common.NotEmptyList(), podRequiredReference{child: child}},
+		Validators:    []validator.List{podRequiredReference{child: child}},
 		PlanModifiers: []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+	}
+	if !b.o.Template {
+		// Admission can add references to a Pod, so [] could never match it.
+		a.Description = "List of reference objects. Omit or use null to retain API-populated references. When configured, supply at least one reference; an empty list is not omission."
+		a.Validators = append([]validator.List{common.NotEmptyList()}, a.Validators...)
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podListRequiresReplace{listplanmodifier.RequiresReplace()})
@@ -357,10 +366,10 @@ func (b builder) podAffinityObject() schema.NestedBlockObject {
 			"values":   b.set(updatable, types.StringType),
 		}}, 0, 0, updatable),
 		"match_fields": b.block(schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
-			"key":      b.str(true, false, alwaysNew, ""),
-			"operator": b.str(true, false, alwaysNew, ""),
-			"values":   b.set(alwaysNew, types.StringType),
-		}}, 0, 0, alwaysNew),
+			"key":      b.str(true, false, immutable, ""),
+			"operator": b.str(true, false, immutable, ""),
+			"values":   b.set(immutable, types.StringType),
+		}}, 0, 0, immutable),
 	}}
 	node := schema.NestedBlockObject{Blocks: map[string]schema.Block{
 		"required_during_scheduling_ignored_during_execution": b.block(schema.NestedBlockObject{Blocks: map[string]schema.Block{

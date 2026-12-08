@@ -8,11 +8,14 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
 const persistentVolumeClaimUnversionedTypeName = "kubernetes_persistent_volume_claim"
@@ -40,8 +43,14 @@ func (r *PersistentVolumeClaimV1) MoveState(context.Context) []resource.StateMov
 			}
 			state, diags := r.decodeLegacyState(ctx, req.SourceRawState, "Unable to move kubernetes_persistent_volume_claim state")
 			resp.Diagnostics.Append(diags...)
-			if !resp.Diagnostics.HasError() {
-				resp.TargetState = state
+			if resp.Diagnostics.HasError() {
+				return
+			}
+			resp.TargetState = state
+			var id types.String
+			resp.Diagnostics.Append(state.GetAttribute(ctx, path.Root("id"), &id)...)
+			if namespace, name, err := kubernetes.IdParts(id.ValueString()); err == nil {
+				resp.Diagnostics.Append(common.SetIdentity(ctx, resp.TargetIdentity, persistentVolumeClaimIdentity(namespace, name))...)
 			}
 		},
 	}}

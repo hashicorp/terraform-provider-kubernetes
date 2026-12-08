@@ -22,6 +22,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
 )
 
 // The persistent volume and claim schemas keep the SDKv2 state values: an
@@ -151,4 +155,37 @@ func pvBlock(description string, required bool, maximum int, object schema.Neste
 	}
 	block.Description = strings.TrimSpace(description + " " + hint)
 	return block
+}
+
+// attributesClassDropped reports a planned volume_attributes_class_name that
+// Kubernetes did not keep, as happens without the VolumeAttributesClass feature;
+// the next plan would otherwise show the same change again.
+func attributesClassDropped(planned, actual *string, object string) error {
+	if planned == nil || *planned == "" || ptr.Deref(actual, "") == *planned {
+		return nil
+	}
+	return fmt.Errorf("Kubernetes did not keep volume_attributes_class_name %q of the %s. It requires Kubernetes 1.34 or later, or the VolumeAttributesClass feature gate on Kubernetes 1.29 to 1.33.", *planned, object)
+}
+
+// claimSpecDropped reports a data source or volume attributes class of the
+// claim that Kubernetes did not keep as requested.
+func claimSpecDropped(expected, actual *corev1.PersistentVolumeClaimSpec) error {
+	if !sameTypedReference(expected.DataSource, actual.DataSource) || expected.DataSourceRef != nil && !apiequality.Semantic.DeepEqual(expected.DataSourceRef, actual.DataSourceRef) {
+		return fmt.Errorf("Kubernetes did not keep the data source of the %s as requested, so its volume would not hold the expected data. Check that the API server supports the data source and that admission policies do not change it.", claimObject)
+	}
+	return attributesClassDropped(expected.VolumeAttributesClassName, actual.VolumeAttributesClassName, claimObject)
+}
+
+func sameTypedReference(expected, actual *corev1.TypedLocalObjectReference) bool {
+	return expected == nil || apiequality.Semantic.DeepEqual(expected, actual)
+}
+
+// sameNamePreview repeats a dry-run create that failed only because the object
+// to be replaced holds its name, under a generated name, so that the response
+// shows what Kubernetes would keep of the new object.
+func sameNamePreview(err error, renamed bool, retry func(generateName string) error) error {
+	if !apierrors.IsAlreadyExists(err) || renamed {
+		return err
+	}
+	return retry("tf-preflight-")
 }

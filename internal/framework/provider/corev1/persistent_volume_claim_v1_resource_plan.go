@@ -11,6 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
@@ -59,12 +60,13 @@ func (r *PersistentVolumeClaimV1) ModifyPlan(ctx context.Context, req resource.M
 
 const claimObject = "persistent volume claim"
 
-// planSpecReplacement replaces the claim when an argument other than the
-// requests changes, or the storage request shrinks: Kubernetes only lets
-// requests grow. The API values are compared, so that a different spelling of
-// an unset or equal value does not replace the claim. Each argument is judged
-// on its own, so that a value still unknown in one does not hide a change to
-// another, and an unknown value never replaces the claim.
+// planSpecReplacement replaces the claim when an argument changes other than
+// the requests and the volume attributes class, or when the storage request
+// shrinks: Kubernetes only lets requests grow. The API values are compared, so
+// that a different spelling of an unset or equal value does not replace the
+// claim. Each argument is judged on its own, so that a value still unknown in
+// one does not hide a change to another, and an unknown value never replaces
+// the claim.
 func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, req resource.ModifyPlanRequest, prior, planned types.List, resp *resource.ModifyPlanResponse) {
 	if len(planned.Elements()) != 1 || len(prior.Elements()) != 1 {
 		return
@@ -114,6 +116,20 @@ func (r *PersistentVolumeClaimV1) planSpecReplacement(ctx context.Context, req r
 	} else if after, err := with(func(spec, plan map[string]interface{}) { spec["selector"] = plan["selector"] }); err == nil &&
 		!apiequality.Semantic.DeepEqual(before.Selector, after.Selector) {
 		resp.RequiresReplace = append(resp.RequiresReplace, specPath.AtName("selector"))
+	}
+
+	for _, name := range []string{"data_source", "data_source_ref"} {
+		var configured types.Object
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, specPath.AtName(name), &configured)...)
+		if !fullyKnown(ctx, spec[name]) {
+			// An omitted data source that follows its counterpart is derived by Kubernetes.
+			if !configured.IsNull() {
+				warnUnknownImmutable(&resp.Diagnostics, specPath.AtName(name), claimObject)
+			}
+		} else if after, err := with(func(spec, plan map[string]interface{}) { spec[name] = plan[name] }); err == nil &&
+			(!apiequality.Semantic.DeepEqual(before.DataSource, after.DataSource) || !apiequality.Semantic.DeepEqual(before.DataSourceRef, after.DataSourceRef)) {
+			resp.RequiresReplace = append(resp.RequiresReplace, specPath.AtName(name))
+		}
 	}
 
 	if limits != nil {
@@ -235,7 +251,7 @@ func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, 
 		return
 	}
 	planned := plan.Metadata[0]
-	unknown := !fullyKnown(ctx, plan.Spec) || !fullyKnown(ctx, planned.Labels) || !fullyKnown(ctx, planned.Annotations) ||
+	unknown := !claimSpecKnown(ctx, req.Config, plan.Spec) || !fullyKnown(ctx, planned.Labels) || !fullyKnown(ctx, planned.Annotations) ||
 		planned.Name.IsUnknown() || planned.Namespace.IsUnknown() || planned.GenerateName.IsUnknown()
 	newID := ""
 	if !planned.Name.IsUnknown() && !planned.Namespace.IsUnknown() && planned.Name.ValueString() != "" {
@@ -265,16 +281,31 @@ func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, 
 	}
 	metadata, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
 	resp.Diagnostics.Append(diags...)
-	spec, err := kubernetes.ExpandPersistentVolumeClaimSpec(persistentVolumeClaimSpecAdapter().ToSDKv2(plan.Spec))
-	if err != nil {
-		resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid persistent volume claim", err.Error())
+	spec, diags := expandNewClaimSpec(ctx, req.Config, plan.Spec)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	_, err = conn.CoreV1().PersistentVolumeClaims(metadata.Namespace).Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metadata, Spec: *spec},
+	claims := conn.CoreV1().PersistentVolumeClaims(metadata.Namespace)
+	preview, err := claims.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metadata, Spec: *spec},
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+	err = sameNamePreview(err, renamed, func(generateName string) error {
+		unnamed := *metadata.DeepCopy()
+		unnamed.Name, unnamed.GenerateName = "", generateName
+		var retryErr error
+		preview, retryErr = claims.Create(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: unnamed, Spec: *spec},
+			metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+		return retryErr
+	})
 	if reason := replacementRejection(err, renamed); reason != "" {
 		refuseReplacement(&resp.Diagnostics, claimObject, reason)
 		return
+	}
+	if err == nil {
+		if dropped := claimSpecDropped(spec, &preview.Spec); dropped != nil {
+			refuseReplacement(&resp.Diagnostics, claimObject, dropped.Error())
+			return
+		}
 	}
 	// The plan is the user's to approve; say what it costs for storage.
 	var volume types.String
@@ -293,6 +324,26 @@ func claimResources(spec map[string]interface{}) map[string]interface{} {
 	}
 	resources, _ := list[0].(map[string]interface{})
 	return resources
+}
+
+// claimSpecKnown reports whether the planned spec is known, apart from an
+// omitted data source that Kubernetes derives from its counterpart.
+func claimSpecKnown(ctx context.Context, config tfsdk.Config, spec types.List) bool {
+	if len(spec.Elements()) != 1 {
+		return fullyKnown(ctx, spec)
+	}
+	for name, value := range spec.Elements()[0].(types.Object).Attributes() {
+		if (name == "data_source" || name == "data_source_ref") && value.IsUnknown() {
+			var configured types.Object
+			if diags := config.GetAttribute(ctx, path.Root("spec").AtListIndex(0).AtName(name), &configured); !diags.HasError() && configured.IsNull() {
+				continue
+			}
+		}
+		if !fullyKnown(ctx, value) {
+			return false
+		}
+	}
+	return true
 }
 
 func fullyKnown(ctx context.Context, value attr.Value) bool {

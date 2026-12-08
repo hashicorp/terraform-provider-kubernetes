@@ -27,7 +27,7 @@ func (b builder) podContainerObject() schema.NestedBlockObject {
 	resources := schema.SingleNestedAttribute{
 		Description: "Compute resources required by this container. Omit or use null to retain API-populated values. Use {} to leave limits and requests unset.",
 		Optional:    true, Computed: true,
-		PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown()},
+		PlanModifiers: []planmodifier.Object{objectplanmodifier.UseStateForUnknown(), podContainerStateGuard{}},
 		Attributes: map[string]schema.Attribute{
 			"limits":   b.quantityMap(true, immutable),
 			"requests": b.quantityMap(true, immutable),
@@ -141,6 +141,12 @@ func (b builder) podResourceClaimsAttribute() schema.ListNestedAttribute {
 			Validators: []validator.String{stringvalidator.ExactlyOneOf(path.MatchRelative().AtParent().AtName("resource_claim_template_name"))},
 		},
 		"resource_claim_template_name": schema.StringAttribute{Optional: true, Description: "Name of a ResourceClaimTemplate in the namespace of the Pod, from which Kubernetes creates a ResourceClaim bound to the Pod."},
+	})
+}
+
+func (b builder) podSchedulingGatesAttribute() schema.ListNestedAttribute {
+	return b.objectList("Gates that keep the Pod from being scheduled until something removes them. Kubernetes accepts gates only when a Pod is created and lets them be removed afterwards, so a change replaces a Pod, while gates that other clients remove from or add to a running Pod are not drift; on a workload template a change rolls out new Pods. A gated Pod stays Pending, so kubernetes_pod_v1 needs Pending in target_state. Omission leaves gates that admission adds untracked.", map[string]schema.Attribute{
+		"name": schema.StringAttribute{Required: true, Description: "Name of the scheduling gate, a qualified name such as example.com/gate."},
 	})
 }
 

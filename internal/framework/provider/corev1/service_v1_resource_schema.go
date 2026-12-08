@@ -156,7 +156,7 @@ func serviceSpecSchema() schema.ListNestedBlock {
 					Optional:    true,
 					Computed:    true,
 					Default:     stringdefault.StaticString(""),
-					Validators:  []validator.String{serviceIPValidator{}},
+					Validators:  []validator.String{serviceIPValidator{allowEmpty: true}},
 				},
 				"load_balancer_source_ranges": schema.SetAttribute{
 					Description: "If specified and supported by the platform, this will restrict traffic through the cloud-provider load-balancer will be restricted to the specified client IPs. This field will be ignored if the cloud-provider does not support the feature. Omitting a previously nonempty set clears it; omitted null or empty sets retain their stored representation. More info: http://kubernetes.io/docs/user-guide/services-firewalls",
@@ -274,8 +274,9 @@ func serviceSpecSchema() schema.ListNestedBlock {
 }
 
 type serviceIPValidator struct {
-	allowNone bool
-	cidr      bool
+	allowNone  bool
+	allowEmpty bool
+	cidr       bool
 }
 
 func (v serviceIPValidator) Description(context.Context) string {
@@ -284,6 +285,9 @@ func (v serviceIPValidator) Description(context.Context) string {
 	}
 	if v.allowNone {
 		return "must be a valid IP address or None"
+	}
+	if v.allowEmpty {
+		return "must be a valid IP address or empty"
 	}
 	return "must be a valid IP address"
 }
@@ -297,7 +301,7 @@ func (v serviceIPValidator) ValidateString(ctx context.Context, req validator.St
 		return
 	}
 	value := req.ConfigValue.ValueString()
-	valid := net.ParseIP(value) != nil || (v.allowNone && value == "None")
+	valid := net.ParseIP(value) != nil || (v.allowNone && value == "None") || (v.allowEmpty && value == "")
 	if v.cidr {
 		_, _, err := net.ParseCIDR(value)
 		valid = err == nil

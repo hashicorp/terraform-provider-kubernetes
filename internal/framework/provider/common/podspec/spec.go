@@ -414,6 +414,14 @@ func podSpecStateValue(ctx context.Context, typ attr.Type, raw interface{}, prio
 		if prior != nil && prior.IsNull() {
 			return prior
 		}
+		// A Pod's gates are set at creation and owned by the cluster afterwards:
+		// controllers remove them and admission may add more. State keeps the
+		// configured gates; create checks that Kubernetes kept them.
+		if key == "spec.scheduling_gates" && !b.template {
+			if list, ok := prior.(types.List); ok && !list.IsUnknown() {
+				return prior
+			}
+		}
 		if raw == nil {
 			// A state-only update can explicitly select a runtime default
 			// without adding its optional pointer to an existing Pod.
@@ -779,7 +787,7 @@ func podOptionalFeaturePath(key string) bool {
 	case "spec.set_hostname_as_fqdn", "spec.hostname_override", "spec.resources", "spec.security_context.supplemental_groups_policy", "spec.security_context.se_linux_change_policy":
 		return true
 	}
-	for _, object := range []string{"spec.security_context.app_armor_profile", "spec.container.security_context.app_armor_profile", "spec.init_container.security_context.app_armor_profile", "spec.container.security_context.windows_options", "spec.init_container.security_context.windows_options", "spec.resource_claims", "spec.container.resources.claims", "spec.init_container.resources.claims", "spec.container.resize_policy", "spec.init_container.resize_policy", "spec.container.restart_policy_rules", "spec.init_container.restart_policy_rules", "spec.container.env.value_from.file_key_ref", "spec.init_container.env.value_from.file_key_ref", "spec.volume.projected.sources.cluster_trust_bundle", "spec.volume.projected.sources.pod_certificate"} {
+	for _, object := range []string{"spec.security_context.app_armor_profile", "spec.container.security_context.app_armor_profile", "spec.init_container.security_context.app_armor_profile", "spec.container.security_context.windows_options", "spec.init_container.security_context.windows_options", "spec.resource_claims", "spec.scheduling_gates", "spec.container.resources.claims", "spec.init_container.resources.claims", "spec.container.resize_policy", "spec.init_container.resize_policy", "spec.container.restart_policy_rules", "spec.init_container.restart_policy_rules", "spec.container.env.value_from.file_key_ref", "spec.init_container.env.value_from.file_key_ref", "spec.volume.projected.sources.cluster_trust_bundle", "spec.volume.projected.sources.pod_certificate"} {
 		if key == object || strings.HasPrefix(key, object+".") {
 			return true
 		}

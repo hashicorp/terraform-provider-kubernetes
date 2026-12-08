@@ -454,10 +454,20 @@ func TestAccKubernetesLimitRangeV1_serverBackfilledDefault(t *testing.T) {
 	})
 }
 
-// `spec {}` (a block with no limit) is a configured block; state must keep it.
+// `spec {}` (a block with no limit) is a configured block; state keeps it, also after the
+// last limit is removed, so length(spec) is 1 and the plan after apply is empty. 3.5.0
+// stored spec = [] here and planned `+ spec {}` on every plan; keeping the block is a
+// deliberate bug fix.
 func TestAccKubernetesLimitRangeV1_emptySpecBlock(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	emptySpecConfig := testAccKubernetesLimitRangeV1Config_emptySpecBlock(name)
+	oneLimitConfig := testAccKubernetesLimitRangeV1Config_typeChange(name)
+	emptySpecBlock := []statecheck.StateCheck{
+		statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("spec"), knownvalue.ListSizeExact(1)),
+		statecheck.ExpectKnownValue(limitRangeResourceName,
+			tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("limit"), knownvalue.ListSizeExact(0)),
+	}
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -465,15 +475,35 @@ func TestAccKubernetesLimitRangeV1_emptySpecBlock(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_emptySpecBlock(name),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.#", "1"),
-					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.#", "0"),
-				),
+				Config:            emptySpecConfig,
+				Check:             testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
+				ConfigStateChecks: emptySpecBlock,
 			},
 			{
-				Config: testAccKubernetesLimitRangeV1Config_emptySpecBlock(name),
+				Config: emptySpecConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				Config: oneLimitConfig,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(limitRangeResourceName,
+						tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("limit"), knownvalue.ListSizeExact(1)),
+				},
+			},
+			{
+				// Removing the last limit leaves the empty block in state.
+				Config: emptySpecConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: emptySpecBlock,
+			},
+			{
+				Config: emptySpecConfig,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},

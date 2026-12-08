@@ -9,9 +9,13 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	corev1api "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -175,6 +179,56 @@ func TestAccLimitRange_UpgradeFromSDKV2_completeGenerateName(t *testing.T) {
 func TestAccLimitRange_UpgradeFromSDKV2_emptySpecMaps(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccLimitRangeMigrationExpectingUpdate(t, testAccKubernetesLimitRangeV1MigrationConfig_emptySpecMaps(name))
+}
+
+// `spec {}`: SDKv2 stored spec = [] for an empty block and planned `+ spec {}` after every
+// apply. The first framework plan is a one-time update that adds the empty block to state,
+// without replacing the object, and the plan is empty after it.
+func TestAccLimitRange_UpgradeFromSDKV2_emptySpecBlock(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesLimitRangeV1MigrationConfig_emptySpecBlock(name)
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {
+						VersionConstraint: sdkv2LimitRangeProviderVersion,
+						Source:            "hashicorp/kubernetes",
+					},
+				},
+				Config: config,
+				// SDKv2's endless `+ spec {}` update.
+				ExpectNonEmptyPlan: true,
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("spec"), knownvalue.ListSizeExact(1)),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
 }
 
 // Multiple limits in a single spec block.
@@ -565,6 +619,24 @@ resource "kubernetes_limit_range_v1" "test" {
       min  = {}
     }
   }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1MigrationConfig_emptySpecBlock(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {}
 }
 `, name)
 }

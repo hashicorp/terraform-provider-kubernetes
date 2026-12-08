@@ -10,7 +10,9 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
@@ -122,11 +124,128 @@ func TestAccMoveClusterRole_aggregatedRulesFilledByController(t *testing.T) {
 	testAccClusterRoleMoveStateBoth(t, roleSDKv2ProviderVersion, testAccClusterRoleConfig_aggRuleSource(name))
 }
 
+// `rule` blocks next to an aggregation_rule. SDKv2 state cannot tell rules the user
+// configured from rules the controller manager copied in, so MoveState cannot start
+// tracking them and the first plan after the move updates the role once. The update
+// starts the tracking, so the plan after it is empty. The role keeps its UID. There is no
+// import step: an import carries no private state, so it never tracks the rules.
+func TestAccMoveClusterRole_ruleWithAggregationRule(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccClusterRoleConfig_ruleWithAggregation(name)
+	checkUID := testAccClusterRoleCheckSameUID()
+
+	resource.ParallelTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		CheckDestroy: testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: roleExternalProvider(roleSDKv2ProviderVersion),
+				Config:            testAccClusterRoleMoveSource(config),
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccClusterRoleMoveTarget(config),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "1"),
+					checkUID,
+				),
+			},
+		},
+	})
+}
+
 // labels = {} and annotations = {}: SDKv2 stores null for both, so the first plan after
 // the move updates them to {}, the same one-off update the in-place upgrade makes.
 func TestAccMoveClusterRole_emptyMetadata(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccClusterRoleMoveStateExpectingUpdate(t, roleSDKv2ProviderVersion, testAccClusterRoleConfig_emptyMetadata(name))
+}
+
+// TestAccMoveClusterRole_identity verifies the identity MoveState builds. It needs
+// Terraform 1.12 or later, the first version with resource identity in state checks.
+func TestAccMoveClusterRole_identity(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccClusterRoleConfig_basic(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		CheckDestroy: testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: roleExternalProvider(roleSDKv2ProviderVersion),
+				Config:            testAccClusterRoleMoveSource(config),
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccClusterRoleMoveTarget(config),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectIdentity(clusterRoleResourceName, map[string]knownvalue.Check{
+						"api_version": knownvalue.StringExact("rbac.authorization.k8s.io/v1"),
+						"kind":        knownvalue.StringExact("ClusterRole"),
+						"name":        knownvalue.StringExact(name),
+					}),
+				},
+			},
+		},
+	})
+}
+
+// TestAccMoveClusterRole_thenUpdate changes a moved generate_name role in the first apply
+// after the move. SDKv2 state holds the real generate_name and a server-assigned name, so
+// the update must keep the role (same UID) and not plan a replacement.
+func TestAccMoveClusterRole_thenUpdate(t *testing.T) {
+	prefix := "tf-acc-test-gen:" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	config := testAccClusterRoleConfig_generateName(prefix)
+	updated := strings.Replace(config, `verbs      = ["get"]`, `verbs      = ["get", "list"]`, 1)
+	checkUID := testAccClusterRoleCheckSameUID()
+
+	resource.ParallelTest(t, resource.TestCase{
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_8_0),
+		},
+		CheckDestroy: testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: roleExternalProvider(roleSDKv2ProviderVersion),
+				Config:            testAccClusterRoleMoveSource(config),
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccClusterRoleMoveTarget(config),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: checkUID,
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccClusterRoleMoveTarget(updated),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.#", "2"),
+					checkUID,
+				),
+			},
+		},
+	})
 }
 
 // testAccClusterRoleMoveStateBoth moves both resources of a two-resource config.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
@@ -49,7 +50,7 @@ func testAccClusterRoleCheckSameUID() resource.TestCheckFunc {
 // testAccClusterRoleMigrationFrom applies config with the released provider at version,
 // then with the Framework provider, which must plan check. A follow-up plan after the
 // apply must always be empty.
-func testAccClusterRoleMigrationFrom(t *testing.T, version, config string, check plancheck.PlanCheck, extra ...resource.TestCheckFunc) {
+func testAccClusterRoleMigrationFrom(t *testing.T, version, config string, planCheck plancheck.PlanCheck, check resource.TestCheckFunc) {
 	t.Helper()
 	checkUID := testAccClusterRoleCheckSameUID()
 
@@ -65,10 +66,10 @@ func testAccClusterRoleMigrationFrom(t *testing.T, version, config string, check
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{check},
+					PreApply:             []plancheck.PlanCheck{planCheck},
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(append(extra, checkUID)...),
+				Check: resource.ComposeAggregateTestCheckFunc(check, checkUID),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(clusterRoleResourceName, tfjsonpath.New("id"), knownvalue.NotNull()),
 				},
@@ -94,40 +95,50 @@ func testAccClusterRoleMigrationScenarios(t *testing.T, version string) {
 	t.Run("basic", func(t *testing.T) {
 		name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_basic(name), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.name", name),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "1"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.#", "2"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.#", "0"),
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.name", name),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "1"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.#", "2"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.#", "0"),
+			),
 		)
 	})
 	t.Run("generatedName", func(t *testing.T) {
 		prefix := "tf-acc-test-gen:" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_generateName(prefix), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.generate_name", prefix),
-			resource.TestCheckResourceAttrSet(clusterRoleResourceName, "metadata.0.name"),
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.generate_name", prefix),
+				resource.TestCheckResourceAttrSet(clusterRoleResourceName, "metadata.0.name"),
+			),
 		)
 	})
 	t.Run("multipleRules", func(t *testing.T) {
 		// Includes a rule that sets only non_resource_urls and verbs.
 		name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_modified(name), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "3"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.2.non_resource_urls.#", "1"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.2.api_groups.#", "0"),
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "3"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.2.non_resource_urls.#", "1"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.2.api_groups.#", "0"),
+			),
 		)
 	})
 	t.Run("aggregationRule", func(t *testing.T) {
 		name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_aggRule(name), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.#", "1"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.0.cluster_role_selectors.0.match_expressions.0.operator", "In"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.#", "1"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.0.cluster_role_selectors.0.match_expressions.0.operator", "In"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
+			),
 		)
 	})
 	t.Run("multipleSelectors", func(t *testing.T) {
 		name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_aggRuleMultiple(name, "foo", "bar", "bar", "foo"), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.0.cluster_role_selectors.#", "2"),
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.0.cluster_role_selectors.#", "2"),
+			),
 		)
 	})
 	t.Run("aggregatedRulesFilledByController", func(t *testing.T) {
@@ -136,29 +147,37 @@ func testAccClusterRoleMigrationScenarios(t *testing.T, version string) {
 		// the upgrade must not plan their removal.
 		name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_aggRuleSource(name), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
-			resource.TestCheckResourceAttr("kubernetes_cluster_role_v1.source", "rule.#", "1"),
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
+				resource.TestCheckResourceAttr("kubernetes_cluster_role_v1.source", "rule.#", "1"),
+			),
 		)
 	})
 	t.Run("listOrderAndDuplicates", func(t *testing.T) {
 		// Rule attributes are lists in SDKv2 and stay lists, so an order that is not
 		// alphabetical and a repeated element must upgrade with an empty plan.
 		name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_rule(name, `api_groups = [""]
+		rule := `api_groups = [""]
     resources  = ["pods", "configmaps", "pods"]
-    verbs      = ["list", "get"]`), empty,
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.#", "3"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.0", "pods"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.1", "configmaps"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.2", "pods"),
-			resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.0", "list"),
+    verbs      = ["list", "get"]`
+		config := testAccClusterRoleConfig_rule(name, rule)
+		testAccClusterRoleMigrationFrom(t, version, config, empty,
+			resource.ComposeAggregateTestCheckFunc(
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.#", "3"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.0", "pods"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.1", "configmaps"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.resources.2", "pods"),
+				resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.0", "list"),
+			),
 		)
 	})
 	t.Run("emptyMetadataMaps", func(t *testing.T) {
 		// SDKv2 stores explicitly empty labels and annotations as null, so the first
 		// plan updates them to {} once, as it does for the other migrated resources.
 		name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-		testAccClusterRoleMigrationFrom(t, version, testAccClusterRoleConfig_emptyMetadata(name), update)
+		config := testAccClusterRoleConfig_emptyMetadata(name)
+		testAccClusterRoleMigrationFrom(t, version, config, update,
+			resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.name", name))
 	})
 }
 
@@ -208,14 +227,18 @@ func TestAccMigrateClusterRole_identity(t *testing.T) {
 	}
 }
 
-// TestAccMigrateClusterRole_noRefresh verifies SDKv2-written state, which stores an unset
-// generate_name as "", is not replaced when the Framework provider plans with
-// -refresh=false, i.e. without Read normalising the value.
+// TestAccMigrateClusterRole_noRefresh verifies SDKv2-written state is updated in place,
+// not replaced, when the Framework provider plans with -refresh=false, i.e. without Read
+// normalising the state. SDKv2 stores an unset generate_name as "" and an omitted rule
+// list attribute as null, where the Framework resource holds null and []. The update
+// changes nothing the API stores: resource_version stays the same.
 func TestAccMigrateClusterRole_noRefresh(t *testing.T) {
 	for _, version := range []string{roleSDKv2ProviderVersion, rolePreIdentityProviderVersion} {
 		t.Run(version, func(t *testing.T) {
 			name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 			config := testAccClusterRoleConfig_basic(name)
+			resourceVersionUnchanged := statecheck.CompareValue(compare.ValuesSame())
+			resourceVersion := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
 
 			resource.Test(t, resource.TestCase{
 				CheckDestroy: testAccClusterRoleCheckDestroy,
@@ -226,14 +249,22 @@ func TestAccMigrateClusterRole_noRefresh(t *testing.T) {
 					{
 						ExternalProviders: roleExternalProvider(version),
 						Config:            config,
+						ConfigStateChecks: []statecheck.StateCheck{
+							resourceVersionUnchanged.AddStateValue(clusterRoleResourceName, resourceVersion),
+						},
 					},
 					{
 						ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 						Config:                   config,
 						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PreApply: []plancheck.PlanCheck{expectNotReplaced(clusterRoleResourceName)},
+							PreApply: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+							},
 						},
 						Check: resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.name", name),
+						ConfigStateChecks: []statecheck.StateCheck{
+							resourceVersionUnchanged.AddStateValue(clusterRoleResourceName, resourceVersion),
+						},
 					},
 				},
 			})

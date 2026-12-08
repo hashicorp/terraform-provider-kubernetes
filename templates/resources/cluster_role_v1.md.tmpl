@@ -71,9 +71,13 @@ ClusterRole is not replaced.
 For a ClusterRole with an `aggregation_rule`, SDKv2 recorded the rules that the
 controller manager copied into state. The Framework resource does not track them unless
 `rule` blocks are configured, so upgrading does not plan their removal. If `rule` blocks
-are configured next to the `aggregation_rule`, the first plan after upgrading shows a
-one-time in-place update, which records that the rules are tracked. The ClusterRole is
-not replaced.
+are configured next to the `aggregation_rule`, the first plan after upgrading, or after
+moving from `kubernetes_cluster_role`, shows a one-time in-place update, which records
+that the rules are tracked. The ClusterRole is not replaced.
+
+A first plan with `-refresh=false` after upgrading also shows an in-place update, because
+SDKv2 state holds `null` for an omitted `generate_name`, `non_resource_urls` or
+`resource_names`. It changes nothing in the cluster, and a normal refresh settles it.
 
 ## Migrating from `kubernetes_cluster_role`
 

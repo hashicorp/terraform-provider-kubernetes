@@ -99,20 +99,31 @@ func flattenStringList(slice []string) (types.List, diag.Diagnostics) {
 	return types.ListValue(types.StringType, elements)
 }
 
+// clusterRoleRulesEqual reports whether two rule lists send the same rules to the API.
+// State written by SDKv2 holds null for an omitted list attribute, where the plan holds
+// the schema default []. Both are the same rule, so they must not produce a PATCH that
+// changes nothing (guide §4.1, Update: one op per changed field).
 func clusterRoleRulesEqual(a, b []ClusterRoleRuleModel) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
-		if !a[i].APIGroups.Equal(b[i].APIGroups) ||
-			!a[i].NonResourceURLs.Equal(b[i].NonResourceURLs) ||
-			!a[i].ResourceNames.Equal(b[i].ResourceNames) ||
-			!a[i].Resources.Equal(b[i].Resources) ||
-			!a[i].Verbs.Equal(b[i].Verbs) {
+		if !stringListsEqual(a[i].APIGroups, b[i].APIGroups) ||
+			!stringListsEqual(a[i].NonResourceURLs, b[i].NonResourceURLs) ||
+			!stringListsEqual(a[i].ResourceNames, b[i].ResourceNames) ||
+			!stringListsEqual(a[i].Resources, b[i].Resources) ||
+			!stringListsEqual(a[i].Verbs, b[i].Verbs) {
 			return false
 		}
 	}
 	return true
+}
+
+func stringListsEqual(a, b types.List) bool {
+	if len(a.Elements()) == 0 && len(b.Elements()) == 0 && !a.IsUnknown() && !b.IsUnknown() {
+		return true
+	}
+	return a.Equal(b)
 }
 
 // expandAggregationRule returns nil when the block is absent. A present but empty block

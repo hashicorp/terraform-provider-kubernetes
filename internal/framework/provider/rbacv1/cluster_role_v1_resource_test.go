@@ -44,6 +44,10 @@ const clusterRoleResourceName = "kubernetes_cluster_role_v1.test"
 // asserts membership only; TestAccClusterRole_ruleListOrder asserts order and duplicates.
 // An omitted rule attribute is an empty list (".# = 0").
 
+// TestClusterRoleReadMissingAndErrors is a unit test because acceptance tests cannot reach
+// it: Terraform before 1.12 sends a null identity on refresh, and the test harness runs
+// current Terraform. The all-null identity of state upgraded from a provider before
+// identity existed is covered by TestAccClusterRole_disappearsAfterUpgrade.
 func TestClusterRoleReadMissingAndErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
@@ -777,6 +781,257 @@ func TestAccClusterRole_disappearsAfterUpgrade(t *testing.T) {
 	})
 }
 
+// TestAccClusterRole_completeName creates a named ClusterRole with every field set,
+// changes the label and annotation values, removes the metadata maps, declares them
+// empty, then sets every field again. Every change must update the role in place. The
+// name uses characters only RBAC names allow (uppercase, underscore, colon), which the DNS
+// rule other resources use would reject.
+func TestAccClusterRole_completeName(t *testing.T) {
+	name := "TF-Acc-Test_Upper:" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+	var uid string
+	update := resource.ConfigPlanChecks{
+		PreApply: []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+		},
+	}
+	labels := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels")
+	annotations := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccClusterRoleConfig_completeName(name, "one"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.name", name),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.app.kubernetes.io/name", "one"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.annotations.example.com/owner", "one"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.#", "1"),
+				),
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config:           testAccClusterRoleConfig_completeName(name, "two"),
+				ConfigPlanChecks: update,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.app.kubernetes.io/name", "two"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.annotations.example.com/owner", "two"),
+				),
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config:           testAccClusterRoleConfig_generateNameFree(name),
+				ConfigPlanChecks: update,
+				Check:            testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(clusterRoleResourceName, labels, knownvalue.Null()),
+					statecheck.ExpectKnownValue(clusterRoleResourceName, annotations, knownvalue.Null()),
+				},
+			},
+			{
+				Config:           testAccClusterRoleConfig_emptyMetadata(name),
+				ConfigPlanChecks: update,
+				Check:            testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(clusterRoleResourceName, labels, knownvalue.MapSizeExact(0)),
+					statecheck.ExpectKnownValue(clusterRoleResourceName, annotations, knownvalue.MapSizeExact(0)),
+				},
+			},
+			{
+				Config:           testAccClusterRoleConfig_completeName(name, "one"),
+				ConfigPlanChecks: update,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.app.kubernetes.io/name", "one"),
+				),
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccClusterRole_completeGenerateName creates a ClusterRole with generate_name and
+// every other field set, then changes the label and annotation values. The update must
+// keep the role (same UID) and the server-assigned name.
+func TestAccClusterRole_completeGenerateName(t *testing.T) {
+	prefix := "TF-Acc-Test_Upper:" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum) + "-"
+	var uid string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccClusterRoleConfig_completeGenerateName(prefix, "one"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.generate_name", prefix),
+					resource.TestMatchResourceAttr(clusterRoleResourceName, "metadata.0.name", regexp.MustCompile("^"+regexp.QuoteMeta(prefix))),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.app.kubernetes.io/name", "one"),
+				),
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: testAccClusterRoleConfig_completeGenerateName(prefix, "two"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.generate_name", prefix),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.app.kubernetes.io/name", "two"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.annotations.example.com/owner", "two"),
+				),
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccClusterRole_ignoreMetadata verifies the provider-level ignore_annotations and
+// ignore_labels:
+//   - an annotation and a label added outside Terraform, whose keys match the patterns, do
+//     not show as drift; and
+//   - an annotation and a label configured in Terraform stay managed even though their
+//     keys match the same patterns.
+//
+// Without the patterns the injected keys are read into state and step 2 plans to remove
+// them.
+func TestAccClusterRole_ignoreMetadata(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{Config: testAccClusterRoleConfig_ignoreMetadata(name)},
+			{
+				PreConfig: func() { testAccClusterRoleInjectExternalMetadata(t, name) },
+				Config:    testAccClusterRoleConfig_ignoreMetadata(name),
+				PlanOnly:  true,
+			},
+		},
+	})
+}
+
+// TestAccClusterRole_externalMetadataSurvivesRuleUpdate verifies that an annotation and a
+// label added outside Terraform, whose keys match the provider-level ignore patterns, are
+// not removed when the rules are updated. Updating a different field never runs the
+// metadata patch, so the update also changes a configured label.
+func TestAccClusterRole_externalMetadataSurvivesRuleUpdate(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	var uid string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccClusterRoleConfig_ignoreMetadata(name),
+				Check:  testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+			},
+			{
+				PreConfig: func() { testAccClusterRoleInjectExternalMetadata(t, name) },
+				Config:    testAccClusterRoleConfig_ignoreMetadataModified(name),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					testAccClusterRoleCheckExternalMetadata(name),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.external.io/managed", "changed"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.0.verbs.#", "2"),
+				),
+			},
+		},
+	})
+}
+
+const (
+	clusterRoleExternalKey   = "external.io/injected"
+	clusterRoleExternalValue = "true"
+)
+
+// testAccClusterRoleInjectExternalMetadata adds the annotation and the label
+// clusterRoleExternalKey to the live object, simulating another controller writing to it.
+func testAccClusterRoleInjectExternalMetadata(t *testing.T, name string) {
+	t.Helper()
+	conn, err := testAccClusterRoleClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	role, err := conn.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get ClusterRole %q: %v", name, err)
+	}
+	if role.Annotations == nil {
+		role.Annotations = map[string]string{}
+	}
+	if role.Labels == nil {
+		role.Labels = map[string]string{}
+	}
+	role.Annotations[clusterRoleExternalKey] = clusterRoleExternalValue
+	role.Labels[clusterRoleExternalKey] = clusterRoleExternalValue
+	if _, err := conn.RbacV1().ClusterRoles().Update(ctx, role, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update ClusterRole %q: %v", name, err)
+	}
+}
+
+// testAccClusterRoleCheckExternalMetadata checks the live object still has the annotation
+// and the label added by testAccClusterRoleInjectExternalMetadata. State and plan cannot
+// show a filtered key, so this reads the API.
+func testAccClusterRoleCheckExternalMetadata(name string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		conn, err := testAccClusterRoleClient()
+		if err != nil {
+			return err
+		}
+		role, err := conn.RbacV1().ClusterRoles().Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if role.Annotations[clusterRoleExternalKey] != clusterRoleExternalValue {
+			return fmt.Errorf("annotation %q was removed: %v", clusterRoleExternalKey, role.Annotations)
+		}
+		if role.Labels[clusterRoleExternalKey] != clusterRoleExternalValue {
+			return fmt.Errorf("label %q was removed: %v", clusterRoleExternalKey, role.Labels)
+		}
+		return nil
+	}
+}
+
 // TestAccClusterRole_ruleValidation checks plan-time validation of the rule attributes.
 // SDKv2 required at least one api_groups item when it was set, and let every other
 // attribute be empty. Null elements are rejected, as they are by SDKv2 and every released
@@ -1432,4 +1687,97 @@ func testAccClusterRoleCheckRuleCount(n string, want int) resource.TestCheckFunc
 		}
 		return nil
 	}
+}
+
+func testAccClusterRoleConfig_completeName(name, value string) string {
+	return fmt.Sprintf(`
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+
+    labels = {
+      TestLabelOne             = %[2]q
+      "app.kubernetes.io/name" = %[2]q
+    }
+
+    annotations = {
+      TestAnnotationOne   = %[2]q
+      "example.com/owner" = %[2]q
+    }
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["get"]
+  }
+}
+`, name, value)
+}
+
+func testAccClusterRoleConfig_completeGenerateName(prefix, value string) string {
+	return fmt.Sprintf(`
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    generate_name = %[1]q
+
+    labels = {
+      TestLabelOne             = %[2]q
+      "app.kubernetes.io/name" = %[2]q
+    }
+
+    annotations = {
+      TestAnnotationOne   = %[2]q
+      "example.com/owner" = %[2]q
+    }
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["get"]
+  }
+}
+`, prefix, value)
+}
+
+// testAccClusterRoleConfig_ignoreMetadata configures an annotation and a label whose keys
+// match the provider's ignore patterns, which testAccClusterRoleInjectExternalMetadata
+// also matches.
+func testAccClusterRoleConfig_ignoreMetadata(name string) string {
+	return testAccClusterRoleConfig_ignoreMetadataVerbs(name, "initial", `["get"]`)
+}
+
+// testAccClusterRoleConfig_ignoreMetadataModified changes the rules and a configured label.
+func testAccClusterRoleConfig_ignoreMetadataModified(name string) string {
+	return testAccClusterRoleConfig_ignoreMetadataVerbs(name, "changed", `["get", "list"]`)
+}
+
+func testAccClusterRoleConfig_ignoreMetadataVerbs(name, labelValue, verbs string) string {
+	return fmt.Sprintf(`
+provider "kubernetes" {
+  ignore_annotations = ["^external\\.io/"]
+  ignore_labels      = ["^external\\.io/"]
+}
+
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+
+    annotations = {
+      "external.io/managed" = "true"
+    }
+
+    labels = {
+      "external.io/managed" = %[2]q
+    }
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = %[3]s
+  }
+}
+`, name, labelValue, verbs)
 }

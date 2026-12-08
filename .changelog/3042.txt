@@ -1,0 +1,11 @@
+```release-note:breaking-change
+`resource/kubernetes_horizontal_pod_autoscaler_v2beta2`: Removed. Use `kubernetes_horizontal_pod_autoscaler_v2` and update any `metric` and `behavior` blocks to the v4 argument syntax. With Terraform 1.8 or later, include a `moved` block from the removed type to keep the existing autoscaler.
+```
+
+```release-note:note
+`resource/kubernetes_horizontal_pod_autoscaler`: Now uses `autoscaling/v2` instead of `autoscaling/v2beta2` when `metric` or `behavior` is set. Configurations without those fields continue to use `autoscaling/v1`. Existing state does not need to be migrated.
+```
+
+```release-note:note
+provider: Upgraded Kubernetes client libraries to v0.37.2 (`k8s.io/kubernetes` v1.37.2).
+```

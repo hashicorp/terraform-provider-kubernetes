@@ -18,8 +18,8 @@ func TestAccKubernetesDataSourcePersistentVolumeClaimV1_basic(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{ // The first apply creates the resource. The second apply reads the resource using the data source.
 				Config: testAccKubernetesDataSourcePersistentVolumeClaimV1_basic(name),
@@ -61,8 +61,8 @@ func TestAccKubernetesDataSourcePersistentVolumeClaimV1_not_found(t *testing.T) 
 	name := fmt.Sprintf("ceci-n.est-pas-une-pvc-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{ // The first apply creates the resource. The second apply reads the resource using the data source.
 				Config: testAccKubernetesDataSourcePersistentVolumeClaimV1_nonexistent(name),

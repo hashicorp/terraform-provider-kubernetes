@@ -101,7 +101,8 @@ jobs:
             crd/referencegrants.gateway.networking.k8s.io \
             crd/tlsroutes.gateway.networking.k8s.io \
             crd/backendtlspolicies.gateway.networking.k8s.io \
-            crd/tcproutes.gateway.networking.k8s.io
+            crd/tcproutes.gateway.networking.k8s.io \
+            crd/udproutes.gateway.networking.k8s.io
       - name: Run Acceptance Test Suite
         env:
           KUBE_CONFIG_PATH: ${{ env.KUBECONFIG }}

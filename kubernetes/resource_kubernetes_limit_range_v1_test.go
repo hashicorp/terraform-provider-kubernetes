@@ -253,8 +253,6 @@ func TestAccKubernetesLimitRange_multipleLimits(t *testing.T) {
 	})
 }
 
-// ── private helpers ───────────────────────────────────────────────────────────
-
 func testAccCheckKubernetesLimitRangeDestroy(s *terraform.State) error {
 	conn, err := testAccProvider.Meta().(KubeClientsets).MainClientset()
 	if err != nil {

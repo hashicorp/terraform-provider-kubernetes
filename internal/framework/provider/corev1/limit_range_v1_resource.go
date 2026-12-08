@@ -51,44 +51,8 @@ func (r *LimitRangeV1) Configure(_ context.Context, req resource.ConfigureReques
 	if req.ProviderData == nil {
 		return
 	}
-	sdkv2Meta, ok := req.ProviderData.(func() any)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected provider data",
-			fmt.Sprintf("Expected func() any, got %T. This is a bug in the provider.", req.ProviderData),
-		)
-		return
-	}
-	r.SDKv2Meta = sdkv2Meta
-}
 
-// meta resolves the SDKv2 provider metadata into the two interfaces this resource needs.
-// Called per-request because the mux configures the SDKv2 provider independently.
-func (r *LimitRangeV1) meta() (kubernetes.KubeClientsets, kubernetes.MetadataFilters, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	if r.SDKv2Meta == nil {
-		diags.AddError("Provider not configured",
-			"The SDKv2 provider metadata is unavailable. This is a bug in the provider.")
-		return nil, nil, diags
-	}
-
-	meta := r.SDKv2Meta()
-	clients, ok := meta.(kubernetes.KubeClientsets)
-	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected kubernetes.KubeClientsets, got %T. This is a bug in the provider.", meta))
-		return nil, nil, diags
-	}
-
-	filters, ok := meta.(kubernetes.MetadataFilters)
-	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected kubernetes.MetadataFilters, got %T. This is a bug in the provider.", meta))
-		return nil, nil, diags
-	}
-
-	return clients, filters, diags
+	r.SDKv2Meta = req.ProviderData.(func() any)
 }
 
 // ImportState implements [resource.ResourceWithImportState].

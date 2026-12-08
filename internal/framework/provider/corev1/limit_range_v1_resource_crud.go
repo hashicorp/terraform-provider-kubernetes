@@ -31,19 +31,13 @@ const (
 func (r *LimitRangeV1) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan LimitRangeV1Model
 
-	// Read from Plan, not Config: Config has not resolved computed values.
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	clients, _, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -112,13 +106,8 @@ func (r *LimitRangeV1) Read(ctx context.Context, req resource.ReadRequest, resp 
 		return
 	}
 
-	clients, metadataFilters, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -162,8 +151,9 @@ func (r *LimitRangeV1) Read(ctx context.Context, req resource.ReadRequest, resp 
 
 	// Prior state is the filtering reference. On import it is empty, which is the
 	// correct baseline: nothing was declared, so nothing is exempt from filtering.
+	metaFilters := meta.(kubernetes.MetadataFilters)
 	metadata, diags := common.FlattenNamespacedMetadata(ctx, out.ObjectMeta, state.Metadata,
-		metadataFilters.GetIgnoreAnnotations(), metadataFilters.GetIgnoreLabels())
+		metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -210,13 +200,8 @@ func (r *LimitRangeV1) Update(ctx context.Context, req resource.UpdateRequest, r
 		return
 	}
 
-	clients, _, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
@@ -294,13 +279,8 @@ func (r *LimitRangeV1) Delete(ctx context.Context, req resource.DeleteRequest, r
 		return
 	}
 
-	clients, _, metaDiags := r.meta()
-	resp.Diagnostics.Append(metaDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return

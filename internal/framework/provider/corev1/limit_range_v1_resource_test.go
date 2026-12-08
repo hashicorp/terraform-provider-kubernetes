@@ -611,6 +611,97 @@ func TestAccKubernetesLimitRangeV1_defaultRequestStableOnUpdate(t *testing.T) {
 	})
 }
 
+// Two spec blocks are rejected at plan time (SDKv2 MaxItems: 1).
+func TestAccKubernetesLimitRangeV1_invalidBlocks(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_twoSpecBlocks(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)spec.*at most 1`),
+			},
+		},
+	})
+}
+
+// A CLI import ID needs a non-empty namespace and name around one "/". kubernetes.IdParts
+// alone lets "default/" and "/name" through.
+func TestAccKubernetesLimitRangeV1_importInvalidID(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_empty(name)
+	invalidID := regexp.MustCompile(`Invalid resource ID`)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				ResourceName:  limitRangeResourceName,
+				ImportState:   true,
+				ImportStateId: name + "/",
+				ExpectError:   invalidID,
+			},
+			{
+				ResourceName:  limitRangeResourceName,
+				ImportState:   true,
+				ImportStateId: "/" + name,
+				ExpectError:   invalidID,
+			},
+			{
+				ResourceName:  limitRangeResourceName,
+				ImportState:   true,
+				ImportStateId: name,
+				ExpectError:   invalidID,
+			},
+		},
+	})
+}
+
+// An import block with an identity of the wrong kind or api_version, or with an empty name,
+// is rejected before anything is read.
+func TestAccKubernetesLimitRangeV1_identityImportErrors(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	wrongKindConfig := testAccKubernetesLimitRangeV1Config_importIdentity(name, "v1", "Pod", name)
+	wrongAPIVersionConfig := testAccKubernetesLimitRangeV1Config_importIdentity(name, "v2", "LimitRange", name)
+	emptyNameConfig := testAccKubernetesLimitRangeV1Config_importIdentity(name, "v1", "LimitRange", "")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_12_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config:      wrongKindConfig,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)invalid identity import.*got kind "Pod"`),
+			},
+			{
+				Config:      wrongAPIVersionConfig,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)invalid identity import.*api_version "v2"`),
+			},
+			{
+				Config:      emptyNameConfig,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)invalid identity import.*must not be empty`),
+			},
+		},
+	})
+}
+
 // Errors at apply use 3.5.0's wording: a Pod limit with default_request on create, and a
 // spec the API server rejects (default above max).
 func TestAccKubernetesLimitRangeV1_applyErrors(t *testing.T) {
@@ -1565,4 +1656,54 @@ resource "kubernetes_limit_range_v1" "test" {
   }
 }
 `, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_twoSpecBlocks(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Pod"
+    }
+  }
+
+  spec {
+    limit {
+      type = "Container"
+    }
+  }
+}
+`, name)
+}
+
+// testAccKubernetesLimitRangeV1Config_importIdentity imports by identity into a limit range
+// in a namespace that does not need to exist: ImportState rejects the identity first.
+func testAccKubernetesLimitRangeV1Config_importIdentity(namespace, apiVersion, kind, name string) string {
+	return fmt.Sprintf(`import {
+  to = kubernetes_limit_range_v1.test
+  identity = {
+    api_version = %[2]q
+    kind        = %[3]q
+    name        = %[4]q
+    namespace   = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = "imported"
+    namespace = %[1]q
+  }
+}
+`, namespace, apiVersion, kind, name)
 }

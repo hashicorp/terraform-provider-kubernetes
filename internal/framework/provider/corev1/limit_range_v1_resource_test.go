@@ -611,6 +611,30 @@ func TestAccKubernetesLimitRangeV1_defaultRequestStableOnUpdate(t *testing.T) {
 	})
 }
 
+// Errors at apply use 3.5.0's wording: a Pod limit with default_request on create, and a
+// spec the API server rejects (default above max).
+func TestAccKubernetesLimitRangeV1_applyErrors(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	podDefaultRequestConfig := testAccKubernetesLimitRangeV1Config_podDefaultRequest(name)
+	defaultAboveMaxConfig := testAccKubernetesLimitRangeV1Config_defaultAboveMax(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      podDefaultRequestConfig,
+				ExpectError: regexp.MustCompile(`limit\.0\.default_request cannot be set for Pod limit`),
+			},
+			{
+				Config:      defaultAboveMaxConfig,
+				ExpectError: regexp.MustCompile(`Failed to create limit range`),
+			},
+		},
+	})
+}
+
 // Appending, removing and reordering limits updates the object in place, and
 // default_request stays with its own limit: after the Pod limit moves to the front, it
 // does not inherit the Container limit's request from that position.
@@ -1490,6 +1514,53 @@ resource "kubernetes_limit_range_v1" "test" {
     limit {
       type    = "Container"
       default = { cpu = "300m", memory = "256Mi" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_podDefaultRequest(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type            = "Pod"
+      default_request = { cpu = "100m" }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_defaultAboveMax(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type    = "Container"
+      default = { cpu = "500m" }
+      max     = { cpu = "200m" }
     }
   }
 }

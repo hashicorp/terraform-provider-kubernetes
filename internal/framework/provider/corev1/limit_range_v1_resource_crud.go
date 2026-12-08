@@ -64,7 +64,7 @@ func (r *LimitRangeV1) Create(ctx context.Context, req resource.CreateRequest, r
 
 	out, err := conn.CoreV1().LimitRanges(metadata.Namespace).Create(ctx, &limitRange, metav1.CreateOptions{})
 	if err != nil {
-		resp.Diagnostics.AddError("Error creating LimitRange", err.Error())
+		resp.Diagnostics.AddError("Failed to create limit range", err.Error())
 		return
 	}
 	tflog.Info(ctx, "Created LimitRange", map[string]any{"id": kubernetes.BuildId(out.ObjectMeta)})
@@ -240,13 +240,13 @@ func (r *LimitRangeV1) Update(ctx context.Context, req resource.UpdateRequest, r
 	} else {
 		data, err := ops.MarshalJSON()
 		if err != nil {
-			resp.Diagnostics.AddError("Failed to marshal update JSON patch", err.Error())
+			resp.Diagnostics.AddError("Failed to marshal update operations", err.Error())
 			return
 		}
 		tflog.Info(ctx, "Updating LimitRange", map[string]any{"namespace": namespace, "name": name, "ops": string(data)})
 		out, err = conn.CoreV1().LimitRanges(namespace).Patch(ctx, name, k8stypes.JSONPatchType, data, metav1.PatchOptions{})
 		if err != nil {
-			resp.Diagnostics.AddError("Failed to update LimitRange", err.Error())
+			resp.Diagnostics.AddError("Failed to update limit range", err.Error())
 			return
 		}
 	}
@@ -336,7 +336,7 @@ func expandLimitRangeSpec(ctx context.Context, spec []LimitRangeSpecModel, isNew
 				if isNew && len(l.DefaultRequest.Elements()) > 0 {
 					diags.AddError(
 						"Invalid limit configuration",
-						fmt.Sprintf("limit[%d].default_request cannot be set for Pod limit", i),
+						fmt.Sprintf("limit.%d.default_request cannot be set for Pod limit", i),
 					)
 					return out, diags
 				}

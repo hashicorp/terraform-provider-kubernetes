@@ -190,6 +190,10 @@ Read-Only:
 ## Example Usage
 
 ```terraform
+variable "route53_zone_id" {
+  type = string
+}
+
 data "kubernetes_ingress_v1" "example" {
   metadata {
     name = "terraform-example"
@@ -197,7 +201,7 @@ data "kubernetes_ingress_v1" "example" {
 }
 
 resource "aws_route53_record" "example" {
-  zone_id = data.aws_route53_zone.k8.zone_id
+  zone_id = var.route53_zone_id
   name    = "example"
   type    = "CNAME"
   ttl     = "300"

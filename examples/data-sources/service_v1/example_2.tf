@@ -1,11 +1,15 @@
-=data "kubernetes_service_v1" "example" {
+variable "route53_zone_id" {
+  type = string
+}
+
+data "kubernetes_service_v1" "example" {
   metadata {
     name = "terraform-example"
   }
 }
 
 resource "aws_route53_record" "example" {
-  zone_id = "data.aws_route53_zone.k8.zone_id"
+  zone_id = var.route53_zone_id
   name    = "example"
   type    = "CNAME"
   ttl     = "300"

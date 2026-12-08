@@ -1,0 +1,85 @@
+---
+subcategory: "gateway.networking.k8s.io/v1"
+page_title: "Kubernetes: kubernetes_reference_grant_v1"
+description: |-
+  Manages a namespaced Gateway API v1 ReferenceGrant.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/reference_grant_v1/example_1.tf"}}
+
+A ReferenceGrant lives in the namespace of the objects it lets others reference.
+This grant, in `certificates`, allows Gateways in `frontend` to reference the
+`shared-tls` Secret. `group = ""` selects the core API group. The provider does
+not create the namespaces, the Gateway, or the Secret.
+
+### All objects of a kind
+
+{{tffile "examples/resources/reference_grant_v1/example_2.tf"}}
+
+Omitting `name` from a `to` entry permits references to every object of that
+group and kind in the grant's namespace. Here, HTTPRoutes in `frontend` may
+reference any Service in `backends`.
+
+## Prerequisites
+
+Install the Gateway API CRDs before using this resource. The provider does not
+install CRDs or a Gateway controller. The schema targets the Gateway API v1.6.3
+Standard channel, and the cluster must serve ReferenceGrant at
+`gateway.networking.k8s.io/v1`. The provider does not fall back to `v1beta1`.
+Credentials need permission to manage ReferenceGrants in the target namespace
+and to read API discovery, which the provider uses to tell a missing
+ReferenceGrant from missing CRDs.
+
+## Behavior notes
+
+- **Additive permissions:** Each `from` entry may reference each `to` entry;
+  entries are not paired by list position.
+- **No status:** ReferenceGrant has no status. Creation succeeds once Kubernetes
+  stores the object, and the provider does not check whether a controller
+  honors the grant.
+- **In-place updates:** Changes to `spec.from` and `spec.to` update the grant in
+  place. Each list is replaced as a whole, so a removed entry stops granting
+  access, and removing a target `name` widens that entry to every object of its
+  group and kind. Reordering entries also plans an update.
+- **Replacement:** Changing `metadata[0].name`, `metadata[0].generate_name`, or
+  `metadata[0].namespace` replaces the ReferenceGrant.
+- **Concurrent changes:** Updates include the last observed
+  `metadata[0].resource_version`, so Kubernetes rejects an update with a
+  conflict if the ReferenceGrant changed after Terraform last read it. Run
+  `terraform apply` again to refresh and retry.
+- **Metadata ownership:** The provider manages only the labels and annotations
+  set in configuration. Keys added by controllers or other clients stay on the
+  object and are not shown in state.
+
+## Timeouts
+
+`kubernetes_reference_grant_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `10 minutes`
+- `read` - Default `10 minutes`
+- `update` - Default `10 minutes`
+- `delete` - Default `10 minutes`
+
+Deletion waits until the ReferenceGrant is gone. The provider never removes
+finalizers and reports any that remain when the timeout expires.
+
+## Import
+
+ReferenceGrant can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_reference_grant_v1.gateway_certificate certificates/gateway-certificate
+```
+
+Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
+`kind = "ReferenceGrant"`, `namespace`, and `name`. An identity without a
+`namespace` uses `default`. An identity with a different `kind` or
+`api_version` is rejected.

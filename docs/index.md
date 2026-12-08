@@ -6,6 +6,8 @@ description: |-
 
 # Kubernetes Provider
 
+!> **Beta release:** This is the documentation for **4.0.0-beta1**, a pre-release with breaking changes that is not recommended for production use. For the current stable release, see the [v3.6.0 documentation](https://registry.terraform.io/providers/hashicorp/kubernetes/3.6.0/docs). To stay on 3.x, set `version = "~> 3.6"` in `required_providers`.
+
 The Kubernetes (K8S) provider is used to interact with the resources supported by Kubernetes. The provider needs to be configured with the proper credentials before it can be used.
 
 Use the navigation to the left to read about the available resources.
@@ -139,18 +141,20 @@ Please keep in mind that all data sources remain unaffected, and the provider al
 
 ### Examples
 
-The following example demonstrates how to ignore changes related to the `kubectl.kubernetes.io/restartedAt` annotation that were made in the upstream Kubernetes object:
+The following example demonstrates how to ignore changes to a pod template annotation that another client sets on the Kubernetes object:
 
 ```terraform
 resource "kubernetes_deployment_v1" "this" {
   // omit the resource config
   lifecycle {
     ignore_changes = [
-      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],
+      spec[0].template[0].metadata[0].annotations["example.com/injected-at"],
     ]
   }
 }
 ```
+
+The `kubectl.kubernetes.io/restartedAt` annotation, which `kubectl rollout restart` and the [`kubernetes_rollout_restart`](actions/rollout_restart.md) action set on the pod template of a Deployment, StatefulSet or DaemonSet, needs no such rule on `kubernetes_deployment_v1`, `kubernetes_stateful_set_v1` and `kubernetes_daemon_set_v1`: they do not report it as a change unless the configuration sets it. The deprecated unversioned types do report it, and need the rule with that annotation key.
 
 The following example demonstrates how to ignore particular annotation keys:
 

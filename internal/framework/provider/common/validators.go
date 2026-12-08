@@ -12,8 +12,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	apiValidation "k8s.io/apimachinery/pkg/api/validation"
-	pathValidation "k8s.io/apimachinery/pkg/api/validation/path"
 	utilValidation "k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -29,6 +30,8 @@ var (
 	_ validator.String = dnsLabelPrefixValidator{}
 	_ validator.Map    = annotationsValidator{}
 	_ validator.Map    = labelsValidator{}
+	_ validator.List   = emptyListValidator{}
+	_ validator.Map    = quantityMapValidator{}
 )
 
 // DNSSubdomainNameValidator returns a validator that checks a string is a valid DNS
@@ -197,7 +200,7 @@ func (v labelsValidator) ValidateMap(_ context.Context, req validator.MapRequest
 }
 
 // RBACNameValidator validates a name the way SDKv2's validateRBACNameFunc does
-// (kubernetes/schema_rbac.go), with apimachinery's IsValidPathSegmentName rather than
+// (kubernetes/schema_rbac.go), with apimachinery's content.IsPathSegmentName rather than
 // NameIsDNSSubdomain.
 //
 // RBAC names are path segments, not DNS subdomains: "system:controller:foo" is a legitimate
@@ -222,8 +225,65 @@ func (v rbacNameValidator) ValidateString(_ context.Context, req validator.Strin
 		return
 	}
 
-	for _, msg := range pathValidation.IsValidPathSegmentName(req.ConfigValue.ValueString()) {
+	for _, msg := range content.IsPathSegmentName(req.ConfigValue.ValueString()) {
 		resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
 			req.Path, msg, req.ConfigValue.ValueString()))
+	}
+}
+
+// NotEmptyList rejects a configured empty list of objects, which, unlike an
+// absent SDKv2 block, does not mean "omitted".
+func NotEmptyList() validator.List {
+	return emptyListValidator{}
+}
+
+type emptyListValidator struct{}
+
+func (v emptyListValidator) Description(_ context.Context) string {
+	return "must be omitted or null to leave it unset, not an empty list"
+}
+
+func (v emptyListValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v emptyListValidator) ValidateList(_ context.Context, req validator.ListRequest, resp *validator.ListResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || len(req.ConfigValue.Elements()) != 0 {
+		return
+	}
+	resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(req.Path,
+		"must be omitted or null to leave it unset, not an empty list. When it is built from a value that can be absent or empty, use a conditional expression that yields null in that case instead of a dynamic block",
+		"[]"))
+}
+
+// QuantityMapValidator returns a validator that checks every value of a map is
+// a Kubernetes quantity. Ports validateResourceList from kubernetes/validators.go.
+func QuantityMapValidator() validator.Map {
+	return quantityMapValidator{}
+}
+
+type quantityMapValidator struct{}
+
+func (quantityMapValidator) Description(context.Context) string {
+	return "every value must be a Kubernetes quantity"
+}
+
+func (v quantityMapValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v quantityMapValidator) ValidateMap(ctx context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	for key, element := range req.ConfigValue.Elements() {
+		value, ok := element.(types.String)
+		if !ok || value.IsNull() || value.IsUnknown() {
+			continue
+		}
+		if _, err := k8sresource.ParseQuantity(value.ValueString()); err != nil {
+			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
+				req.Path.AtMapKey(key), "must be a Kubernetes quantity: "+err.Error(), value.String()))
+		}
 	}
 }

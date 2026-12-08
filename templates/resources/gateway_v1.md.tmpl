@@ -1,0 +1,91 @@
+---
+subcategory: "gateway.networking.k8s.io/v1"
+page_title: "Kubernetes: kubernetes_gateway_v1"
+description: |-
+  Manages a namespaced Gateway API v1 Gateway.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/gateway_v1/example_1.tf"}}
+
+Set `controller_name` to the identifier documented by your Gateway controller.
+Unlike `kubernetes_gateway_class_v1`, this resource takes `spec` and its nested
+fields as attributes: write `spec = { ... }` and `listeners = [{ ... }]`.
+`metadata` and `timeouts` remain blocks.
+
+### HTTPS listener
+
+{{tffile "examples/resources/gateway_v1/example_2.tf"}}
+
+This Gateway uses the `example` GatewayClass from the previous example. Its
+listener terminates TLS with the `example-tls` Secret from the Gateway's
+namespace and accepts HTTPRoutes only from namespaces labeled
+`gateway-access = example`. Manage the Secret separately; the provider does not
+create it or check that it exists.
+
+## Prerequisites
+
+Install the Gateway API CRDs before using this resource. The provider does not
+install CRDs or a Gateway controller. The schema targets the Gateway API v1.6.3
+Standard channel. Credentials need permission to manage Gateways in the target
+namespace and to read API discovery, which the provider uses to tell a missing
+Gateway from missing CRDs.
+
+## Behavior notes
+
+- **Controller acceptance:** Creation succeeds once Kubernetes stores the object.
+  It does not wait for the controller to accept or program the Gateway. Inspect
+  `status` for the controller's response. A condition whose
+  `observed_generation` is older than `metadata[0].generation` does not describe
+  the latest spec.
+- **External infrastructure:** A controller may provision load balancers or
+  other billable infrastructure for each Gateway. Review the GatewayClass and
+  controller configuration before applying.
+- **API defaults:** Gateway API defaults appear in state when a field is
+  omitted, such as listener `allowed_routes.namespaces.from = "Same"`, listener
+  `tls.mode = "Terminate"`, certificate reference `kind = "Secret"`, and address
+  `type = "IPAddress"`. Removing an optional field from configuration removes it
+  from the Gateway, and any API default for that field applies again.
+- **Replacement:** Changing `metadata[0].name`, `metadata[0].generate_name`, or
+  `metadata[0].namespace` replaces the Gateway. Changes to `spec` are applied in
+  place.
+- **Concurrent changes:** Updates include the last observed
+  `metadata[0].resource_version`, so Kubernetes rejects an update with a
+  conflict if the Gateway changed after Terraform last read it. Run
+  `terraform apply` again to refresh and retry.
+- **Metadata ownership:** The provider manages only the labels and annotations
+  set in configuration. Keys added by controllers or other clients stay on the
+  object and are not shown in state.
+
+## Timeouts
+
+`kubernetes_gateway_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `10 minutes`
+- `read` - Default `10 minutes`
+- `update` - Default `10 minutes`
+- `delete` - Default `10 minutes`
+
+Deletion waits until the Gateway is gone. A controller may hold finalizers while
+it releases infrastructure. The provider never removes finalizers and reports
+any that remain when the timeout expires.
+
+## Import
+
+Gateway can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_gateway_v1.example default/example
+```
+
+Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
+`kind = "Gateway"`, `namespace`, and `name`. An identity without a `namespace`
+uses `default`. An identity with a different `kind` or `api_version` is
+rejected.

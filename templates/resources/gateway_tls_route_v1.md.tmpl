@@ -1,0 +1,118 @@
+---
+subcategory: "gateway.networking.k8s.io/v1"
+page_title: "Kubernetes: kubernetes_gateway_tls_route_v1"
+description: |-
+  Manages a namespaced Gateway API v1 TLSRoute.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/gateway_tls_route_v1/example_1.tf"}}
+
+The `example` Gateway uses the `example` GatewayClass from the
+`kubernetes_gateway_class_v1` example. Its `tls` listener passes TLS through
+on port 443 and accepts only TLSRoutes. The route attaches to that listener
+and sends connections whose SNI is `app.example.com` to port 8443 of the
+`example` Service. In Passthrough mode, the Gateway routes on SNI and forwards
+the encrypted stream, so the Service terminates TLS and serves the
+certificate. Like `kubernetes_gateway_v1`, this resource takes `spec` and its
+nested fields as attributes: write `spec = { ... }` and `rules = [{ ... }]`.
+`metadata` and `timeouts` remain blocks.
+
+### Wildcard hostnames and weighted backends
+
+{{tffile "examples/resources/gateway_tls_route_v1/example_2.tf"}}
+
+This route attaches to the same `tls` listener. `*.example.com` is matched
+against the TLS SNI; how a wildcard matches deeper subdomains depends on the
+controller. The single rule, named `split`, sends 90% of connections to
+`app-v1` and 10% to `app-v2`. Both Services listen on port 8443 and terminate
+TLS.
+
+## Prerequisites
+
+Install the Gateway API CRDs before using this resource. The provider does not
+install CRDs or a Gateway controller. TLSRoute v1 requires the Gateway API
+Standard channel v1.5.0 or later (tested with v1.6.3), and Kubernetes 1.31 or
+later for the CRD CEL `isIP` validation. The parent Gateway needs a listener
+with `protocol = "TLS"` and `tls.mode = "Passthrough"` whose
+`allowed_routes.kinds` includes `TLSRoute`. TLSRoute is an Extended support
+feature, so the Gateway controller must support it. Credentials need permission
+to manage TLSRoutes in the target namespace and to read API discovery, which
+the provider uses to tell a missing TLSRoute from missing CRDs.
+
+## Behavior notes
+
+- **Controller acceptance:** Creation succeeds once Kubernetes stores the
+  object. It does not wait for a controller to accept the route, and a route is
+  stored even when its parent does not exist or does not allow it.
+  `status.parents` has one entry for each parent and controller that reports on
+  the route, and it stays empty when no controller does. A condition whose
+  `observed_generation` is older than `metadata[0].generation` does not
+  describe the latest spec.
+- **API defaults:** Gateway API defaults appear in state when a field is
+  omitted: parent reference `group = "gateway.networking.k8s.io"` and
+  `kind = "Gateway"`, and backend reference `group = ""`, `kind = "Service"`,
+  and `weight = 1`. Removing an optional field from configuration removes it
+  from the TLSRoute, and any API default for that field applies again.
+- **Hostnames:** `hostnames` is required and accepts 1–1024 entries. A hostname
+  may start with a wildcard label (`*.`), which must be the whole first label.
+  IP addresses are rejected at plan time. Wildcard matching details, including
+  deeper subdomains, depend on the controller.
+- **Exactly one rule:** `rules` is required and contains exactly one rule, with
+  1–16 `backend_refs` and no matches.
+- **Plan-time validation:** The provider checks the API cross-field rules
+  before apply. Service backend references (`group = ""`, `kind = "Service"`)
+  need `port`. Parent references to the same parent must either all set
+  `section_name` or all omit it; when set, `section_name` values for that parent
+  must be unique. Kubernetes checks the remaining API constraints when
+  Terraform applies the change.
+- **TLS passthrough:** The Gateway routes on SNI and never terminates TLS. It
+  forwards the encrypted stream, and the backend serves a certificate for the
+  requested name.
+- **Cross-namespace backends:** A backend in another namespace needs a
+  `ReferenceGrant` in that namespace before a controller accepts the reference.
+  Kubernetes stores the TLSRoute without one.
+- **Replacement:** Changing `metadata[0].name`, `metadata[0].generate_name`, or
+  `metadata[0].namespace` replaces the TLSRoute. Changes to `spec` are applied
+  in place.
+- **Concurrent changes:** Updates include the last observed
+  `metadata[0].resource_version`, so Kubernetes rejects an update with a
+  conflict if the TLSRoute changed after Terraform last read it, including a
+  status update from a controller. Run `terraform apply` again to refresh and
+  retry.
+- **Metadata ownership:** The provider manages only the labels and annotations
+  set in configuration. Keys added by controllers or other clients stay on the
+  object and are not shown in state.
+
+## Timeouts
+
+`kubernetes_gateway_tls_route_v1` provides the following
+[Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `10 minutes`
+- `read` - Default `10 minutes`
+- `update` - Default `10 minutes`
+- `delete` - Default `10 minutes`
+
+Deletion waits until the TLSRoute is gone. The provider never removes
+finalizers and reports any that remain when the timeout expires.
+
+## Import
+
+TLSRoute can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_gateway_tls_route_v1.example default/example
+```
+
+Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
+`kind = "TLSRoute"`, `namespace`, and `name`. An identity without a
+`namespace` uses `default`. An identity with a different `kind` or
+`api_version` is rejected.

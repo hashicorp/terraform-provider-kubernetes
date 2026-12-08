@@ -1,0 +1,23 @@
+```release-note:breaking-change
+`resource/kubernetes_persistent_volume_v1`: `spec.claim_ref` changes from a block to an object argument, `claim_ref = { ... }`, so references and `ignore_changes` paths drop its `[0]`. `spec` accepts exactly one block. See the resource's upgrade section.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: Null entries in `metadata.labels` or `metadata.annotations` are now rejected. Remove those entries or supply a string value.
+```
+
+```release-note:enhancement
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: Migrate to the Terraform Plugin Framework. Resource type names, import IDs and existing state are kept, and `kubernetes_persistent_volume_claim_v1` keeps its configuration syntax. Explicitly empty values that 3.x stored as null, such as `labels = {}` or `mount_options = []`, and a `node_affinity` that is set in Kubernetes but not in the configuration, can show a one-time in-place update that changes only Terraform state. With Terraform 1.8 or later, `moved` blocks can move resources from the deprecated `kubernetes_persistent_volume` and `kubernetes_persistent_volume_claim` types.
+```
+
+```release-note:note
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: An unknown value alone does not trigger replacement. If it resolves to an immutable change during apply, Terraform fails the apply without changing the object. Adding `node_affinity` to a volume that has none is an in-place update.
+```
+
+```release-note:bug
+`resource/kubernetes_persistent_volume_v1`, `resource/kubernetes_persistent_volume_claim_v1`: Planning rejects a known-invalid PVC storage request or a replacement whose destination name is confirmed occupied. These checks do not guarantee that Kubernetes will accept the replacement at apply.
+```
+
+```release-note:bug
+`resource/kubernetes_persistent_volume_v1`: Adding `claim_ref` for the claim that already holds the volume no longer makes Kubernetes mark the claim `Lost`. A volume that does not become available within the create timeout is recorded in state as tainted instead of being left in Kubernetes without state.
+```

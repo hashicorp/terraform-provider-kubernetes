@@ -1,0 +1,143 @@
+---
+subcategory: "gateway.networking.k8s.io/v1"
+page_title: "Kubernetes: kubernetes_gateway_listener_set_v1"
+description: |-
+  Manages a namespaced Gateway API v1 ListenerSet.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/gateway_listener_set_v1/example_1.tf"}}
+
+The `example` Gateway admits ListenerSets from its own namespace through
+`allowed_listeners`. The `team-a` ListenerSet adds a listener for
+`team-a.example.com` to that Gateway without changing the Gateway itself.
+Routes attach to the ListenerSet's listener with
+`parent_refs = [{ kind = "ListenerSet", name = "team-a", section_name = "team-a-http" }]`.
+Like `kubernetes_gateway_v1`, this resource takes `spec` and its nested fields
+as attributes: write `spec = { ... }` and `listeners = [{ ... }]`. `metadata`
+and `timeouts` remain blocks.
+
+### HTTPS listener
+
+{{tffile "examples/resources/gateway_listener_set_v1/example_2.tf"}}
+
+This ListenerSet adds an HTTPS listener on port 443 to the `example` Gateway
+from the previous example. The listener terminates TLS with the `team-a-tls`
+Secret from the ListenerSet's namespace. Manage the Secret separately; the
+provider does not create it or check that it exists.
+
+## Prerequisites
+
+Install the Gateway API CRDs before using this resource. ListenerSet v1
+requires the Gateway API Standard channel v1.5.0 or later (tested with
+v1.6.3), and the parent Gateway's `allowed_listeners` requires the same
+version. The provider does not install CRDs or a Gateway controller.
+ListenerSet is an extended Gateway API feature, so check that your controller
+supports it. Some controllers, such as Envoy Gateway v1.10.0, detect the
+ListenerSet CRD only when they start: install the CRDs before the controller,
+or restart the controller after installing them. Credentials need permission
+to manage ListenerSets in the target namespace and to read API discovery,
+which the provider uses to tell a missing ListenerSet from missing CRDs.
+
+## Behavior notes
+
+- **Controller acceptance:** Creation succeeds once Kubernetes stores the
+  object. It does not wait for the controller to accept or program the
+  ListenerSet. `status.conditions` reports `Accepted` and `Programmed`, and
+  `status.listeners` reports each listener's status. Until a controller
+  reports, both conditions are `Unknown` with reason `Pending`. A condition
+  whose `observed_generation` is older than `metadata[0].generation` does not
+  describe the latest spec.
+- **Parent Gateway:** The Gateway that `parent_ref` names admits the
+  ListenerSet only when its `allowed_listeners.namespaces.from` covers the
+  ListenerSet's namespace. `from` defaults to `None`, so a Gateway without
+  `allowed_listeners` admits no ListenerSet, and the controller reports
+  `Accepted` as `False` with reason `NotAllowed`. An omitted
+  `parent_ref.namespace` means the ListenerSet's own namespace.
+- **Addresses:** A ListenerSet has no addresses of its own. Its listeners are
+  served on the parent Gateway's addresses and infrastructure.
+- **Attached count:** The parent Gateway's `status.attached_listener_sets`
+  counts the accepted ListenerSets. Some controllers leave it unset until they
+  accept a ListenerSet, so it can read null instead of `0`.
+- **Precedence and conflicts:** The controller merges the Gateway's own
+  listeners first, then ListenerSet listeners ordered by creation time, then by
+  namespace and name. A listener that conflicts with an earlier one reports
+  `Conflicted` as `True` in `status.listeners`. The provider validates each
+  ListenerSet on its own and cannot detect conflicts with the Gateway or other
+  ListenerSets.
+- **Listener names:** Listener names must be unique within the ListenerSet.
+  They may repeat names used by the Gateway or by other ListenerSets.
+- **Routes:** Routes attach to a ListenerSet with `kind = "ListenerSet"` in
+  `parent_refs`, optionally with `section_name` set to a listener name. A route
+  whose parent is the Gateway does not attach to the ListenerSet's listeners.
+- **Certificates:** A listener can reference Secrets in the ListenerSet's
+  namespace without a `ReferenceGrant`. The ListenerSet does not inherit the
+  parent Gateway's ReferenceGrants.
+- **HTTPS without TLS:** The provider and Kubernetes accept an `HTTPS`
+  listener without `tls`; the controller decides whether the listener is
+  valid.
+- **API defaults:** Gateway API defaults appear in state when a field is
+  omitted, such as `parent_ref.group = "gateway.networking.k8s.io"`,
+  `parent_ref.kind = "Gateway"`, listener
+  `allowed_routes.namespaces.from = "Same"`, listener `tls.mode = "Terminate"`,
+  and certificate reference `kind = "Secret"`. Removing an optional field from
+  configuration removes it from the ListenerSet, and any API default for that
+  field applies again.
+- **Empty lists:** `listeners` requires at least one listener. An explicit
+  `allowed_routes.kinds = []`, `tls.certificate_refs = []`, or
+  `tls.options = {}` stays in state as written. Kubernetes stores nothing for
+  it, so the data source and an import read it as null.
+- **Plan-time validation:** The provider checks the API's listener rules before
+  apply. Listener names are unique within the ListenerSet, and each
+  combination of port, protocol, and hostname is unique. `HTTP`, `TCP`, and
+  `UDP` listeners set no `tls`, and `TCP` and `UDP` listeners set no
+  `hostname`. `TLS` listeners set `tls`. `HTTPS` listeners use
+  `tls.mode = "Terminate"`, and `Terminate` mode sets `certificate_refs` or
+  `options`. Kubernetes checks the remaining rules when Terraform applies the
+  change.
+- **Replacement:** Changing `metadata[0].name`, `metadata[0].generate_name`, or
+  `metadata[0].namespace` replaces the ListenerSet. Changes to `spec`,
+  including `parent_ref`, are applied in place.
+- **Concurrent changes:** Updates include the last observed
+  `metadata[0].resource_version`, so Kubernetes rejects an update with a
+  conflict if the ListenerSet changed after Terraform last read it, including
+  a status update from a controller. Run `terraform apply` again to refresh and
+  retry. The parent Gateway behaves the same way: if one apply destroys a
+  ListenerSet and also changes its Gateway, the controller's status update to
+  the Gateway can make the Gateway update fail with a conflict.
+- **Metadata ownership:** The provider manages only the labels and annotations
+  set in configuration. Keys added by controllers or other clients stay on the
+  object and are not shown in state.
+
+## Timeouts
+
+`kubernetes_gateway_listener_set_v1` provides the following
+[Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `10 minutes`
+- `read` - Default `10 minutes`
+- `update` - Default `10 minutes`
+- `delete` - Default `10 minutes`
+
+Deletion waits until the ListenerSet is gone. The provider never removes
+finalizers and reports any that remain when the timeout expires.
+
+## Import
+
+ListenerSet can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_gateway_listener_set_v1.example default/team-a
+```
+
+Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
+`kind = "ListenerSet"`, `namespace`, and `name`. An identity without a
+`namespace` uses `default`. An identity with a different `kind` or
+`api_version` is rejected.

@@ -1,3 +1,11 @@
 ```release-note:note
-`resource/kubernetes_limit_range_v1`: Migrated from terraform-plugin-sdk/v2 to terraform-plugin-framework, retaining the existing resource name and configuration block syntax. `moved` blocks from the deprecated `kubernetes_limit_range` resource are supported. Explicitly empty metadata maps may produce a one-time in-place update after upgrading.
+`resource/kubernetes_limit_range_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. After upgrading, the first plan may show one-time in-place updates that change Terraform state only: explicitly empty `labels`, `annotations` or limit maps (`min = {}`) between `null` and `{}`, an empty `spec {}` block that is now kept in state, and limit quantities written in a non-canonical form (for example `1000m` or `1024Mi`). A first plan with `-refresh=false` may also normalize an unset `generate_name` from `""` to `null` for a limit range configured with `name`. None of these replaces the limit range. `moved` blocks from the deprecated `kubernetes_limit_range` resource are supported with Terraform 1.8 or later. Import by resource identity is new and requires Terraform 1.12 or later. See the Plugin Framework upgrade guide for details.
+```
+
+```release-note:bug
+`resource/kubernetes_limit_range_v1`: Quantities in limit maps keep the configured spelling (for example `1000m` or `0.5`), and the plan no longer shows an update on every run when the Kubernetes API returns them in canonical form. An empty `spec {}` block, or a spec whose last limit was removed, no longer plans `+ spec {}` on every run; `length(spec)` is now `1` in that case.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_limit_range_v1`: `null` is no longer accepted as a value in `metadata.labels`, `metadata.annotations` or the `spec.limit` maps (`default`, `default_request`, `max`, `max_limit_request_ratio`, `min`). Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported. Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning.
 ```

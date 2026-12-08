@@ -1,0 +1,7 @@
+```release-note:note
+`resource/kubernetes_annotations`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. After upgrading, `annotations = {}` or `template_annotations = {}` may show a one-time in-place update from `null` to `{}`. A first plan with `-refresh=false` may also normalize an unset `metadata.namespace` from `""` to `null`. Neither change replaces the resource or writes to the annotated object.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_annotations`: `null` is no longer accepted as a value in `annotations` or `template_annotations`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported.
+```

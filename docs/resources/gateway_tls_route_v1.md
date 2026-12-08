@@ -1,11 +1,11 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_tls_route_v1"
+page_title: "Kubernetes: kubernetes_gateway_tls_route_v1"
 description: |-
   Manages a namespaced Gateway API v1 TLSRoute.
 ---
 
-# kubernetes_tls_route_v1
+# kubernetes_gateway_tls_route_v1
 
 Manages a namespaced Gateway API v1 TLSRoute. Requires preinstalled Gateway API CRDs. Creation waits for API persistence, not for a controller to accept the route.
 
@@ -188,7 +188,7 @@ resource "kubernetes_gateway_v1" "example" {
   }
 }
 
-resource "kubernetes_tls_route_v1" "example" {
+resource "kubernetes_gateway_tls_route_v1" "example" {
   metadata {
     name      = "example"
     namespace = "default"
@@ -225,7 +225,7 @@ nested fields as attributes: write `spec = { ... }` and `rules = [{ ... }]`.
 ### Wildcard hostnames and weighted backends
 
 ```terraform
-resource "kubernetes_tls_route_v1" "weighted" {
+resource "kubernetes_gateway_tls_route_v1" "weighted" {
   metadata {
     name      = "weighted"
     namespace = "default"
@@ -323,7 +323,7 @@ the provider uses to tell a missing TLSRoute from missing CRDs.
 
 ## Timeouts
 
-`kubernetes_tls_route_v1` provides the following
+`kubernetes_gateway_tls_route_v1` provides the following
 [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
 
 - `create` - Default `10 minutes`
@@ -339,7 +339,7 @@ finalizers and reports any that remain when the timeout expires.
 TLSRoute can be imported using its namespace and name, e.g.
 
 ```
-$ terraform import kubernetes_tls_route_v1.example default/example
+$ terraform import kubernetes_gateway_tls_route_v1.example default/example
 ```
 
 Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,

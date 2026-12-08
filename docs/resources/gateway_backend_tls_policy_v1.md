@@ -1,11 +1,11 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_backend_tls_policy_v1"
+page_title: "Kubernetes: kubernetes_gateway_backend_tls_policy_v1"
 description: |-
   Manages a namespaced Gateway API v1 BackendTLSPolicy.
 ---
 
-# kubernetes_backend_tls_policy_v1
+# kubernetes_gateway_backend_tls_policy_v1
 
 Manages a namespaced Gateway API v1 BackendTLSPolicy. Requires preinstalled Gateway API CRDs. Creation waits for API persistence, not for a controller to accept the policy.
 
@@ -179,7 +179,7 @@ resource "kubernetes_config_map_v1" "ca" {
   }
 }
 
-resource "kubernetes_backend_tls_policy_v1" "example" {
+resource "kubernetes_gateway_backend_tls_policy_v1" "example" {
   metadata {
     name      = "example"
     namespace = "default"
@@ -214,7 +214,7 @@ attributes; write `spec = { ... }`. `metadata` and `timeouts` remain blocks.
 ### System trust and subject alternative names
 
 ```terraform
-resource "kubernetes_backend_tls_policy_v1" "system_trust" {
+resource "kubernetes_gateway_backend_tls_policy_v1" "system_trust" {
   metadata {
     name      = "system-trust"
     namespace = "default"
@@ -317,7 +317,7 @@ controller must support it; check the controller conformance report.
 
 ## Timeouts
 
-`kubernetes_backend_tls_policy_v1` provides the following
+`kubernetes_gateway_backend_tls_policy_v1` provides the following
 [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
 
 - `create` - Default `10 minutes`
@@ -333,7 +333,7 @@ finalizers and reports any that remain when the timeout expires.
 BackendTLSPolicy can be imported using its namespace and name, e.g.
 
 ```
-$ terraform import kubernetes_backend_tls_policy_v1.example default/example
+$ terraform import kubernetes_gateway_backend_tls_policy_v1.example default/example
 ```
 
 Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,

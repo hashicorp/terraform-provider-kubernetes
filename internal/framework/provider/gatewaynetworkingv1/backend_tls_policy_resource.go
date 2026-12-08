@@ -29,11 +29,11 @@ var (
 	_ resource.ResourceWithValidateConfig = (*BackendTLSPolicyResource)(nil)
 )
 
-// NewBackendTLSPolicy returns the factory for the kubernetes_backend_tls_policy_v1 resource.
+// NewBackendTLSPolicy returns the factory for the kubernetes_gateway_backend_tls_policy_v1 resource.
 func NewBackendTLSPolicy() resource.Resource { return &BackendTLSPolicyResource{} }
 
 func (r *BackendTLSPolicyResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_backend_tls_policy_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_backend_tls_policy_v1"
 }
 
 func (r *BackendTLSPolicyResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

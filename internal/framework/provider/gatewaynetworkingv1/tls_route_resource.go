@@ -30,12 +30,12 @@ var (
 	_ resource.ResourceWithValidateConfig = (*TLSRouteResource)(nil)
 )
 
-// NewTLSRoute returns the factory for the kubernetes_tls_route_v1 resource.
+// NewTLSRoute returns the factory for the kubernetes_gateway_tls_route_v1 resource.
 func NewTLSRoute() resource.Resource { return &TLSRouteResource{} }
 
 // Metadata implements [resource.Resource] with the versioned TLSRoute type name.
 func (r *TLSRouteResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_tls_route_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_tls_route_v1"
 }
 
 // Configure implements [resource.ResourceWithConfigure] and defers client

@@ -45,8 +45,8 @@ import (
 func TestAccTLSRouteV1_lifecycle(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-tls-route")
 	namespace := "default"
-	resourceName := "kubernetes_tls_route_v1.test"
-	dataSourceName := "data.kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
+	dataSourceName := "data.kubernetes_gateway_tls_route_v1.test"
 	testCase, client := testAccTLSRouteResourceTestCase(t)
 	minimalSpec := tlsRouteMinimalSpec()
 	baseConfig := tlsRouteConfig(name, namespace, minimalSpec)
@@ -221,7 +221,7 @@ rules = [{ backend_refs = [{ name = "echo", port = 8443 }] }]
 func TestAccTLSRouteV1_defaults(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-tls-route-defaults")
 	namespace := "default"
-	resourceName := "kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
 	testCase, _ := testAccTLSRouteResourceTestCase(t)
 	implicitSpec := fmt.Sprintf(`
 parent_refs = [{ name = %q }]
@@ -267,7 +267,7 @@ rules = [{ backend_refs = [{ group = "", kind = "Service", name = "echo", port =
 func TestAccTLSRouteV1_disappears(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-tls-route-disappears")
 	namespace := "default"
-	resourceName := "kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
 	testCase, client := testAccTLSRouteResourceTestCase(t)
 	config := tlsRouteResourceConfig(name, namespace, tlsRouteMinimalSpec())
 	var oldUID string
@@ -316,14 +316,14 @@ func TestAccTLSRouteV1_disappears(t *testing.T) {
 func TestAccTLSRouteV1_generatedName(t *testing.T) {
 	prefix := acctest.RandomWithPrefix("tf-acc-tls-route-generated") + "-"
 	namespace := "default"
-	resourceName := "kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
 	testCase, _ := testAccTLSRouteResourceTestCase(t)
 	config := tlsRouteResourceConfigWithMetadata(fmt.Sprintf("generate_name = %q\nnamespace = %q", prefix, namespace), tlsRouteMinimalSpec()) + tlsRouteDataSourceConfig()
 	testCase.Steps = []resource.TestStep{
 		{Config: config, Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestMatchResourceAttr(resourceName, "metadata.0.name", regexp.MustCompile("^"+regexp.QuoteMeta(prefix)+".+")),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.name", "data.kubernetes_tls_route_v1.test", "metadata.0.name"),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_tls_route_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.name", "data.kubernetes_gateway_tls_route_v1.test", "metadata.0.name"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_gateway_tls_route_v1.test", "metadata.0.uid"),
 		)},
 		{ResourceName: resourceName, ImportState: true, ImportStateVerify: true, ImportStateVerifyIgnore: []string{"timeouts"}},
 		{Config: config, PlanOnly: true},
@@ -337,7 +337,7 @@ func TestAccTLSRouteV1_nameReplacement(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-tls-route-old")
 	newName := acctest.RandomWithPrefix("tf-acc-tls-route-new")
 	namespace := "default"
-	resourceName := "kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
 	testCase, client := testAccTLSRouteResourceTestCase(t)
 	config := tlsRouteConfig(name, namespace, tlsRouteMinimalSpec())
 	updated := tlsRouteConfig(newName, namespace, tlsRouteMinimalSpec())
@@ -350,7 +350,7 @@ func TestAccTLSRouteV1_nameReplacement(t *testing.T) {
 			PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 		}, Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestCheckResourceAttr(resourceName, "id", namespace+"/"+newName),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_tls_route_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_gateway_tls_route_v1.test", "metadata.0.uid"),
 			func(*terraform.State) error {
 				conn, err := client()
 				if err != nil {
@@ -375,7 +375,7 @@ func TestAccTLSRouteV1_nameReplacement(t *testing.T) {
 func TestAccTLSRouteV1_identity(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-tls-route-identity")
 	namespace := "default"
-	resourceName := "kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
 	testCase, _ := testAccTLSRouteResourceTestCase(t)
 	testCase.TerraformVersionChecks = []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)}
 	config := tlsRouteResourceConfig(name, namespace, tlsRouteMinimalSpec())
@@ -592,7 +592,7 @@ func TestAccTLSRouteV1_dataSourceNotFound(t *testing.T) {
 	testCase, _ := testAccTLSRouteResourceTestCase(t)
 	testCase.Steps = []resource.TestStep{{
 		Config: fmt.Sprintf(`
-data "kubernetes_tls_route_v1" "test" {
+data "kubernetes_gateway_tls_route_v1" "test" {
   metadata {
     name      = %q
     namespace = %q
@@ -618,7 +618,7 @@ func testAccTLSRouteResourceTestCase(t *testing.T) (resource.TestCase, func() (g
 		_, err := conn.GatewayV1().TLSRoutes(namespace).Get(ctx, name, metav1.GetOptions{})
 		return err
 	}
-	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, client, "kubernetes_tls_route_v1", get)
+	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, client, "kubernetes_gateway_tls_route_v1", get)
 	return testCase, client
 }
 
@@ -628,7 +628,7 @@ func tlsRouteConfig(name, namespace, specHCL string) string {
 
 func tlsRouteResourceConfigWithMetadata(metadataHCL, specHCL string) string {
 	return fmt.Sprintf(`
-resource "kubernetes_tls_route_v1" "test" {
+resource "kubernetes_gateway_tls_route_v1" "test" {
   metadata {
     %s
   }
@@ -645,10 +645,10 @@ func tlsRouteResourceConfig(name, namespace, specHCL string) string {
 
 func tlsRouteDataSourceConfig() string {
 	return `
-data "kubernetes_tls_route_v1" "test" {
+data "kubernetes_gateway_tls_route_v1" "test" {
   metadata {
-    name      = kubernetes_tls_route_v1.test.metadata[0].name
-    namespace = kubernetes_tls_route_v1.test.metadata[0].namespace
+    name      = kubernetes_gateway_tls_route_v1.test.metadata[0].name
+    namespace = kubernetes_gateway_tls_route_v1.test.metadata[0].namespace
   }
 }
 `
@@ -724,7 +724,7 @@ func TestAccTLSRouteV1_trafficFlow(t *testing.T) {
 		_, err := conn.GatewayV1().TLSRoutes(namespace).Get(ctx, name, metav1.GetOptions{})
 		return err
 	}
-	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, gatewayClient, "kubernetes_tls_route_v1", getRoute)
+	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, gatewayClient, "kubernetes_gateway_tls_route_v1", getRoute)
 	gatewayConn, err := gatewayClient()
 	if err != nil {
 		t.Fatalf("creating Gateway API client: %v", err)
@@ -735,7 +735,7 @@ func TestAccTLSRouteV1_trafficFlow(t *testing.T) {
 	namespace := acctest.RandomWithPrefix("tf-acc-tls-flow")
 	gatewayName := acctest.RandomWithPrefix("tf-acc-tls-gateway")
 	routeName := acctest.RandomWithPrefix("tf-acc-tls-route")
-	resourceName := "kubernetes_tls_route_v1.test"
+	resourceName := "kubernetes_gateway_tls_route_v1.test"
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	uidPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
 	config := func(hostnames, backends string) string {
@@ -848,7 +848,7 @@ exit 0
 	}
 	step1Check := stepCheck("foo.example.com", "bar.example.com", "echo-v1", false)
 	step2Check := func(state *terraform.State) error {
-		if err := assertGatewayRouteDataSourceAccepted(state, "data.kubernetes_tls_route_v1.test", controllerName); err != nil {
+		if err := assertGatewayRouteDataSourceAccepted(state, "data.kubernetes_gateway_tls_route_v1.test", controllerName); err != nil {
 			return err
 		}
 		return stepCheck("bar.example.com", "foo.example.org", "echo-v2", false)(state)
@@ -1020,7 +1020,7 @@ resource "kubernetes_gateway_v1" "test" {
   }
 }
 
-resource "kubernetes_tls_route_v1" "test" {
+resource "kubernetes_gateway_tls_route_v1" "test" {
   metadata {
     name      = %q
     namespace = kubernetes_namespace_v1.test.metadata[0].name

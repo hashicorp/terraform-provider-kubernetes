@@ -9,7 +9,7 @@ resource "kubernetes_config_map_v1" "ca" {
   }
 }
 
-resource "kubernetes_backend_tls_policy_v1" "example" {
+resource "kubernetes_gateway_backend_tls_policy_v1" "example" {
   metadata {
     name      = "example"
     namespace = "default"

@@ -1,4 +1,4 @@
-resource "kubernetes_tls_route_v1" "weighted" {
+resource "kubernetes_gateway_tls_route_v1" "weighted" {
   metadata {
     name      = "weighted"
     namespace = "default"

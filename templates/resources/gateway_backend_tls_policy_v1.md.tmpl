@@ -1,6 +1,6 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_backend_tls_policy_v1"
+page_title: "Kubernetes: kubernetes_gateway_backend_tls_policy_v1"
 description: |-
   Manages a namespaced Gateway API v1 BackendTLSPolicy.
 ---
@@ -13,7 +13,7 @@ description: |-
 
 ## Example Usage
 
-{{tffile "examples/resources/backend_tls_policy_v1/example_1.tf"}}
+{{tffile "examples/resources/gateway_backend_tls_policy_v1/example_1.tf"}}
 
 This policy configures the Gateway controller to connect to the `backend`
 Service over TLS on the `https` port. It trusts the CA bundle in the
@@ -23,7 +23,7 @@ attributes; write `spec = { ... }`. `metadata` and `timeouts` remain blocks.
 
 ### System trust and subject alternative names
 
-{{tffile "examples/resources/backend_tls_policy_v1/example_2.tf"}}
+{{tffile "examples/resources/gateway_backend_tls_policy_v1/example_2.tf"}}
 
 This policy uses the system trust store and authenticates the backend
 certificate against a DNS hostname or SPIFFE URI subject alternative name.
@@ -97,7 +97,7 @@ controller must support it; check the controller conformance report.
 
 ## Timeouts
 
-`kubernetes_backend_tls_policy_v1` provides the following
+`kubernetes_gateway_backend_tls_policy_v1` provides the following
 [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
 
 - `create` - Default `10 minutes`
@@ -113,7 +113,7 @@ finalizers and reports any that remain when the timeout expires.
 BackendTLSPolicy can be imported using its namespace and name, e.g.
 
 ```
-$ terraform import kubernetes_backend_tls_policy_v1.example default/example
+$ terraform import kubernetes_gateway_backend_tls_policy_v1.example default/example
 ```
 
 Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,

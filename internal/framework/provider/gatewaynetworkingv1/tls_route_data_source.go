@@ -28,14 +28,14 @@ type tlsRouteDataModel struct {
 
 var _ datasource.DataSourceWithConfigure = (*TLSRouteDataSource)(nil)
 
-// NewTLSRouteDataSource returns the factory for the kubernetes_tls_route_v1
+// NewTLSRouteDataSource returns the factory for the kubernetes_gateway_tls_route_v1
 // data source.
 func NewTLSRouteDataSource() datasource.DataSource { return &TLSRouteDataSource{} }
 
 // Metadata implements [datasource.DataSource] so lookups use the same v1 type
 // suffix as the managed resource.
 func (d *TLSRouteDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_tls_route_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_tls_route_v1"
 }
 
 // Configure implements [datasource.DataSourceWithConfigure] and defers client

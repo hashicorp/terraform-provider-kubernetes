@@ -1,4 +1,4 @@
-resource "kubernetes_backend_tls_policy_v1" "system_trust" {
+resource "kubernetes_gateway_backend_tls_policy_v1" "system_trust" {
   metadata {
     name      = "system-trust"
     namespace = "default"

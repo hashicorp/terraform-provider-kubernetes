@@ -32,8 +32,8 @@ import (
 func TestAccBackendTLSPolicyV1_lifecycle(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-backend-tls-policy")
 	namespace := "default"
-	resourceName := "kubernetes_backend_tls_policy_v1.test"
-	dataSourceName := "data.kubernetes_backend_tls_policy_v1.test"
+	resourceName := "kubernetes_gateway_backend_tls_policy_v1.test"
+	dataSourceName := "data.kubernetes_gateway_backend_tls_policy_v1.test"
 	testCase, client := testAccBackendTLSPolicyResourceTestCase(t)
 	baseConfig := backendTLSPolicyConfig(name, namespace, backendTLSPolicyMinimalSpec())
 	updatedSpec := `
@@ -301,7 +301,7 @@ options = {}
 func TestAccBackendTLSPolicyV1_disappears(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-backend-tls-policy-disappears")
 	namespace := "default"
-	resourceName := "kubernetes_backend_tls_policy_v1.test"
+	resourceName := "kubernetes_gateway_backend_tls_policy_v1.test"
 	testCase, client := testAccBackendTLSPolicyResourceTestCase(t)
 	config := backendTLSPolicyResourceConfig(name, namespace, backendTLSPolicyMinimalSpec())
 	var oldUID string
@@ -363,7 +363,7 @@ func TestAccBackendTLSPolicyV1_disappears(t *testing.T) {
 func TestAccBackendTLSPolicyV1_generatedName(t *testing.T) {
 	prefix := "tf-acc-btp-"
 	namespace := "default"
-	resourceName := "kubernetes_backend_tls_policy_v1.test"
+	resourceName := "kubernetes_gateway_backend_tls_policy_v1.test"
 	testCase, _ := testAccBackendTLSPolicyResourceTestCase(t)
 	metadata := fmt.Sprintf(`generate_name = %q
 namespace = %q`, prefix, namespace)
@@ -371,8 +371,8 @@ namespace = %q`, prefix, namespace)
 	testCase.Steps = []resource.TestStep{
 		{Config: config, Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestMatchResourceAttr(resourceName, "metadata.0.name", regexp.MustCompile("^"+regexp.QuoteMeta(prefix)+".+")),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.name", "data.kubernetes_backend_tls_policy_v1.test", "metadata.0.name"),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_backend_tls_policy_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.name", "data.kubernetes_gateway_backend_tls_policy_v1.test", "metadata.0.name"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_gateway_backend_tls_policy_v1.test", "metadata.0.uid"),
 		)},
 		{ResourceName: resourceName, ImportState: true, ImportStateVerify: true},
 		{Config: config, PlanOnly: true},
@@ -384,7 +384,7 @@ func TestAccBackendTLSPolicyV1_nameReplacement(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-btp-old")
 	newName := acctest.RandomWithPrefix("tf-acc-btp-new")
 	namespace := "default"
-	resourceName := "kubernetes_backend_tls_policy_v1.test"
+	resourceName := "kubernetes_gateway_backend_tls_policy_v1.test"
 	testCase, client := testAccBackendTLSPolicyResourceTestCase(t)
 	config := backendTLSPolicyConfig(name, namespace, backendTLSPolicyMinimalSpec())
 	updated := backendTLSPolicyConfig(newName, namespace, backendTLSPolicyMinimalSpec())
@@ -397,7 +397,7 @@ func TestAccBackendTLSPolicyV1_nameReplacement(t *testing.T) {
 			PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 		}, Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestCheckResourceAttr(resourceName, "id", namespace+"/"+newName),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_backend_tls_policy_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_gateway_backend_tls_policy_v1.test", "metadata.0.uid"),
 			func(*terraform.State) error {
 				conn, err := client()
 				if err != nil {
@@ -420,7 +420,7 @@ func TestAccBackendTLSPolicyV1_nameReplacement(t *testing.T) {
 func TestAccBackendTLSPolicyV1_identity(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-btp-identity")
 	namespace := "default"
-	resourceName := "kubernetes_backend_tls_policy_v1.test"
+	resourceName := "kubernetes_gateway_backend_tls_policy_v1.test"
 	testCase, _ := testAccBackendTLSPolicyResourceTestCase(t)
 	testCase.TerraformVersionChecks = []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)}
 	config := backendTLSPolicyConfig(name, namespace, backendTLSPolicyMinimalSpec())
@@ -1024,7 +1024,7 @@ func TestAccBackendTLSPolicyV1_dataSourceNotFound(t *testing.T) {
 	testCase, _ := testAccBackendTLSPolicyResourceTestCase(t)
 	testCase.Steps = []resource.TestStep{{
 		Config: fmt.Sprintf(`
-data "kubernetes_backend_tls_policy_v1" "test" {
+data "kubernetes_gateway_backend_tls_policy_v1" "test" {
   metadata {
     name      = %q
     namespace = %q
@@ -1050,7 +1050,7 @@ func testAccBackendTLSPolicyResourceTestCase(t *testing.T) (resource.TestCase, f
 		_, err := conn.GatewayV1().BackendTLSPolicies(namespace).Get(ctx, name, metav1.GetOptions{})
 		return err
 	}
-	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, client, "kubernetes_backend_tls_policy_v1", get)
+	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, client, "kubernetes_gateway_backend_tls_policy_v1", get)
 	return testCase, client
 }
 
@@ -1060,7 +1060,7 @@ func backendTLSPolicyConfig(name, namespace, specHCL string) string {
 
 func backendTLSPolicyResourceConfigWithMetadata(metadataHCL, specHCL string) string {
 	return fmt.Sprintf(`
-resource "kubernetes_backend_tls_policy_v1" "test" {
+resource "kubernetes_gateway_backend_tls_policy_v1" "test" {
   metadata {
 %s
   }
@@ -1079,10 +1079,10 @@ namespace = %q`, name, namespace)
 
 func backendTLSPolicyDataSourceConfig() string {
 	return `
-data "kubernetes_backend_tls_policy_v1" "test" {
+data "kubernetes_gateway_backend_tls_policy_v1" "test" {
   metadata {
-    name      = kubernetes_backend_tls_policy_v1.test.metadata[0].name
-    namespace = kubernetes_backend_tls_policy_v1.test.metadata[0].namespace
+    name      = kubernetes_gateway_backend_tls_policy_v1.test.metadata[0].name
+    namespace = kubernetes_gateway_backend_tls_policy_v1.test.metadata[0].namespace
   }
 }
 `
@@ -1137,7 +1137,7 @@ func TestAccBackendTLSPolicyV1_trafficFlow(t *testing.T) {
 		_, err := conn.GatewayV1().BackendTLSPolicies(namespace).Get(ctx, name, metav1.GetOptions{})
 		return err
 	}
-	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, gatewayClient, "kubernetes_backend_tls_policy_v1", getPolicy)
+	testCase.CheckDestroy = gatewayRouteCheckDestroy(testCase.CheckDestroy, gatewayClient, "kubernetes_gateway_backend_tls_policy_v1", getPolicy)
 	gatewayConn, err := gatewayClient()
 	if err != nil {
 		t.Fatalf("creating Gateway API client: %v", err)
@@ -1149,7 +1149,7 @@ func TestAccBackendTLSPolicyV1_trafficFlow(t *testing.T) {
 	gatewayName := acctest.RandomWithPrefix("tf-acc-btp-gateway")
 	routeName := acctest.RandomWithPrefix("tf-acc-btp-route")
 	policyName := acctest.RandomWithPrefix("tf-acc-btp")
-	resourceName := "kubernetes_backend_tls_policy_v1.test"
+	resourceName := "kubernetes_gateway_backend_tls_policy_v1.test"
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	uidPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
 	config := func(validation string) string {
@@ -1333,7 +1333,7 @@ func backendTLSPolicyTrafficFlowConfig(namespace, gatewayName, routeName, policy
 	if validation != "" {
 		validationHCL := strings.ReplaceAll(strings.TrimSpace(validation), "\n", "\n      ")
 		policyConfig = fmt.Sprintf(`
-resource "kubernetes_backend_tls_policy_v1" "test" {
+resource "kubernetes_gateway_backend_tls_policy_v1" "test" {
   metadata {
     name      = %q
     namespace = kubernetes_namespace_v1.test.metadata[0].name
@@ -1354,10 +1354,10 @@ resource "kubernetes_backend_tls_policy_v1" "test" {
   depends_on = [kubernetes_http_route_v1.test]
 }
 
-data "kubernetes_backend_tls_policy_v1" "test" {
+data "kubernetes_gateway_backend_tls_policy_v1" "test" {
   metadata {
-    name      = kubernetes_backend_tls_policy_v1.test.metadata[0].name
-    namespace = kubernetes_backend_tls_policy_v1.test.metadata[0].namespace
+    name      = kubernetes_gateway_backend_tls_policy_v1.test.metadata[0].name
+    namespace = kubernetes_gateway_backend_tls_policy_v1.test.metadata[0].namespace
   }
 }
 `, policyName, validationHCL)
@@ -1593,7 +1593,7 @@ func backendTLSPolicyProbeTLS(result httpRouteProbeResult) (namespace, serverNam
 }
 
 func assertBackendTLSPolicyDataSourceAncestor(state *terraform.State, controllerName, gatewayName string) error {
-	dataSource := state.RootModule().Resources["data.kubernetes_backend_tls_policy_v1.test"]
+	dataSource := state.RootModule().Resources["data.kubernetes_gateway_backend_tls_policy_v1.test"]
 	if dataSource == nil || dataSource.Primary == nil {
 		return fmt.Errorf("BackendTLSPolicy data source is missing from state")
 	}

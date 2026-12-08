@@ -1,15 +1,15 @@
 ```release-note:new-resource
-`kubernetes_tls_route_v1`: Add a new resource for managing a Gateway API v1 TLSRoute.
+`kubernetes_gateway_tls_route_v1`: Add a new resource for managing a Gateway API v1 TLSRoute.
 ```
 
 ```release-note:new-data-source
-`kubernetes_tls_route_v1`: Add a new data source for reading a Gateway API v1 TLSRoute.
+`kubernetes_gateway_tls_route_v1`: Add a new data source for reading a Gateway API v1 TLSRoute.
 ```
 
 ```release-note:new-resource
-`kubernetes_backend_tls_policy_v1`: Add a new resource for managing a Gateway API v1 BackendTLSPolicy.
+`kubernetes_gateway_backend_tls_policy_v1`: Add a new resource for managing a Gateway API v1 BackendTLSPolicy.
 ```
 
 ```release-note:new-data-source
-`kubernetes_backend_tls_policy_v1`: Add a new data source for reading a Gateway API v1 BackendTLSPolicy.
+`kubernetes_gateway_backend_tls_policy_v1`: Add a new data source for reading a Gateway API v1 BackendTLSPolicy.
 ```

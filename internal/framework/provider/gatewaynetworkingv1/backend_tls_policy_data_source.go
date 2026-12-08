@@ -20,11 +20,11 @@ type BackendTLSPolicyDataSource struct{ clientProvider }
 
 var _ datasource.DataSourceWithConfigure = (*BackendTLSPolicyDataSource)(nil)
 
-// NewBackendTLSPolicyDataSource returns the factory for the kubernetes_backend_tls_policy_v1 data source.
+// NewBackendTLSPolicyDataSource returns the factory for the kubernetes_gateway_backend_tls_policy_v1 data source.
 func NewBackendTLSPolicyDataSource() datasource.DataSource { return &BackendTLSPolicyDataSource{} }
 
 func (d *BackendTLSPolicyDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_backend_tls_policy_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_backend_tls_policy_v1"
 }
 
 func (d *BackendTLSPolicyDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {

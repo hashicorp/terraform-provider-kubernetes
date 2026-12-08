@@ -1,11 +1,11 @@
 ---
 subcategory: "gateway.networking.k8s.io/v1"
-page_title: "Kubernetes: kubernetes_tls_route_v1"
+page_title: "Kubernetes: kubernetes_gateway_tls_route_v1"
 description: |-
   Reads an existing namespaced Gateway API v1 TLSRoute.
 ---
 
-# kubernetes_tls_route_v1
+# kubernetes_gateway_tls_route_v1
 
 Reads an existing namespaced Gateway API v1 TLSRoute without managing it. Requires preinstalled Gateway API CRDs.
 
@@ -136,7 +136,7 @@ Read-Only:
 ## Example Usage
 
 ```terraform
-data "kubernetes_tls_route_v1" "example" {
+data "kubernetes_gateway_tls_route_v1" "example" {
   metadata {
     name      = "example"
     namespace = "default"
@@ -146,12 +146,12 @@ data "kubernetes_tls_route_v1" "example" {
 output "tls_route_accepted" {
   description = "Whether the example controller accepted the current generation of the TLSRoute."
   value = anytrue(flatten([
-    for parent in data.kubernetes_tls_route_v1.example.status.parents : [
+    for parent in data.kubernetes_gateway_tls_route_v1.example.status.parents : [
       for condition in parent.conditions : (
         parent.controller_name == "example.com/gateway-controller" &&
         condition.type == "Accepted" &&
         condition.status == "True" &&
-        condition.observed_generation == data.kubernetes_tls_route_v1.example.metadata[0].generation
+        condition.observed_generation == data.kubernetes_gateway_tls_route_v1.example.metadata[0].generation
       )
     ]
   ]))

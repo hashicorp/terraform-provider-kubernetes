@@ -5,16 +5,16 @@ package storagev1
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
-	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
+
 	corev1 "k8s.io/api/core/v1"
 	storagev1api "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,8 +22,9 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
-// defaultDeleteTimeout matches the SDKv2 resource's delete timeout.
-const defaultDeleteTimeout = 5 * time.Minute
+// defaultDeleteTimeout is what SDKv2 used: the resource declared no Timeouts, so
+// d.Timeout(schema.TimeoutDelete) fell back to the SDK default of 20 minutes.
+const defaultDeleteTimeout = 20 * time.Minute
 
 func (r *StorageClassV1) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan StorageClassModel
@@ -32,20 +33,15 @@ func (r *StorageClassV1) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	clients, _, diags := r.sdkv2Meta()
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return
 	}
 
-	objMeta, expandDiags := common.ExpandMetadata(ctx, plan.Metadata)
-	resp.Diagnostics.Append(expandDiags...)
+	objMeta, diags := common.ExpandMetadata(ctx, plan.Metadata)
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -83,7 +79,7 @@ func (r *StorageClassV1) Create(ctx context.Context, req resource.CreateRequest,
 	}
 
 	plan.ID = types.StringValue(out.Name)
-	populateMetadataFromResponse(&plan, out.ObjectMeta)
+	common.PopulateMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(out.Name))...)
 }
@@ -95,13 +91,8 @@ func (r *StorageClassV1) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 
-	clients, filters, diags := r.sdkv2Meta()
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return
@@ -109,18 +100,62 @@ func (r *StorageClassV1) Read(ctx context.Context, req resource.ReadRequest, res
 
 	name := state.ID.ValueString()
 	out, err := conn.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		// Populate identity before clearing state. The Framework requires Read
-		// to always set identity when the resource implements ResourceWithIdentity,
-		// even on a missing-object path. Without this, a first-upgrade refresh
-		// where the object was deleted out-of-band returns
-		// "Missing Resource Identity After Read".
-		if resp.Identity != nil {
-			resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(name))...)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			// The framework requires an identity even when Read removes the resource.
+			// Terraform before 1.12 sends none (null), and state upgraded from SDKv2
+			// carries the all-null identity common.UpgradeIdentity returns; the
+			// framework rejects both, so set it from the name in state.
+			if resp.Identity != nil && (resp.Identity.Raw.IsNull() || resp.Identity.Raw.IsFullyNull()) {
+				resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(name))...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+			}
+			resp.State.RemoveResource(ctx)
+			return
 		}
-		resp.State.RemoveResource(ctx)
+		resp.Diagnostics.AddError(
+			"error reading StorageClass",
+			fmt.Sprintf("Failed to read StorageClass %q: %s", name, err.Error()),
+		)
 		return
 	}
+
+	// Read uses the API response as the source of truth and filters internal/ignored keys.
+	metaFilters := meta.(kubernetes.MetadataFilters)
+	flatMeta, diags := common.FlattenMetadata(ctx, out.ObjectMeta, state.Metadata, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	state.Metadata = flatMeta
+	setComputedFields(ctx, &state, out)
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(out.Name))...)
+}
+
+func (r *StorageClassV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state StorageClassModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("kubernetes client error", err.Error())
+		return
+	}
+
+	// id is Computed-only with UseStateForUnknown, so state is the authoritative source.
+	name := state.ID.ValueString()
+
+	classes := conn.StorageV1().StorageClasses()
+	live, err := classes.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		resp.Diagnostics.AddError(
 			"error reading StorageClass",
@@ -129,100 +164,42 @@ func (r *StorageClassV1) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 
-	// Read uses the API response as source of truth and filters.
-	flatMeta, flatDiags := common.FlattenMetadata(ctx, out.ObjectMeta, state.Metadata, filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
-	resp.Diagnostics.Append(flatDiags...)
-	if resp.Diagnostics.HasError() {
-		return
+	// Everything else on a StorageClass is immutable or forces replacement. Metadata is
+	// patched against the live object so labels and annotations that something else added
+	// are kept. allowVolumeExpansion and allowedTopologies are omitempty in the API, so
+	// "add" is used: it sets a member whether or not it exists. Each op is sent only when
+	// its field changed, as SDKv2 did with d.HasChange.
+	ops := common.MetadataPatchOpsAgainstLive("/metadata/", state.Metadata[0], plan.Metadata[0], live.ObjectMeta)
+	if !plan.AllowVolumeExpansion.Equal(state.AllowVolumeExpansion) {
+		ops = append(ops, &kubernetes.AddOperation{
+			Path:  "/allowVolumeExpansion",
+			Value: plan.AllowVolumeExpansion.ValueBool(),
+		})
 	}
-	state.Metadata = flatMeta
-	setComputedFields(ctx, &state, out)
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	if resp.Identity == nil {
-		return
-	}
-
-	// Always set identity unconditionally. UpgradeIdentity returns all-null for v0 state
-	// (no prior identity), and framework v1.16.1+ allows Read to populate it afterwards.
-	// Guarding on the prior identity value caused "Missing Resource Identity After Read"
-	// on every migration test (SDKv2 state carries no identity at all).
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(out.Name))...)
-}
-
-func (r *StorageClassV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan StorageClassModel
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	// id is Computed-only — it lives in state, not in the plan.
-	var state StorageClassModel
-	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	clients, _, diags := r.sdkv2Meta()
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
-	if err != nil {
-		resp.Diagnostics.AddError("kubernetes client error", err.Error())
-		return
-	}
-
-	name := state.ID.ValueString()
-
-	// Build JSON Patch: metadata (annotations + labels), allow_volume_expansion
-	// and allowed_topologies. Only these items are mutable; everything else is ForceNew.
-	ops := common.MetadataPatchOps("/metadata/", state.Metadata[0], plan.Metadata[0])
-	ops = append(ops, &kubernetes.ReplaceOperation{
-		Path:  "/allowVolumeExpansion",
-		Value: plan.AllowVolumeExpansion.ValueBool(),
-	})
 	ops = append(ops, patchAllowedTopologies(ctx, state.AllowedTopologies, plan.AllowedTopologies)...)
 
-	patchBytes, err := json.Marshal(ops)
-	if err != nil {
-		resp.Diagnostics.AddError("patch serialization error", err.Error())
-		return
+	out := live
+	if len(ops) > 0 {
+		// With no ops the plan differs from state only in Terraform-side values (for
+		// example "" -> null for generate_name after an upgrade), so no PATCH is sent.
+		patchBytes, err := ops.MarshalJSON()
+		if err != nil {
+			resp.Diagnostics.AddError("failed to marshal patch", err.Error())
+			return
+		}
+		out, err = classes.Patch(ctx, name, k8stypes.JSONPatchType, patchBytes, metav1.PatchOptions{})
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"error updating StorageClass",
+				fmt.Sprintf("Failed to patch StorageClass %q: %s", name, err.Error()),
+			)
+			return
+		}
 	}
 
-	out, err := conn.StorageV1().StorageClasses().Patch(
-		ctx,
-		name,
-		k8stypes.JSONPatchType,
-		patchBytes,
-		metav1.PatchOptions{},
-	)
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"error updating StorageClass",
-			fmt.Sprintf("Failed to patch StorageClass %q: %s", name, err.Error()),
-		)
-		return
-	}
-
-	// Update echoes the plan for user-controlled fields; only server-assigned
-	// metadata fields (name, uid, resource_version, generation) come from the response.
 	plan.ID = types.StringValue(out.Name)
-	plan.Metadata[0].MetadataBase.Name = types.StringValue(out.Name)
-	plan.Metadata[0].MetadataBase.UID = types.StringValue(string(out.UID))
-	plan.Metadata[0].MetadataBase.ResourceVersion = types.StringValue(out.ResourceVersion)
-	plan.Metadata[0].MetadataBase.Generation = types.Int64Value(out.Generation)
-	setComputedFields(ctx, &plan, out)
-
+	common.PopulateMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-	if resp.Identity == nil {
-		return
-	}
-
-	// Set identity unconditionally — same reasoning as Read.
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(out.Name))...)
 }
 
@@ -233,13 +210,8 @@ func (r *StorageClassV1) Delete(ctx context.Context, req resource.DeleteRequest,
 		return
 	}
 
-	clients, _, diags := r.sdkv2Meta()
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
+	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
+	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return
@@ -282,84 +254,28 @@ func (r *StorageClassV1) Delete(ctx context.Context, req resource.DeleteRequest,
 }
 
 func (r *StorageClassV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	var name string
-
-	if req.ID != "" {
-		name = req.ID
-	} else {
+	name := req.ID
+	if name == "" {
 		var identityData common.ResourceIdentity
 		resp.Diagnostics.Append(req.Identity.Get(ctx, &identityData)...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
+		if identityData.Kind.ValueString() != storageClassKind || identityData.APIVersion.ValueString() != storageClassAPIVersion {
+			resp.Diagnostics.AddError("invalid identity import",
+				fmt.Sprintf("Expected kind %q and api_version %q, got kind %q and api_version %q.",
+					storageClassKind, storageClassAPIVersion, identityData.Kind.ValueString(), identityData.APIVersion.ValueString()))
+			return
+		}
 		name = identityData.Name.ValueString()
+		if name == "" {
+			resp.Diagnostics.AddError("invalid identity import", "Identity attribute \"name\" must not be empty.")
+			return
+		}
 	}
 
-	clients, filters, diags := r.sdkv2Meta()
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	conn, err := clients.MainClientset()
-	if err != nil {
-		resp.Diagnostics.AddError("kubernetes client error", err.Error())
-		return
-	}
-
-	out, err := conn.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"error importing StorageClass",
-			fmt.Sprintf("Failed to import StorageClass %q: %s", name, err.Error()),
-		)
-		return
-	}
-
-	// Import uses API response as source of truth (same as Read).
-	flatMeta, flatDiags := common.FlattenMetadata(ctx, out.ObjectMeta, nil, filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
-	resp.Diagnostics.Append(flatDiags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	var state StorageClassModel
-	state.ID = types.StringValue(out.Name)
-	state.Metadata = flatMeta
-	state.MountOptions = types.SetNull(types.StringType)
-	setComputedFields(ctx, &state, out)
-
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, storageClassIdentity(out.Name))...)
-}
-
-// ── Private helpers ───────────────────────────────────────────────────────────
-
-// sdkv2Meta resolves the SDKv2 provider metadata into the two interfaces this resource needs.
-// The call is deferred until the request rather than made in Configure, because the mux server
-// configures the SDKv2 provider independently.
-func (r *StorageClassV1) sdkv2Meta() (kubernetes.KubeClientsets, kubernetes.MetadataFilters, diag.Diagnostics) {
-	meta := r.SDKv2Meta()
-	clients := meta.(kubernetes.KubeClientsets)
-	filters := meta.(kubernetes.MetadataFilters)
-	return clients, filters, nil
-}
-
-// populateMetadataFromResponse overwrites only server-assigned metadata fields
-// in the plan from the API response, preserving the plan's user-controlled fields
-// (labels, annotations). Called after Create — not Update (Update uses plan directly
-// plus MetadataPatchOps).
-//
-// Takes the model by pointer so that field assignments land in the caller's model.
-// A value receiver would silently discard assignments to non-slice fields.
-func populateMetadataFromResponse(plan *StorageClassModel, obj metav1.ObjectMeta) {
-	if len(plan.Metadata) == 0 {
-		return
-	}
-	plan.Metadata[0].MetadataBase.Name = types.StringValue(obj.Name)
-	plan.Metadata[0].MetadataBase.UID = types.StringValue(string(obj.UID))
-	plan.Metadata[0].MetadataBase.ResourceVersion = types.StringValue(obj.ResourceVersion)
-	plan.Metadata[0].MetadataBase.Generation = types.Int64Value(obj.Generation)
+	// Read fetches the object and populates state and identity.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), name)...)
 }
 
 // setComputedFields populates all Computed fields from the Kubernetes API
@@ -419,13 +335,4 @@ func setComputedFields(ctx context.Context, m *StorageClassModel, out *storagev1
 		m.AllowedTopologies = nil
 	}
 	// else: user omitted allowed_topologies — leave nil.
-}
-
-// storageClassIdentity returns the identity model for a given StorageClass name.
-func storageClassIdentity(name string) common.ResourceIdentity {
-	return common.ResourceIdentity{
-		APIVersion: types.StringValue(storageClassAPIVersion),
-		Kind:       types.StringValue(storageClassKind),
-		Name:       types.StringValue(name),
-	}
 }

@@ -37,3 +37,27 @@ type MatchLabelExpressionModel struct {
 	Key    types.String `tfsdk:"key"`
 	Values types.Set    `tfsdk:"values"`
 }
+
+// sdkv2StorageClassStateV0 is kubernetes_storage_class state as SDKv2 stores it at schema
+// version 0. It is frozen: it describes stored JSON, not this resource's schema.
+// SDKv2 writes a TypeSet as a plain JSON array, so element order is not meaningful.
+type sdkv2StorageClassStateV0 struct {
+	ID                   string                   `json:"id"`
+	Metadata             []common.SDKv2MetadataV0 `json:"metadata"`
+	StorageProvisioner   string                   `json:"storage_provisioner"`
+	Parameters           map[string]string        `json:"parameters"`
+	ReclaimPolicy        string                   `json:"reclaim_policy"`
+	VolumeBindingMode    string                   `json:"volume_binding_mode"`
+	AllowVolumeExpansion bool                     `json:"allow_volume_expansion"`
+	MountOptions         []string                 `json:"mount_options"`
+	AllowedTopologies    []sdkv2AllowedTopologyV0 `json:"allowed_topologies"`
+}
+
+type sdkv2AllowedTopologyV0 struct {
+	MatchLabelExpressions []sdkv2MatchLabelExpressionV0 `json:"match_label_expressions"`
+}
+
+type sdkv2MatchLabelExpressionV0 struct {
+	Key    string   `json:"key"`
+	Values []string `json:"values"`
+}

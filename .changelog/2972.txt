@@ -1,11 +1,15 @@
-```release-note:enhancement
-`resource/kubernetes_storage_class_v1`: Migrated resource to Terraform Plugin Framework. Users of the deprecated `kubernetes_storage_class` resource type can migrate to `kubernetes_storage_class_v1` using a `moved` block with no state drift. Changes to `reclaim_policy` now correctly force replacement to align with Kubernetes API immutability.
+```release-note:note
+`resource/kubernetes_storage_class_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. After upgrading, explicitly empty `labels`, `annotations`, `parameters` or `mount_options` may show a one-time in-place update from `null` to an empty value. A first plan with `-refresh=false` may also normalize an unset `generate_name` from `""` to `null` for a storage class configured with `name`. Neither change replaces the storage class. `moved` blocks from the deprecated `kubernetes_storage_class` resource are supported with Terraform 1.8 or later. Import by resource identity is new and requires Terraform 1.12 or later. See the Plugin Framework upgrade guide for details.
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_storage_class_v1`: `null` is no longer accepted as a value in `metadata.labels` or `metadata.annotations`. Earlier versions silently dropped such entries; they are now rejected during plan. Remove the key or give it a string value.
+`resource/kubernetes_storage_class_v1`: Changing `reclaim_policy` now forces replacement of the storage class, because Kubernetes does not allow it to change on an existing object. Earlier versions planned an in-place update that was never sent to Kubernetes, so the same change appeared again on every plan.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_storage_class_v1`: `null` is no longer accepted as a value in `metadata.labels`, `metadata.annotations` or `parameters`. Earlier versions accepted it and silently dropped the entry, or failed during apply. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported.
 ```
 
 ```release-note:bug
-`resource/kubernetes_storage_class_v1`: Changes to `allowed_topologies` are now applied in place instead of forcing replacement. Previously, removing the block was planned but never sent to the API.
+`resource/kubernetes_storage_class_v1`: Changes to `allowed_topologies` are now applied in place instead of replacing the storage class.
 ```

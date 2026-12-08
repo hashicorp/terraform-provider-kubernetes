@@ -21,8 +21,9 @@ type LimitRangeSpecModel struct {
 }
 
 // LimitRangeItemModel matches one element of the spec.limit list block.
-// All resource-quantity maps use types.Map so the Framework can carry unknown values
-// on Optional+Computed attributes (default_request).
+// The resource-quantity maps are types.Map of common.QuantityType, so the Framework can
+// carry unknown values on Optional+Computed attributes (default_request) and compare
+// quantities semantically.
 type LimitRangeItemModel struct {
 	Default              types.Map    `tfsdk:"default"`
 	DefaultRequest       types.Map    `tfsdk:"default_request"`

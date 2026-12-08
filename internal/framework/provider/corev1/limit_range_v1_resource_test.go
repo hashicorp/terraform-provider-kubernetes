@@ -6,6 +6,7 @@ package corev1_test
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -323,13 +324,12 @@ func TestAccKubernetesLimitRangeV1_identityImport(t *testing.T) {
 // ── write-back regressions (live-cluster findings) ───────────────────────────
 
 // The API server canonicalises quantities ("1000m" -> "1", "1024Mi" -> "1Gi"). The
-// planned value must survive Create (otherwise Terraform rejects the apply as an
-// inconsistent result). Refresh then reports the canonical form, which is the same
-// perpetual diff SDKv2 produced; making Read quantity-aware would be a separate,
-// approved behaviour change, so this test pins parity with ExpectNonEmptyPlan.
+// quantity type's semantic equality keeps the configured spelling in state, so the plan
+// after a refresh is empty. SDKv2 planned an update here on every plan.
 func TestAccKubernetesLimitRangeV1_nonCanonicalQuantities(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_nonCanonical(name)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -337,7 +337,7 @@ func TestAccKubernetesLimitRangeV1_nonCanonicalQuantities(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesLimitRangeV1Config_nonCanonical(name),
+				Config: config,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesLimitRangeV1Exists(limitRangeResourceName, &conf),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.cpu", "1000m"),
@@ -345,17 +345,75 @@ func TestAccKubernetesLimitRangeV1_nonCanonicalQuantities(t *testing.T) {
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.cpu", "1000m"),
 					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.memory", "1024Mi"),
 				),
-				ExpectNonEmptyPlan: true,
 			},
 			{
-				// The follow-up plan must be an in-place update, never a replacement.
-				Config: testAccKubernetesLimitRangeV1Config_nonCanonical(name),
+				// A refreshing plan: Read gets "1" and "1Gi" back and keeps the spelling.
+				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(limitRangeResourceName, plancheck.ResourceActionUpdate),
-					},
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				ExpectNonEmptyPlan: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.default.cpu", "1000m"),
+					resource.TestCheckResourceAttr(limitRangeResourceName, "spec.0.limit.0.max.memory", "1024Mi"),
+				),
+			},
+			{
+				ResourceName:      limitRangeResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+				// Import has no prior state to keep the spelling from, so it stores the
+				// API's canonical form.
+				ImportStateVerifyIgnore: []string{
+					"spec.0.limit.0.default.%", "spec.0.limit.0.default.cpu", "spec.0.limit.0.default.memory",
+					"spec.0.limit.0.max.%", "spec.0.limit.0.max.cpu", "spec.0.limit.0.max.memory",
+				},
+			},
+		},
+	})
+}
+
+// A null value inside a limit map is rejected at plan time, as null label and annotation
+// values are. SDKv2 dropped the entry; the framework would otherwise fail at apply with a
+// Value Conversion Error after creating nothing.
+func TestAccKubernetesLimitRangeV1_nullSpecMapValue(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	nullDefaultConfig := testAccKubernetesLimitRangeV1Config_nullDefaultValue(name)
+	nullMinConfig := testAccKubernetesLimitRangeV1Config_nullMinValue(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      nullDefaultConfig,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value.*default\["cpu"\].*quantity`),
+			},
+			{
+				Config:      nullMinConfig,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value.*min\["cpu"\].*quantity`),
+			},
+		},
+	})
+}
+
+// A quantity that does not parse is rejected at plan time, as SDKv2's validateResourceList
+// did.
+func TestAccKubernetesLimitRangeV1_invalidQuantity(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
+	config := testAccKubernetesLimitRangeV1Config_invalidQuantity(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesLimitRangeV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value.*max\["cpu"\]`),
 			},
 		},
 	})
@@ -1028,6 +1086,86 @@ resource "kubernetes_limit_range_v1" "test" {
       type = "Container"
       default = {
         cpu = "200m"
+      }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_nullDefaultValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Container"
+
+      default = {
+        cpu    = null
+        memory = "256Mi"
+      }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_nullMinValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Container"
+
+      min = {
+        cpu    = null
+        memory = "64Mi"
+      }
+    }
+  }
+}
+`, name)
+}
+
+func testAccKubernetesLimitRangeV1Config_invalidQuantity(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_limit_range_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata.0.name
+  }
+
+  spec {
+    limit {
+      type = "Container"
+
+      max = {
+        cpu = "lots"
       }
     }
   }

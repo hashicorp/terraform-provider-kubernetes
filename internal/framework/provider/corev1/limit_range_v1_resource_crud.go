@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -340,29 +341,29 @@ func expandLimitRangeSpec(ctx context.Context, spec []LimitRangeSpecModel, isNew
 					return out, diags
 				}
 			} else {
-				rl, d := expandResourceMap(ctx, l.DefaultRequest)
+				rl, d := expandResourceMap(l.DefaultRequest)
 				diags.Append(d...)
 				item.DefaultRequest = rl
 			}
 		}
 
 		if !l.Default.IsNull() && !l.Default.IsUnknown() {
-			rl, d := expandResourceMap(ctx, l.Default)
+			rl, d := expandResourceMap(l.Default)
 			diags.Append(d...)
 			item.Default = rl
 		}
 		if !l.Max.IsNull() && !l.Max.IsUnknown() {
-			rl, d := expandResourceMap(ctx, l.Max)
+			rl, d := expandResourceMap(l.Max)
 			diags.Append(d...)
 			item.Max = rl
 		}
 		if !l.MaxLimitRequestRatio.IsNull() && !l.MaxLimitRequestRatio.IsUnknown() {
-			rl, d := expandResourceMap(ctx, l.MaxLimitRequestRatio)
+			rl, d := expandResourceMap(l.MaxLimitRequestRatio)
 			diags.Append(d...)
 			item.MaxLimitRequestRatio = rl
 		}
 		if !l.Min.IsNull() && !l.Min.IsUnknown() {
-			rl, d := expandResourceMap(ctx, l.Min)
+			rl, d := expandResourceMap(l.Min)
 			diags.Append(d...)
 			item.Min = rl
 		}
@@ -395,7 +396,7 @@ func mergePlannedLimitRangeSpec(planned, fromAPI []LimitRangeSpecModel) []LimitR
 			if !limits[i].DefaultRequest.IsUnknown() {
 				continue
 			}
-			limits[i].DefaultRequest = types.MapNull(types.StringType)
+			limits[i].DefaultRequest = types.MapNull(common.QuantityType{})
 			if si < len(fromAPI) && i < len(fromAPI[si].Limit) {
 				limits[i].DefaultRequest = fromAPI[si].Limit[i].DefaultRequest
 			}
@@ -405,23 +406,24 @@ func mergePlannedLimitRangeSpec(planned, fromAPI []LimitRangeSpecModel) []LimitR
 	return out
 }
 
-// expandResourceMap converts a types.Map of quantity strings into a corev1.ResourceList.
-func expandResourceMap(ctx context.Context, m types.Map) (corev1.ResourceList, diag.Diagnostics) {
+// expandResourceMap converts a types.Map of quantities into a corev1.ResourceList.
+func expandResourceMap(m types.Map) (corev1.ResourceList, diag.Diagnostics) {
 	var diags diag.Diagnostics
-	raw := make(map[string]string, len(m.Elements()))
-	diags.Append(m.ElementsAs(ctx, &raw, false)...)
-	if diags.HasError() {
-		return nil, diags
-	}
-	out := make(corev1.ResourceList, len(raw))
-	for k, v := range raw {
-		q, err := k8sresource.ParseQuantity(v)
-		if err != nil {
+	out := make(corev1.ResourceList, len(m.Elements()))
+	for k, v := range m.Elements() {
+		q, ok := v.(common.QuantityValue)
+		if !ok {
 			diags.AddError("Invalid resource quantity",
-				fmt.Sprintf("Could not parse %q = %q: %s", k, v, err))
+				fmt.Sprintf("Unexpected value type %T for %q. This is a bug in the provider.", v, k))
 			return nil, diags
 		}
-		out[corev1.ResourceName(k)] = q
+		parsed, err := k8sresource.ParseQuantity(q.ValueString())
+		if err != nil {
+			diags.AddError("Invalid resource quantity",
+				fmt.Sprintf("Could not parse %q = %q: %s", k, q.ValueString(), err))
+			return nil, diags
+		}
+		out[corev1.ResourceName(k)] = parsed
 	}
 	return out, diags
 }
@@ -467,21 +469,28 @@ func flattenLimitRangeSpec(ctx context.Context, in corev1.LimitRangeSpec, prior 
 	return []LimitRangeSpecModel{{Limit: items}}, diags
 }
 
-// flattenResourceList converts a corev1.ResourceList to a types.Map of quantity strings.
+// flattenResourceList converts a corev1.ResourceList to a types.Map of quantities.
 // A nil/empty ResourceList returns a null map if prior state was null or empty, preserving
 // SDKv2's behaviour, while retaining an empty map if prior state had an explicit empty map ({}).
+// A quantity equivalent to the prior one keeps the prior spelling ("1000m" for the API's "1").
 func flattenResourceList(ctx context.Context, l corev1.ResourceList, prior types.Map) (types.Map, diag.Diagnostics) {
 	if len(l) == 0 {
 		if !prior.IsNull() && !prior.IsUnknown() && len(prior.Elements()) == 0 {
-			return types.MapValueFrom(ctx, types.StringType, map[string]string{})
+			return types.MapValueMust(common.QuantityType{}, map[string]attr.Value{}), nil
 		}
-		return types.MapNull(types.StringType), nil
+		return types.MapNull(common.QuantityType{}), nil
 	}
-	m := make(map[string]string, len(l))
+	elems := make(map[string]attr.Value, len(l))
 	for k, v := range l {
-		m[string(k)] = v.String()
+		value := common.NewQuantityValue(v.String())
+		if old, ok := prior.Elements()[string(k)].(common.QuantityValue); ok {
+			if equal, _ := old.StringSemanticEquals(ctx, value); equal {
+				value = old
+			}
+		}
+		elems[string(k)] = value
 	}
-	return types.MapValueFrom(ctx, types.StringType, m)
+	return types.MapValue(common.QuantityType{}, elems)
 }
 
 // specPatchOps produces a JSON Patch replace operation when the spec has changed.

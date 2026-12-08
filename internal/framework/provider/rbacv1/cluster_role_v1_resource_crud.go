@@ -154,9 +154,11 @@ func (r *ClusterRoleV1) Read(ctx context.Context, req resource.ReadRequest, resp
 	tflog.Info(ctx, "Reading ClusterRole", map[string]any{"name": name})
 	out, err := conn.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		// Terraform before 1.12 does not send identity on refresh, but the framework
-		// still requires it when Read removes a missing resource.
-		if resp.Identity.Raw.IsNull() {
+		// The framework requires an identity when Read removes a missing resource.
+		// Terraform before 1.12 sends none, and state upgraded from a provider without
+		// identity (before 2.38.0) carries one whose fields are all null, which IsNull()
+		// does not catch. IsFullyNull() covers both.
+		if resp.Identity.Raw.IsFullyNull() {
 			resp.Diagnostics.Append(resp.Identity.Set(ctx, r.identity(name))...)
 			if resp.Diagnostics.HasError() {
 				return

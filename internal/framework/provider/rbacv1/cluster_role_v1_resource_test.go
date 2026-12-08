@@ -738,6 +738,45 @@ func TestAccClusterRole_disappears(t *testing.T) {
 	})
 }
 
+// TestAccClusterRole_disappearsAfterUpgrade upgrades state written before resource
+// identity existed (2.37.1; the state holds an identity whose fields are all null),
+// deletes the ClusterRole outside Terraform, and expects the next plan to recreate it.
+// Read must set the identity before removing the resource, or the plan fails with
+// "Missing Resource Identity After Read".
+func TestAccClusterRole_disappearsAfterUpgrade(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccClusterRoleConfig_basic(name)
+
+	resource.Test(t, resource.TestCase{
+		CheckDestroy: testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: roleExternalProvider(rolePreIdentityProviderVersion),
+				Config:            config,
+			},
+			{
+				PreConfig: func() {
+					conn, err := testAccClusterRoleClient()
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = conn.RbacV1().ClusterRoles().Delete(context.Background(), name, metav1.DeleteOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+				},
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionCreate),
+					},
+				},
+			},
+		},
+	})
+}
+
 // TestAccClusterRole_ruleValidation checks plan-time validation of the rule attributes.
 // SDKv2 required at least one api_groups item when it was set, and let every other
 // attribute be empty. Null elements are rejected, as they are by SDKv2 and every released

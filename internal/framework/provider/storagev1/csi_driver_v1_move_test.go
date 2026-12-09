@@ -79,7 +79,7 @@ func testAccCSIDriverV1MoveFrom(t *testing.T, sdkv2Version, config string, sdkv2
 					PreApply:             []plancheck.PlanCheck{firstPlan},
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				ConfigStateChecks: csiDriverIdentityChecks(),
+				ConfigStateChecks: csiDriverUpgradedStateChecks(),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckCSIDriverV1Exists(csiDriverResourceName, &after),
 					testAccCheckCSIDriverV1Recreated(&before, &after, false),
@@ -148,10 +148,12 @@ func TestCSIDriverV1MoveState(t *testing.T) {
 	r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
 	mover := r.MoveState(ctx)[0].StateMover
 
-	// As kubernetes_csi_driver writes it: generate_name "" when unset, maps null or {}.
+	// As kubernetes_csi_driver writes it: generate_name "" when unset, maps null or {}, and no
+	// fs_group_policy, which the SDKv2 schema never had. The move leaves it null for Read.
 	source := `{"id":"driver","metadata":[{"annotations":null,"generate_name":"","generation":0,"labels":{"app":"x"},"name":"driver","resource_version":"7","uid":"uid-1"}],` +
 		`"spec":[{"attach_required":true,"pod_info_on_mount":false,"volume_lifecycle_modes":["Persistent"]}]}`
 	moved := strings.Replace(source, `"generate_name":""`, `"generate_name":null`, 1)
+	moved = strings.Replace(moved, `"attach_required":true,`, `"attach_required":true,"fs_group_policy":null,`, 1)
 
 	for _, tc := range []struct {
 		name                  string

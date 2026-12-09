@@ -70,6 +70,23 @@ func (r *CSIDriverV1) Schema(ctx context.Context, req resource.SchemaRequest, re
 								)),
 							},
 						},
+						// Computed rather than defaulted: the API fills in ReadWriteOnceWithFSType,
+						// and state should follow what the cluster stores.
+						"fs_group_policy": schema.StringAttribute{
+							Description: "Defines if the underlying volume supports changing ownership and permission of the volume before being mounted. One of `ReadWriteOnceWithFSType`, `File` or `None`. Defaults to `ReadWriteOnceWithFSType`. Removing it from the configuration keeps the current value. Can be changed in place from Kubernetes 1.29; earlier versions reject changes.",
+							Optional:    true,
+							Computed:    true,
+							PlanModifiers: []planmodifier.String{
+								stringplanmodifier.UseStateForUnknown(),
+							},
+							Validators: []validator.String{
+								stringvalidator.OneOf(
+									string(storagev1api.ReadWriteOnceWithFSTypeFSGroupPolicy),
+									string(storagev1api.FileFSGroupPolicy),
+									string(storagev1api.NoneFSGroupPolicy),
+								),
+							},
+						},
 					},
 				},
 			},

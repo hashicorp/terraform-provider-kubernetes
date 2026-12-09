@@ -21,7 +21,7 @@ import (
 
 // csiDriverSDKv2ProviderVersion is the last release that served kubernetes_csi_driver_v1
 // from SDKv2.
-const csiDriverSDKv2ProviderVersion = "3.5.0"
+const csiDriverSDKv2ProviderVersion = "3.6.0"
 
 // csiDriverPreIdentityProviderVersion predates resource identity (2.38.0). The CSI driver
 // never had an identity under SDKv2, so state from every release reaches UpgradeIdentity;
@@ -34,14 +34,18 @@ func testAccSDKv2Provider(version string) map[string]resource.ExternalProvider {
 	}
 }
 
-// csiDriverIdentityChecks asserts the identity this build writes, comparing the name with
-// state so it also works for a server-generated name.
-func csiDriverIdentityChecks() []statecheck.StateCheck {
+// csiDriverUpgradedStateChecks asserts what this build adds to state the SDKv2 provider
+// wrote: the identity, with the name compared against state so a server-generated name
+// works, and fs_group_policy, which old state lacks and Read must fill in from the API.
+func csiDriverUpgradedStateChecks() []statecheck.StateCheck {
 	return []statecheck.StateCheck{
 		statecheck.ExpectIdentityValue(csiDriverResourceName, tfjsonpath.New("kind"), knownvalue.StringExact("CSIDriver")),
 		statecheck.ExpectIdentityValue(csiDriverResourceName, tfjsonpath.New("api_version"), knownvalue.StringExact("storage.k8s.io/v1")),
 		statecheck.ExpectIdentityValueMatchesStateAtPath(csiDriverResourceName,
 			tfjsonpath.New("name"), tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("name")),
+		statecheck.ExpectKnownValue(csiDriverResourceName,
+			tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("fs_group_policy"),
+			knownvalue.StringExact("ReadWriteOnceWithFSType")),
 	}
 }
 
@@ -79,7 +83,7 @@ func testAccCSIDriverV1UpgradeFrom(t *testing.T, sdkv2Version, config string, sd
 					PreApply:             []plancheck.PlanCheck{firstPlan},
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				ConfigStateChecks: csiDriverIdentityChecks(),
+				ConfigStateChecks: csiDriverUpgradedStateChecks(),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckCSIDriverV1Exists(csiDriverResourceName, &after),
 					testAccCheckCSIDriverV1Recreated(&before, &after, false),
@@ -124,6 +128,41 @@ func TestAccCSIDriverV1_UpgradeFromSDKV2_emptyMaps(t *testing.T) {
 	testAccCSIDriverV1UpgradeFrom(t, csiDriverSDKv2ProviderVersion,
 		testAccCSIDriverV1Config_emptyMaps(acctest.RandomWithPrefix(csiDriverNamePrefix)),
 		false, plancheck.ExpectResourceAction(csiDriverResourceName, plancheck.ResourceActionUpdate))
+}
+
+// State written by SDKv2 has no identity for this type. When the driver is then deleted
+// outside Terraform, Read must still set one before removing the resource, or the framework
+// fails every plan with "Missing Resource Identity After Read" instead of planning a create.
+func TestAccCSIDriverV1_UpgradeFromSDKV2_disappears(t *testing.T) {
+	var driver storagev1api.CSIDriver
+	name := acctest.RandomWithPrefix(csiDriverNamePrefix)
+	config := testAccCSIDriverV1Config_basic(name, true)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckCSIDriverV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: testAccSDKv2Provider(csiDriverSDKv2ProviderVersion),
+				Config:            config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckCSIDriverV1Exists(csiDriverResourceName, &driver),
+					testAccDeleteCSIDriverV1(name),
+				),
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(csiDriverResourceName, plancheck.ResourceActionCreate),
+					},
+				},
+				Check: testAccCheckCSIDriverV1Exists(csiDriverResourceName, &driver),
+			},
+		},
+	})
 }
 
 // The pre-identity tests cover state with no identity at all. Without UpgradeIdentity

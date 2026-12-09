@@ -64,7 +64,28 @@ func (r *CSIDriverV1) Configure(_ context.Context, req resource.ConfigureRequest
 
 // ImportState implements [resource.ResourceWithImportState].
 func (r *CSIDriverV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("id"), path.Root("name"), req, resp)
+	name := req.ID
+	if name == "" {
+		var identityData common.ResourceIdentity
+		resp.Diagnostics.Append(req.Identity.Get(ctx, &identityData)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if identityData.Kind.ValueString() != csiDriverKind || identityData.APIVersion.ValueString() != csiDriverAPIVersion {
+			resp.Diagnostics.AddError("invalid identity import",
+				fmt.Sprintf("Expected kind %q and api_version %q, got kind %q and api_version %q.",
+					csiDriverKind, csiDriverAPIVersion, identityData.Kind.ValueString(), identityData.APIVersion.ValueString()))
+			return
+		}
+		name = identityData.Name.ValueString()
+		if name == "" {
+			resp.Diagnostics.AddError("invalid identity import", "Identity attribute \"name\" must not be empty.")
+			return
+		}
+	}
+
+	// Read fetches the object and populates state and identity.
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), name)...)
 }
 
 // UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity].
@@ -94,32 +115,6 @@ const (
 	// fork such as nothashicorp/kubernetes from matching.
 	sdkv2ProviderAddressSuffix = "/hashicorp/kubernetes"
 )
-
-// sdkv2CSIDriverStateV0 is kubernetes_csi_driver state as SDKv2 stores it at schema
-// version 0. It describes stored JSON rather than this resource's schema, so it must not
-// follow schema changes. SDKv2 writes "" and false for unset primitives; maps stay Go
-// maps because SDKv2 does distinguish a null map from an empty one.
-type sdkv2CSIDriverStateV0 struct {
-	ID       string                     `json:"id"`
-	Metadata []sdkv2CSIDriverMetadataV0 `json:"metadata"`
-	Spec     []sdkv2CSIDriverSpecV0     `json:"spec"`
-}
-
-type sdkv2CSIDriverMetadataV0 struct {
-	Annotations     map[string]string `json:"annotations"`
-	GenerateName    string            `json:"generate_name"`
-	Generation      int64             `json:"generation"`
-	Labels          map[string]string `json:"labels"`
-	Name            string            `json:"name"`
-	ResourceVersion string            `json:"resource_version"`
-	UID             string            `json:"uid"`
-}
-
-type sdkv2CSIDriverSpecV0 struct {
-	AttachRequired       *bool    `json:"attach_required"`
-	PodInfoOnMount       bool     `json:"pod_info_on_mount"`
-	VolumeLifecycleModes []string `json:"volume_lifecycle_modes"`
-}
 
 // MoveState implements [resource.ResourceWithMoveState] for
 //
@@ -212,6 +207,8 @@ func csiDriverStateFromSDKv2(ctx context.Context, source sdkv2CSIDriverStateV0) 
 			AttachRequired:       types.BoolPointerValue(sourceSpec.AttachRequired),
 			PodInfoOnMount:       types.BoolValue(sourceSpec.PodInfoOnMount),
 			VolumeLifecycleModes: modes,
+			// The SDKv2 schema never had this field; Read fills it in after the move.
+			FSGroupPolicy: types.StringNull(),
 		})
 	}
 

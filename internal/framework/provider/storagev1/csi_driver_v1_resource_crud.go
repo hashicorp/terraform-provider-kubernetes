@@ -57,7 +57,7 @@ func (r *CSIDriverV1) Create(ctx context.Context, req resource.CreateRequest, re
 
 	plan.ID = types.StringValue(out.Name)
 	common.PopulateMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
-	resp.Diagnostics.Append(setDefaultedVolumeLifecycleModes(ctx, plan.Spec, out.Spec)...)
+	resp.Diagnostics.Append(resolveComputedSpecValues(ctx, plan.Spec, out.Spec)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, csiDriverIdentity(out.Name))...)
 }
@@ -81,6 +81,15 @@ func (r *CSIDriverV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			tflog.Info(ctx, "CSIDriver no longer exists, removing from state", map[string]any{"name": name})
+			// The framework rejects a Read that leaves identity fully null, even one removing
+			// the resource. That is the case for state written by SDKv2, which never stored an
+			// identity for this type, and for Terraform before 1.12, which sends none.
+			if resp.Identity.Raw.IsFullyNull() {
+				resp.Diagnostics.Append(resp.Identity.Set(ctx, csiDriverIdentity(name))...)
+				if resp.Diagnostics.HasError() {
+					return
+				}
+			}
 			resp.State.RemoveResource(ctx)
 			return
 		}
@@ -150,7 +159,7 @@ func (r *CSIDriverV1) Update(ctx context.Context, req resource.UpdateRequest, re
 	}
 
 	common.PopulateMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
-	resp.Diagnostics.Append(setDefaultedVolumeLifecycleModes(ctx, plan.Spec, out.Spec)...)
+	resp.Diagnostics.Append(resolveComputedSpecValues(ctx, plan.Spec, out.Spec)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, csiDriverIdentity(out.Name))...)
 }
@@ -214,11 +223,16 @@ func expandCSIDriverV1Spec(ctx context.Context, in []CSIDriverV1SpecModel) (stor
 		return storagev1api.CSIDriverSpec{}, nil
 	}
 	modes, diags := expandVolumeLifecycleModes(ctx, in[0].VolumeLifecycleModes)
-	return storagev1api.CSIDriverSpec{
+	spec := storagev1api.CSIDriverSpec{
 		AttachRequired:       in[0].AttachRequired.ValueBoolPointer(),
 		PodInfoOnMount:       in[0].PodInfoOnMount.ValueBoolPointer(),
 		VolumeLifecycleModes: modes,
-	}, diags
+	}
+	// Null or unknown leaves the field unset, so the API applies its default.
+	if policy := in[0].FSGroupPolicy; !policy.IsNull() && !policy.IsUnknown() {
+		spec.FSGroupPolicy = ptr.To(storagev1api.FSGroupPolicy(policy.ValueString()))
+	}
+	return spec, diags
 }
 
 // expandVolumeLifecycleModes returns nil for an omitted list, leaving the API to apply its default.
@@ -243,21 +257,32 @@ func flattenCSIDriverV1Spec(ctx context.Context, in storagev1api.CSIDriverSpec) 
 		modes = append(modes, string(mode))
 	}
 	modeList, diags := types.ListValueFrom(ctx, types.StringType, modes)
+	fsGroupPolicy := types.StringNull()
+	if in.FSGroupPolicy != nil {
+		fsGroupPolicy = types.StringValue(string(*in.FSGroupPolicy))
+	}
 	return []CSIDriverV1SpecModel{{
 		AttachRequired:       types.BoolPointerValue(in.AttachRequired),
 		PodInfoOnMount:       types.BoolValue(ptr.Deref(in.PodInfoOnMount, false)),
 		VolumeLifecycleModes: modeList,
+		FSGroupPolicy:        fsGroupPolicy,
 	}}, diags
 }
 
-// setDefaultedVolumeLifecycleModes resolves volume_lifecycle_modes when the config omitted
-// it: the plan holds unknown, and state after apply must hold the value the API defaulted.
-func setDefaultedVolumeLifecycleModes(ctx context.Context, spec []CSIDriverV1SpecModel, out storagev1api.CSIDriverSpec) diag.Diagnostics {
-	if len(spec) == 0 || !spec[0].VolumeLifecycleModes.IsUnknown() {
+// resolveComputedSpecValues fills in the computed spec attributes the configuration
+// omitted: the plan holds unknown for them, and state after apply must hold the values
+// the API defaulted.
+func resolveComputedSpecValues(ctx context.Context, spec []CSIDriverV1SpecModel, out storagev1api.CSIDriverSpec) diag.Diagnostics {
+	if len(spec) == 0 {
 		return nil
 	}
 	flattened, diags := flattenCSIDriverV1Spec(ctx, out)
-	spec[0].VolumeLifecycleModes = flattened[0].VolumeLifecycleModes
+	if spec[0].VolumeLifecycleModes.IsUnknown() {
+		spec[0].VolumeLifecycleModes = flattened[0].VolumeLifecycleModes
+	}
+	if spec[0].FSGroupPolicy.IsUnknown() {
+		spec[0].FSGroupPolicy = flattened[0].FSGroupPolicy
+	}
 	return diags
 }
 
@@ -278,6 +303,14 @@ func csiDriverV1SpecPatchOps(ctx context.Context, state, plan []CSIDriverV1SpecM
 		ops = append(ops, &kubernetes.ReplaceOperation{
 			Path:  "/spec/podInfoOnMount",
 			Value: plan[0].PodInfoOnMount.ValueBool(),
+		})
+	}
+
+	policy := plan[0].FSGroupPolicy
+	if !policy.IsNull() && !policy.IsUnknown() && !policy.Equal(prior.FSGroupPolicy) {
+		ops = append(ops, &kubernetes.ReplaceOperation{
+			Path:  "/spec/fsGroupPolicy",
+			Value: policy.ValueString(),
 		})
 	}
 

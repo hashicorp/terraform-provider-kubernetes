@@ -51,6 +51,7 @@ func TestAccCSIDriverV1_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.pod_info_on_mount", "false"),
 					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.volume_lifecycle_modes.#", "1"),
 					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.volume_lifecycle_modes.0", "Persistent"),
+					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.fs_group_policy", "ReadWriteOnceWithFSType"),
 				),
 			},
 			testAccCSIDriverV1ImportStep(),
@@ -177,8 +178,9 @@ func TestAccCSIDriverV1_attachRequiredForcesReplacement(t *testing.T) {
 	})
 }
 
-// pod_info_on_mount and volume_lifecycle_modes omitted: state holds the API's defaults and
-// the plan stays empty. SDKv2 planned to remove the defaulted modes on every run.
+// pod_info_on_mount, volume_lifecycle_modes and fs_group_policy omitted: state holds the
+// API's defaults and the plan stays empty. SDKv2 planned to remove the defaulted modes on
+// every run.
 func TestAccCSIDriverV1_apiDefaults(t *testing.T) {
 	name := acctest.RandomWithPrefix(csiDriverNamePrefix)
 
@@ -193,9 +195,61 @@ func TestAccCSIDriverV1_apiDefaults(t *testing.T) {
 					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.pod_info_on_mount", "false"),
 					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.volume_lifecycle_modes.#", "1"),
 					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.volume_lifecycle_modes.0", "Persistent"),
+					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.fs_group_policy", "ReadWriteOnceWithFSType"),
 				),
 			},
 			testAccCSIDriverV1ImportStep(),
+		},
+	})
+}
+
+// fs_group_policy set at create, then changed in place. Removing it from the configuration
+// keeps the value, because the attribute is computed.
+func TestAccCSIDriverV1_fsGroupPolicy(t *testing.T) {
+	var created, updated storagev1api.CSIDriver
+	name := acctest.RandomWithPrefix(csiDriverNamePrefix)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			if !testAccClusterVersionAtLeast(t, "1.29.0") {
+				t.Skip("spec.fsGroupPolicy is immutable before Kubernetes 1.29")
+			}
+		},
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCSIDriverV1Config_fsGroupPolicy(name, `fs_group_policy = "File"`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckCSIDriverV1Exists(csiDriverResourceName, &created),
+					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.fs_group_policy", "File"),
+					testAccCheckCSIDriverV1LiveFSGroupPolicy(&created, storagev1api.FileFSGroupPolicy),
+				),
+			},
+			testAccCSIDriverV1ImportStep(),
+			{
+				Config: testAccCSIDriverV1Config_fsGroupPolicy(name, `fs_group_policy = "None"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(csiDriverResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckCSIDriverV1Exists(csiDriverResourceName, &updated),
+					testAccCheckCSIDriverV1Recreated(&created, &updated, false),
+					resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.fs_group_policy", "None"),
+					testAccCheckCSIDriverV1LiveFSGroupPolicy(&updated, storagev1api.NoneFSGroupPolicy),
+				),
+			},
+			testAccCSIDriverV1ImportStep(),
+			{
+				Config: testAccCSIDriverV1Config_fsGroupPolicy(name, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr(csiDriverResourceName, "spec.0.fs_group_policy", "None"),
+			},
 		},
 	})
 }
@@ -283,6 +337,53 @@ func TestAccCSIDriverV1_identity(t *testing.T) {
 			},
 		},
 	})
+}
+
+// An identity import must name a CSIDriver: a wrong kind or api_version, or an empty name,
+// is rejected instead of importing the driver with that name.
+func TestAccCSIDriverV1_importInvalidIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		apiVersion string
+		emptyName  bool
+		wantError  string
+	}{
+		{name: "wrongKind", kind: "Pod", apiVersion: "storage.k8s.io/v1", wantError: "invalid identity import"},
+		{name: "wrongAPIVersion", kind: "CSIDriver", apiVersion: "v1", wantError: "invalid identity import"},
+		{name: "emptyName", kind: "CSIDriver", apiVersion: "storage.k8s.io/v1", emptyName: true, wantError: `Identity attribute "name" must not be empty`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := acctest.RandomWithPrefix(csiDriverNamePrefix)
+			importName := name
+			if tc.emptyName {
+				importName = ""
+			}
+			config := testAccCSIDriverV1Config_identityImport(name, importName, tc.kind, tc.apiVersion)
+
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				CheckDestroy:             testAccCheckCSIDriverV1Destroy,
+				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+					tfversion.SkipBelow(tfversion.Version1_12_0),
+				},
+				Steps: []resource.TestStep{
+					{
+						Config: testAccCSIDriverV1Config_basic(name, true),
+					},
+					{
+						ResourceName:           csiDriverResourceName,
+						ImportState:            true,
+						ImportStateKind:        resource.ImportBlockWithResourceIdentity,
+						ImportStateConfigExact: true,
+						Config:                 config,
+						ExpectError:            regexp.MustCompile(tc.wantError),
+					},
+				},
+			})
+		})
+	}
 }
 
 // Deleted outside Terraform: Read must drop it from state so the next plan recreates it.
@@ -398,6 +499,20 @@ func TestAccCSIDriverV1_validation(t *testing.T) {
   spec {
     attach_required        = true
     volume_lifecycle_modes = ["persistent"]
+  }
+}
+`,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`value\s+must\s+be\s+one\s+of`),
+			},
+			{
+				Config: `resource "kubernetes_csi_driver_v1" "test" {
+  metadata {
+    name = "tf-acc-test"
+  }
+  spec {
+    attach_required = true
+    fs_group_policy = "file"
   }
 }
 `,
@@ -589,4 +704,48 @@ func testAccCSIDriverV1Config_emptyVolumeLifecycleModes(name string) string {
   }
 }
 `, name)
+}
+
+// testAccCheckCSIDriverV1LiveFSGroupPolicy asserts against the object Kubernetes stored, so
+// a state value the API never received cannot pass.
+func testAccCheckCSIDriverV1LiveFSGroupPolicy(driver *storagev1api.CSIDriver, want storagev1api.FSGroupPolicy) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		if driver.Spec.FSGroupPolicy == nil || *driver.Spec.FSGroupPolicy != want {
+			return fmt.Errorf("CSIDriver %q: live fsGroupPolicy = %v, want %s", driver.Name, driver.Spec.FSGroupPolicy, want)
+		}
+		return nil
+	}
+}
+
+// testAccCSIDriverV1Config_fsGroupPolicy takes the whole fs_group_policy line, so a step can
+// pass "" to remove it. Kept apart from the shared configs, which the migration tests also
+// apply with released providers that do not know the attribute.
+func testAccCSIDriverV1Config_fsGroupPolicy(name, fsGroupPolicyLine string) string {
+	return fmt.Sprintf(`resource "kubernetes_csi_driver_v1" "test" {
+  metadata {
+    name = %q
+  }
+
+  spec {
+    attach_required        = true
+    volume_lifecycle_modes = ["Persistent"]
+    %s
+  }
+}
+`, name, fsGroupPolicyLine)
+}
+
+// testAccCSIDriverV1Config_identityImport is testAccCSIDriverV1Config_basic plus an import
+// block that names the driver by identity, with the identity fields given by the caller.
+func testAccCSIDriverV1Config_identityImport(name, importName, kind, apiVersion string) string {
+	return testAccCSIDriverV1Config_basic(name, true) + fmt.Sprintf(`
+import {
+  to = kubernetes_csi_driver_v1.test
+  identity = {
+    name        = %q
+    kind        = %q
+    api_version = %q
+  }
+}
+`, importName, kind, apiVersion)
 }

@@ -5,3 +5,7 @@
 ```release-note:breaking-change
 `resource/kubernetes_csi_driver_v1`: `null` is no longer accepted as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it and silently dropped the entry. Provide a string value or remove the key.
 ```
+
+```release-note:enhancement
+`resource/kubernetes_csi_driver_v1`: Add `spec.fs_group_policy`. Omitting it keeps the cluster's value (the API defaults to `ReadWriteOnceWithFSType`); changing it in place requires Kubernetes 1.29 or later.
+```

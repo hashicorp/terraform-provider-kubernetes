@@ -29,6 +29,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/policyv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/storagev1"
 )
 
 // Ensure KubernetesProvider satisfies various provider interfaces.
@@ -228,6 +229,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		policyv1.NewPodDisruptionBudgetV1,
 		rbacv1.NewClusterRoleBindingV1,
 		rbacv1.NewRoleBindingV1,
+		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,
 		gatewaynetworkingv1.NewGatewayClass,
 		gatewaynetworkingv1.NewReferenceGrant,

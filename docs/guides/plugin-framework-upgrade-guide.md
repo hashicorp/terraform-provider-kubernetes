@@ -41,6 +41,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_cluster_role_binding_v1` | v3.5.0 | [ClusterRoleBinding resource](#resource-kubernetes_cluster_role_binding_v1) |
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
+| Resource | `kubernetes_config_map_v1` | v3.7.0 | [ConfigMap resource](#resource-kubernetes_config_map_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -224,6 +225,34 @@ moved {
 ```
 
 Moved state shows the same one-time updates for empty maps and `spec {}`. Verify that the plan does not replace the limit range. See the [LimitRange resource reference](../resources/limit_range_v1.md#metadata-and-upgrades) for further details.
+## Resource: kubernetes_config_map_v1
+
+- **Existing state:** Upgrading does not require re-importing objects or manually editing state, including state written by provider 2.36.0 or earlier, before resource identity was introduced.
+- **Empty maps:** For `metadata.labels`, `metadata.annotations`, `data` and `binary_data`, the first plan after upgrading may show a one-time in-place update between `null` and `{}`. SDKv2 stored these maps inconsistently: a newly created Config Map held `null` for a map, while any later refresh saved `{}` for every map that was empty. So an explicitly configured `{}` can show `null` to `{}`, and an omitted map can show `{}` to `null`. Either change only affects Terraform state. It is not a replacement, even when `immutable = true`, and applying it does not modify the Kubernetes object. Expressions that read an omitted map now see `null` rather than `{}`, so make them null-safe, for example `keys(coalesce(kubernetes_config_map_v1.example.binary_data, {}))`.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a Config Map configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the Config Map, even when it is immutable, and applying it does not modify the Kubernetes object.
+- **Immutable Config Maps:** Replacement rules are unchanged. Once `immutable = true` is in state, changing `data`, `binary_data` or `immutable` replaces the Config Map; turning `immutable` on is an in-place update; metadata changes stay in place.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values, for example with `{ for k, v in { team = "a", owner = var.owner } : k => v if v != null }`. Omitting the whole map or setting it to `null` remains supported. A `null` entry in `data` or `binary_data`, such as `key = var.optional` with an unset variable, is still accepted and left out of the Config Map, as in earlier versions. After upgrading, the first plan shows it as a one-time in-place update (`+ "key" = null`) that only records it in Terraform state. Removing such a `key = null` entry from the configuration later also shows a one-time in-place update that does not change the Config Map.
+- **Import:** Import IDs are `namespace/name`, and both parts must be non-empty. With Terraform 1.12 or later, an identity import that omits `namespace` now uses `default`, and the identity must set `kind = "ConfigMap"` and `api_version = "v1"`; earlier versions ignored both. After an import, `labels`, `annotations`, `data` or `binary_data` configured as `{}` show a one-time in-place update from `null` to `{}` that does not change the Config Map. For a Config Map created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Configurations with both name and generate_name
+
+Setting both `metadata.name` and a non-empty `metadata.generate_name` is now rejected during planning. Earlier versions accepted it, and the Kubernetes API used `name` and ignored `generate_name`. For an existing Config Map previously managed with both arguments, remove `name` and keep the original `generate_name`. The current Config Map keeps its name, and a future replacement can receive a new name generated from that prefix.
+
+Removing or changing a stored non-empty `generate_name` replaces the Config Map, so do not remove `generate_name` instead. Review the plan before applying the correction.
+
+### Moving from kubernetes_config_map
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_config_map` resource to `kubernetes_config_map_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_config_map.example
+  to   = kubernetes_config_map_v1.example
+}
+```
+
+Moved state shows the same one-time update for empty maps. Verify that the plan does not replace the Config Map. See the [ConfigMap resource reference](../resources/config_map_v1.md#metadata-and-upgrades) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

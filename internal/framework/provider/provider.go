@@ -199,6 +199,8 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 	return []func() resource.Resource{
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
 		corev1.NewLimitRangeV1,
+		rbacv1.NewClusterRoleBindingV1,
+		corev1.NewConfigMapV1,
 		corev1.NewNamespaceV1,
 		rbacv1.NewClusterRoleBindingV1,
 		rbacv1.NewRoleBindingV1,

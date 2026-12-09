@@ -17,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/admissionregistrationv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/appsv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/authenticationv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/autoscalingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/autoscalingv2"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/batchv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/certificatesv1"
@@ -28,6 +29,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/policyv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/storagev1"
 )
 
 // Ensure KubernetesProvider satisfies various provider interfaces.
@@ -208,6 +210,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 	return []func() resource.Resource{
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
 		rbacv1.NewClusterRoleV1,
+		autoscalingv1.NewHorizontalPodAutoscalerV1,
 		autoscalingv2.NewHorizontalPodAutoscalerV2,
 		appsv1.NewDeploymentV1,
 		appsv1.NewDaemonSetV1,
@@ -227,13 +230,17 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		policyv1.NewPodDisruptionBudgetV1,
 		rbacv1.NewClusterRoleBindingV1,
 		rbacv1.NewRoleBindingV1,
+		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,
 		gatewaynetworkingv1.NewGatewayClass,
 		gatewaynetworkingv1.NewReferenceGrant,
 		gatewaynetworkingv1.NewGateway,
+		gatewaynetworkingv1.NewListenerSet,
 		gatewaynetworkingv1.NewHTTPRoute,
 		gatewaynetworkingv1.NewTLSRoute,
 		gatewaynetworkingv1.NewBackendTLSPolicy,
+		gatewaynetworkingv1.NewTCPRoute,
+		gatewaynetworkingv1.NewUDPRoute,
 		schedulingv1.NewPriorityClassV1,
 	}
 }
@@ -245,9 +252,12 @@ func (p *KubernetesProvider) DataSources(ctx context.Context) []func() datasourc
 		gatewaynetworkingv1.NewGatewayClassDataSource,
 		gatewaynetworkingv1.NewReferenceGrantDataSource,
 		gatewaynetworkingv1.NewGatewayDataSource,
+		gatewaynetworkingv1.NewListenerSetDataSource,
 		gatewaynetworkingv1.NewHTTPRouteDataSource,
 		gatewaynetworkingv1.NewTLSRouteDataSource,
 		gatewaynetworkingv1.NewBackendTLSPolicyDataSource,
+		gatewaynetworkingv1.NewTCPRouteDataSource,
+		gatewaynetworkingv1.NewUDPRouteDataSource,
 	}
 }
 

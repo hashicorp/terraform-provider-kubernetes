@@ -1,0 +1,110 @@
+---
+subcategory: "gateway/v1"
+page_title: "Kubernetes: kubernetes_gateway_udp_route_v1"
+description: |-
+  Manages a namespaced Gateway API v1 UDPRoute.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/gateway_udp_route_v1/example_1.tf"}}
+
+The example creates a GatewayClass, a Gateway with a UDP listener on port
+5300, a UDP Service, and a UDPRoute attached to that listener. The Gateway API
+CRDs accept these objects without a controller; controller acceptance and
+packet forwarding are not required to create the route. Like
+`kubernetes_gateway_v1`, this resource takes `spec` and its nested fields as
+attributes: write `spec = { ... }` and `rules = [{ ... }]`. `metadata` and
+`timeouts` remain blocks.
+
+### Weighted UDP backends
+
+{{tffile "examples/resources/gateway_udp_route_v1/example_2.tf"}}
+
+This route sends datagrams to two Services using weighted backend references.
+Its rule is named `split` and it attaches to the `udp` listener using
+`section_name`.
+
+## Prerequisites
+
+Install the Gateway API CRDs before using this resource. UDPRoute v1 requires
+the Gateway API Standard channel v1.6.0 or later (tested with v1.6.3). The
+provider does not install CRDs or a Gateway controller. The parent Gateway
+listener must allow `UDPRoute` in `allowed_routes.kinds`, or the controller
+must provide that default. Credentials need permission to manage UDPRoutes in
+the target namespace and to read API discovery, which the provider uses to
+distinguish a missing UDPRoute from missing CRDs.
+
+## Behavior notes
+
+- **Controller acceptance:** Creation succeeds once Kubernetes stores the
+  object. It does not wait for a controller to accept the route, and a route
+  can be stored even when its parent does not exist or does not allow it.
+  `status.parents` reports the status published by controllers and remains
+  empty when no controller reports on the route. Conditions with an
+  `observed_generation` older than `metadata[0].generation` do not describe
+  the latest spec.
+- **API defaults:** Gateway API defaults appear in state when fields are
+  omitted: parent reference `group = "gateway.networking.k8s.io"` and
+  `kind = "Gateway"`, and backend reference `group = ""`, `kind = "Service"`,
+  and `weight = 1`. Removing an optional field from configuration removes it
+  from the UDPRoute, and any API default applies again.
+- **Rules and backends:** `rules` is required and contains exactly one rule.
+  The rule supports an optional `name` and 1–16 `backend_refs`; UDPRoute has
+  no matches field. A Service backend requires `port`.
+- **Parent references:** There can be up to 32 `parent_refs`. References to
+  the same parent must either all set `section_name` or all omit it, and
+  section names for that parent must be unique. `parent_refs = []` is
+  preserved as an explicit empty list.
+- **UDP listener:** The parent listener uses `protocol = "UDP"`. UDP listeners
+  do not use `hostname` or `tls`; `kubernetes_gateway_v1` rejects both at plan
+  time.
+- **Service backend support:** Gateway API classifies Kubernetes Service
+  backends for UDPRoute as Extended support, so verify that the controller
+  supports them. Set `protocol = "UDP"` on both the backend container port and
+  Service port; Kubernetes defaults both to TCP.
+- **Cross-namespace backends:** A backend in another namespace needs a
+  `ReferenceGrant` in that namespace before a controller accepts the
+  reference. Kubernetes stores the UDPRoute without one.
+- **Replacement:** Changing `metadata[0].name`, `metadata[0].generate_name`,
+  or `metadata[0].namespace` replaces the UDPRoute. Changes to `spec` are
+  applied in place.
+- **Concurrent changes:** Updates include the last observed
+  `metadata[0].resource_version`. Kubernetes rejects an update with a conflict
+  if the UDPRoute changed after Terraform last read it, including a status
+  update from a controller. Run `terraform apply` again to refresh and retry.
+- **Metadata ownership:** The provider manages only labels and annotations
+  set in configuration. Keys added by controllers or other clients stay on
+  the object and are not shown in state.
+
+## Timeouts
+
+`kubernetes_gateway_udp_route_v1` provides the following
+[Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `10 minutes`
+- `read` - Default `10 minutes`
+- `update` - Default `10 minutes`
+- `delete` - Default `10 minutes`
+
+Deletion waits until the UDPRoute is gone. The provider never removes
+finalizers and reports any that remain when the timeout expires.
+
+## Import
+
+UDPRoute can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_gateway_udp_route_v1.example default/example
+```
+
+Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
+`kind = "UDPRoute"`, `namespace`, and `name`. An identity without a
+`namespace` uses `default`. An identity with a different `kind` or
+`api_version` is rejected.

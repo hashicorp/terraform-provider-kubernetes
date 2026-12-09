@@ -53,6 +53,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_cron_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_persistent_volume_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
 | Resource | `kubernetes_persistent_volume_claim_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
+| Resource | `kubernetes_horizontal_pod_autoscaler_v1` | v4.0.0 | [HorizontalPodAutoscaler v1 resource](#resource-kubernetes_horizontal_pod_autoscaler_v1) |
 
 ## Resource: kubernetes_namespace_v1
 
@@ -233,6 +234,61 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_horizontal_pod_autoscaler_v1
+
+- **Existing state:** Upgrading `kubernetes_horizontal_pod_autoscaler_v1` does not require re-importing objects or manually editing state. The resource still uses the `autoscaling/v1` API.
+- **Empty metadata maps:** Explicit `labels = {}` or `annotations = {}` can require a one-time in-place update from SDKv2's `null`. Conversely, an autoscaler imported with an earlier provider version may have stored empty maps that now change to `null` when omitted from configuration. Neither replaces the autoscaler.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` may show a one-time in-place update, because SDKv2 stored an omitted `metadata.generate_name` and `spec.scale_target_ref.api_version` as `""` and they are now `null`. Terraform hides the `""` to `null` change, so the plan may only show `generation` and `resource_version` as `(known after apply)`. A normal, refresh-enabled plan shows no change. Applying it does not modify or replace the autoscaler.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs must contain a non-empty namespace and name (`namespace/name`). For an autoscaler created with `generateName`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Configurations with both name and generate_name
+
+Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning, including `generate_name = ""`.
+
+- If `generate_name` is empty, remove it and keep `name`.
+- Otherwise, remove `name` and retain the original `generate_name`. The existing autoscaler keeps its name.
+
+Removing or changing a stored non-empty prefix replaces the autoscaler. Review the plan before applying.
+
+### Moving from kubernetes_horizontal_pod_autoscaler
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_horizontal_pod_autoscaler` resource to `kubernetes_horizontal_pod_autoscaler_v1`, when its configuration uses only `target_cpu_utilization_percentage` for scaling. Change the resource type, keep its configuration, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_horizontal_pod_autoscaler.example
+  to   = kubernetes_horizontal_pod_autoscaler_v1.example
+}
+```
+
+The move is rejected when the existing state contains `spec.metric` or `spec.behavior` blocks, because `autoscaling/v1` cannot represent them. Move those autoscalers to `kubernetes_horizontal_pod_autoscaler_v2` instead; see [Moving from other resource types](../resources/horizontal_pod_autoscaler_v2.md#moving-from-other-resource-types).
+
+Verify that the plan does not replace the autoscaler, apply it, and confirm that the next plan is empty. See the [HorizontalPodAutoscaler v1 resource reference](../resources/horizontal_pod_autoscaler_v1.md#migrating-from-kubernetes_horizontal_pod_autoscaler) for further details.
+
+## Resource: kubernetes_storage_class_v1
+
+- **Replacement:** Changing `reclaim_policy` now replaces the storage class, because Kubernetes does not allow it to change on an existing object. Earlier versions planned an in-place update, never sent the new value to Kubernetes, and showed the same change again on the next plan. `storage_provisioner`, `volume_binding_mode`, `parameters` and `mount_options` still replace the class. Changes to `allowed_topologies` are now applied in place instead of replacing the class.
+- **Empty collections:** If you explicitly configure `parameters = {}` or `mount_options = []`, the first plan shows a one-time in-place update from `null`, because SDKv2 stored them as `null`. The same applies to `labels = {}` and `annotations = {}`. None of these replaces the class.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a storage class configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the class, and applying it does not modify the Kubernetes object.
+- **Null map entries:** `metadata.labels`, `metadata.annotations` and `parameters` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the storage class name. Identity imports are new and require Terraform 1.12 or later. For a storage class created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_storage_class
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_storage_class` resource to `kubernetes_storage_class_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_storage_class.example
+  to   = kubernetes_storage_class_v1.example
+}
+```
+
+Moved state shows the same one-time updates for empty collections. Verify that the plan does not replace the storage class. See the [StorageClass resource reference](../resources/storage_class_v1.md#metadata-and-upgrades) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

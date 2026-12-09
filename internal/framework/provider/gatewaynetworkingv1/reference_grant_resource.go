@@ -27,15 +27,16 @@ var (
 	_ resource.ResourceWithImportState    = (*ReferenceGrantResource)(nil)
 	_ resource.ResourceWithIdentity       = (*ReferenceGrantResource)(nil)
 	_ resource.ResourceWithValidateConfig = (*ReferenceGrantResource)(nil)
+	_ resource.ResourceWithMoveState      = (*ReferenceGrantResource)(nil)
 )
 
 // NewReferenceGrant constructs the resource registered as
-// kubernetes_reference_grant_v1.
+// kubernetes_gateway_reference_grant_v1.
 func NewReferenceGrant() resource.Resource { return &ReferenceGrantResource{} }
 
 // Metadata names the Terraform resource type, not the Kubernetes object.
 func (r *ReferenceGrantResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_reference_grant_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_reference_grant_v1"
 }
 
 // Configure retains the shared provider callback; API clients are resolved

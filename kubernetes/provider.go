@@ -292,8 +292,7 @@ func Provider() *schema.Provider {
 			"kubernetes_cron_job": resourceKubernetesCronJobV1Beta1("Deprecated; use kubernetes_cron_job_v1."),
 
 			// autoscaling
-			"kubernetes_horizontal_pod_autoscaler":    resourceKubernetesHorizontalPodAutoscaler(),
-			"kubernetes_horizontal_pod_autoscaler_v1": resourceKubernetesHorizontalPodAutoscalerV1(),
+			"kubernetes_horizontal_pod_autoscaler": resourceKubernetesHorizontalPodAutoscaler(),
 
 			// certificates
 			"kubernetes_certificate_signing_request":    resourceKubernetesCertificateSigningRequest(),
@@ -323,11 +322,10 @@ func Provider() *schema.Provider {
 			"kubernetes_mutating_webhook_configuration":      resourceKubernetesMutatingWebhookConfiguration(),
 			"kubernetes_mutating_webhook_configuration_v1":   resourceKubernetesMutatingWebhookConfigurationV1(),
 
-			// storage
-			"kubernetes_storage_class":    resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),
-			"kubernetes_storage_class_v1": resourceKubernetesStorageClassV1(""),
-			"kubernetes_csi_driver":       resourceKubernetesCSIDriverV1Beta1("Deprecated; use kubernetes_csi_driver_v1."),
-			"kubernetes_csi_driver_v1":    resourceKubernetesCSIDriverV1(""),
+			// storage (kubernetes_storage_class_v1 is now handled by the Plugin Framework resource)
+			"kubernetes_storage_class": resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),
+			"kubernetes_csi_driver":    resourceKubernetesCSIDriverV1Beta1("Deprecated; use kubernetes_csi_driver_v1."),
+			"kubernetes_csi_driver_v1": resourceKubernetesCSIDriverV1(""),
 
 			// provider helper resources
 			"kubernetes_labels":      resourceKubernetesLabels(),

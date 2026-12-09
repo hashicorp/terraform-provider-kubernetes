@@ -1,5 +1,5 @@
 ---
-subcategory: "gateway.networking.k8s.io/v1"
+subcategory: "gateway/v1"
 page_title: "Kubernetes: kubernetes_gateway_class_v1"
 description: |-
   Reads an existing cluster-scoped Gateway API v1 GatewayClass.

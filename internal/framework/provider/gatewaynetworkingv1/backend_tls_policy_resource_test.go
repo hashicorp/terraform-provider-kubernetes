@@ -1351,7 +1351,7 @@ resource "kubernetes_gateway_backend_tls_policy_v1" "test" {
       %s
     }
   }
-  depends_on = [kubernetes_http_route_v1.test]
+  depends_on = [kubernetes_gateway_http_route_v1.test]
 }
 
 data "kubernetes_gateway_backend_tls_policy_v1" "test" {
@@ -1501,7 +1501,7 @@ resource "kubernetes_gateway_v1" "test" {
   }
 }
 
-resource "kubernetes_http_route_v1" "test" {
+resource "kubernetes_gateway_http_route_v1" "test" {
   metadata {
     name      = %q
     namespace = kubernetes_namespace_v1.test.metadata[0].name

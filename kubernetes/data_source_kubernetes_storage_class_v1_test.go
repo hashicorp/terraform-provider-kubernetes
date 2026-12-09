@@ -17,8 +17,8 @@ func TestAccKubernetesDataSourceStorageClassV1_minikube(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInMinikube(t) },
-		ProviderFactories: testAccProviderFactories,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInMinikube(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{ // The first apply creates the resource. The second apply reads the resource using a data source.
 				Config: testAccKubernetesDataSourceStorageClassV1_basic(name, "k8s.io/minikube-hostpath"),
@@ -78,8 +78,8 @@ func TestAccKubernetesDataSourceStorageClassV1_not_found(t *testing.T) {
 	name := fmt.Sprintf("ceci-n.est-pas-une-storage-class-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInKind(t) },
-		ProviderFactories: testAccProviderFactories,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInKind(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesDataSourceStorageClassV1_nonexistent(name),
@@ -99,8 +99,8 @@ func TestAccKubernetesDataSourceStorageClassV1_gke(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
-		ProviderFactories: testAccProviderFactories,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{ // The first apply creates the resource. The second apply reads the resource using a data source.
 				Config: testAccKubernetesDataSourceStorageClassV1_basic(name, "kubernetes.io/gce-pd"),

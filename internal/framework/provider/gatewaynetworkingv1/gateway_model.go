@@ -344,38 +344,7 @@ func (s gatewaySpec) expand(ctx context.Context) (gatewayv1.GatewaySpec, diag.Di
 		return gatewayv1.GatewaySpec{}, diags
 	}
 	out := gatewayv1.GatewaySpec{GatewayClassName: gatewayv1.ObjectName(s.GatewayClassName.ValueString())}
-	var listeners []gatewayListener
-	diags.Append(s.Listeners.ElementsAs(ctx, &listeners, false)...)
-	for _, listener := range listeners {
-		item := gatewayv1.Listener{Name: gatewayv1.SectionName(listener.Name.ValueString()), Port: gatewayv1.PortNumber(listener.Port.ValueInt64()), Protocol: gatewayv1.ProtocolType(listener.Protocol.ValueString())}
-		if !listener.Hostname.IsNull() {
-			hostname := gatewayv1.Hostname(listener.Hostname.ValueString())
-			item.Hostname = &hostname
-		}
-		routes := gatewayAllowedRoutes{Namespaces: types.ObjectNull(gatewayNamespaceTypes), Kinds: types.ListNull(types.ObjectType{AttrTypes: gatewayKindTypes})}
-		gatewayDecode(ctx, listener.AllowedRoutes, &routes, &diags)
-		from, selector := expandGatewayNamespaces(ctx, routes.Namespaces, "Same", &diags)
-		item.AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: from, Selector: selector}, Kinds: expandGatewayKinds(ctx, routes.Kinds, &diags)}
-		var tls gatewayListenerTLS
-		if gatewayDecode(ctx, listener.TLS, &tls, &diags) {
-			mode := gatewayv1.TLSModeType(gatewayStringDefault(tls.Mode, "Terminate"))
-			item.TLS = &gatewayv1.ListenerTLSConfig{Mode: &mode}
-			var refs []gatewayReference
-			diags.Append(tls.CertificateRefs.ElementsAs(ctx, &refs, false)...)
-			for _, ref := range refs {
-				item.TLS.CertificateRefs = append(item.TLS.CertificateRefs, ref.secret())
-			}
-			var options map[string]string
-			diags.Append(tls.Options.ElementsAs(ctx, &options, false)...)
-			if options != nil {
-				item.TLS.Options = make(map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue, len(options))
-				for key, value := range options {
-					item.TLS.Options[gatewayv1.AnnotationKey(key)] = gatewayv1.AnnotationValue(value)
-				}
-			}
-		}
-		out.Listeners = append(out.Listeners, item)
-	}
+	out.Listeners = expandGatewayListeners(ctx, s.Listeners, &diags)
 	var addresses []gatewayAddress
 	diags.Append(s.Addresses.ElementsAs(ctx, &addresses, false)...)
 	for _, address := range addresses {
@@ -433,6 +402,43 @@ func (s gatewaySpec) expand(ctx context.Context) (gatewayv1.GatewaySpec, diag.Di
 		}
 	}
 	return out, diags
+}
+
+func expandGatewayListeners(ctx context.Context, list types.List, diags *diag.Diagnostics) []gatewayv1.Listener {
+	var listeners []gatewayListener
+	diags.Append(list.ElementsAs(ctx, &listeners, false)...)
+	var out []gatewayv1.Listener
+	for _, listener := range listeners {
+		item := gatewayv1.Listener{Name: gatewayv1.SectionName(listener.Name.ValueString()), Port: gatewayv1.PortNumber(listener.Port.ValueInt64()), Protocol: gatewayv1.ProtocolType(listener.Protocol.ValueString())}
+		if !listener.Hostname.IsNull() {
+			hostname := gatewayv1.Hostname(listener.Hostname.ValueString())
+			item.Hostname = &hostname
+		}
+		routes := gatewayAllowedRoutes{Namespaces: types.ObjectNull(gatewayNamespaceTypes), Kinds: types.ListNull(types.ObjectType{AttrTypes: gatewayKindTypes})}
+		gatewayDecode(ctx, listener.AllowedRoutes, &routes, diags)
+		from, selector := expandGatewayNamespaces(ctx, routes.Namespaces, "Same", diags)
+		item.AllowedRoutes = &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: from, Selector: selector}, Kinds: expandGatewayKinds(ctx, routes.Kinds, diags)}
+		var tls gatewayListenerTLS
+		if gatewayDecode(ctx, listener.TLS, &tls, diags) {
+			mode := gatewayv1.TLSModeType(gatewayStringDefault(tls.Mode, "Terminate"))
+			item.TLS = &gatewayv1.ListenerTLSConfig{Mode: &mode}
+			var refs []gatewayReference
+			diags.Append(tls.CertificateRefs.ElementsAs(ctx, &refs, false)...)
+			for _, ref := range refs {
+				item.TLS.CertificateRefs = append(item.TLS.CertificateRefs, ref.secret())
+			}
+			var options map[string]string
+			diags.Append(tls.Options.ElementsAs(ctx, &options, false)...)
+			if options != nil {
+				item.TLS.Options = make(map[gatewayv1.AnnotationKey]gatewayv1.AnnotationValue, len(options))
+				for key, value := range options {
+					item.TLS.Options[gatewayv1.AnnotationKey(key)] = gatewayv1.AnnotationValue(value)
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // gatewayPriorAttribute retrieves a named prior value so flatteners can retain
@@ -610,81 +616,7 @@ func flattenGatewaySpec(ctx context.Context, spec gatewayv1.GatewaySpec, prior *
 		AllowedListeners: types.ObjectNull(gatewayAllowedListenersTypes),
 		TLS:              types.ObjectNull(gatewayTLSTypes),
 	}
-	// Kubernetes listeners are a map-list, not a positional list. Preserve the
-	// configured ordering and associate each prior nested value with its name.
-	listeners := make([]gatewayv1.Listener, 0, len(spec.Listeners))
-	priorListeners := make(map[string]types.Object)
-	remaining := make(map[string]gatewayv1.Listener, len(spec.Listeners))
-	for _, listener := range spec.Listeners {
-		remaining[string(listener.Name)] = listener
-	}
-	for _, value := range previous.Listeners.Elements() {
-		object, ok := value.(types.Object)
-		if !ok || object.IsNull() || object.IsUnknown() {
-			continue
-		}
-		name, ok := object.Attributes()["name"].(types.String)
-		if !ok || name.IsNull() || name.IsUnknown() {
-			continue
-		}
-		priorListeners[name.ValueString()] = object
-		if listener, ok := remaining[name.ValueString()]; ok {
-			listeners = append(listeners, listener)
-			delete(remaining, name.ValueString())
-		}
-	}
-	for _, listener := range spec.Listeners {
-		if _, ok := remaining[string(listener.Name)]; ok {
-			listeners = append(listeners, listener)
-		}
-	}
-	models := make([]gatewayListener, 0, len(listeners))
-	for _, listener := range listeners {
-		p := priorListeners[string(listener.Name)]
-		model := gatewayListener{
-			Name: types.StringValue(string(listener.Name)), Hostname: types.StringNull(),
-			Port: types.Int64Value(int64(listener.Port)), Protocol: types.StringValue(string(listener.Protocol)),
-			TLS: types.ObjectNull(gatewayListenerTLSTypes),
-		}
-		if listener.Hostname != nil {
-			model.Hostname = types.StringValue(string(*listener.Hostname))
-		}
-		routes := listener.AllowedRoutes
-		if routes == nil {
-			routes = &gatewayv1.AllowedRoutes{}
-		}
-		namespaces := routes.Namespaces
-		if namespaces == nil {
-			namespaces = &gatewayv1.RouteNamespaces{}
-		}
-		priorRoutes := gatewayPriorObject(p, "allowed_routes", gatewayAllowedRoutesTypes)
-		model.AllowedRoutes = gatewayObject(ctx, gatewayAllowedRoutesTypes, gatewayAllowedRoutes{
-			Namespaces: flattenGatewayNamespaces(ctx, namespaces.From, namespaces.Selector, "Same", gatewayPriorObject(priorRoutes, "namespaces", gatewayNamespaceTypes), &diags),
-			Kinds:      gatewayPreserveEmptyList(flattenGatewayKinds(ctx, routes.Kinds, &diags), gatewayPriorAttribute(priorRoutes, "kinds")),
-		}, &diags)
-		if listener.TLS != nil {
-			priorTLS := gatewayPriorObject(p, "tls", gatewayListenerTLSTypes)
-			mode := "Terminate"
-			if listener.TLS.Mode != nil {
-				mode = string(*listener.TLS.Mode)
-			}
-			refs := make([]gatewayReference, 0, len(listener.TLS.CertificateRefs))
-			for _, ref := range listener.TLS.CertificateRefs {
-				refs = append(refs, flattenGatewaySecret(ref))
-			}
-			options := make(map[string]string, len(listener.TLS.Options))
-			for key, value := range listener.TLS.Options {
-				options[string(key)] = string(value)
-			}
-			model.TLS = gatewayObject(ctx, gatewayListenerTLSTypes, gatewayListenerTLS{
-				Mode:            types.StringValue(mode),
-				CertificateRefs: gatewayPreserveEmptyList(gatewayObjects(ctx, gatewayReferenceTypes, refs, &diags), gatewayPriorAttribute(priorTLS, "certificate_refs")),
-				Options:         gatewayMap(ctx, options, gatewayPriorAttribute(priorTLS, "options"), &diags),
-			}, &diags)
-		}
-		models = append(models, model)
-	}
-	out.Listeners = gatewayObjects(ctx, gatewayListenerTypes, models, &diags)
+	out.Listeners = flattenGatewayListeners(ctx, spec.Listeners, previous.Listeners, &diags)
 	addresses := make([]gatewayAddress, 0, len(spec.Addresses))
 	for index, address := range spec.Addresses {
 		typ := "IPAddress"
@@ -780,6 +712,84 @@ func flattenGatewaySpec(ctx context.Context, spec gatewayv1.GatewaySpec, prior *
 	return out, diags
 }
 
+func flattenGatewayListeners(ctx context.Context, listeners []gatewayv1.Listener, prior types.List, diags *diag.Diagnostics) types.List {
+	// Kubernetes listeners are a map-list, not a positional list. Preserve the
+	// configured ordering and associate each prior nested value with its name.
+	orderedListeners := make([]gatewayv1.Listener, 0, len(listeners))
+	priorListeners := make(map[string]types.Object)
+	remaining := make(map[string]gatewayv1.Listener, len(listeners))
+	for _, listener := range listeners {
+		remaining[string(listener.Name)] = listener
+	}
+	for _, value := range prior.Elements() {
+		object, ok := value.(types.Object)
+		if !ok || object.IsNull() || object.IsUnknown() {
+			continue
+		}
+		name, ok := object.Attributes()["name"].(types.String)
+		if !ok || name.IsNull() || name.IsUnknown() {
+			continue
+		}
+		priorListeners[name.ValueString()] = object
+		if listener, ok := remaining[name.ValueString()]; ok {
+			orderedListeners = append(orderedListeners, listener)
+			delete(remaining, name.ValueString())
+		}
+	}
+	for _, listener := range listeners {
+		if _, ok := remaining[string(listener.Name)]; ok {
+			orderedListeners = append(orderedListeners, listener)
+		}
+	}
+	models := make([]gatewayListener, 0, len(orderedListeners))
+	for _, listener := range orderedListeners {
+		p := priorListeners[string(listener.Name)]
+		model := gatewayListener{
+			Name: types.StringValue(string(listener.Name)), Hostname: types.StringNull(),
+			Port: types.Int64Value(int64(listener.Port)), Protocol: types.StringValue(string(listener.Protocol)),
+			TLS: types.ObjectNull(gatewayListenerTLSTypes),
+		}
+		if listener.Hostname != nil {
+			model.Hostname = types.StringValue(string(*listener.Hostname))
+		}
+		routes := listener.AllowedRoutes
+		if routes == nil {
+			routes = &gatewayv1.AllowedRoutes{}
+		}
+		namespaces := routes.Namespaces
+		if namespaces == nil {
+			namespaces = &gatewayv1.RouteNamespaces{}
+		}
+		priorRoutes := gatewayPriorObject(p, "allowed_routes", gatewayAllowedRoutesTypes)
+		model.AllowedRoutes = gatewayObject(ctx, gatewayAllowedRoutesTypes, gatewayAllowedRoutes{
+			Namespaces: flattenGatewayNamespaces(ctx, namespaces.From, namespaces.Selector, "Same", gatewayPriorObject(priorRoutes, "namespaces", gatewayNamespaceTypes), diags),
+			Kinds:      gatewayPreserveEmptyList(flattenGatewayKinds(ctx, routes.Kinds, diags), gatewayPriorAttribute(priorRoutes, "kinds")),
+		}, diags)
+		if listener.TLS != nil {
+			priorTLS := gatewayPriorObject(p, "tls", gatewayListenerTLSTypes)
+			mode := "Terminate"
+			if listener.TLS.Mode != nil {
+				mode = string(*listener.TLS.Mode)
+			}
+			refs := make([]gatewayReference, 0, len(listener.TLS.CertificateRefs))
+			for _, ref := range listener.TLS.CertificateRefs {
+				refs = append(refs, flattenGatewaySecret(ref))
+			}
+			options := make(map[string]string, len(listener.TLS.Options))
+			for key, value := range listener.TLS.Options {
+				options[string(key)] = string(value)
+			}
+			model.TLS = gatewayObject(ctx, gatewayListenerTLSTypes, gatewayListenerTLS{
+				Mode:            types.StringValue(mode),
+				CertificateRefs: gatewayPreserveEmptyList(gatewayObjects(ctx, gatewayReferenceTypes, refs, diags), gatewayPriorAttribute(priorTLS, "certificate_refs")),
+				Options:         gatewayMap(ctx, options, gatewayPriorAttribute(priorTLS, "options"), diags),
+			}, diags)
+		}
+		models = append(models, model)
+	}
+	return gatewayObjects(ctx, gatewayListenerTypes, models, diags)
+}
+
 // flattenGatewayStatus exposes controller-reported addresses, conditions and
 // listener data; an absent attached-listener count remains null.
 func flattenGatewayStatus(ctx context.Context, status gatewayv1.GatewayStatus) (types.Object, diag.Diagnostics) {
@@ -795,13 +805,26 @@ func flattenGatewayStatus(ctx context.Context, status gatewayv1.GatewayStatus) (
 		}
 		addresses = append(addresses, gatewayAddress{Type: typ, Value: types.StringValue(address.Value)})
 	}
-	listeners := make([]attr.Value, 0, len(status.Listeners))
-	for _, listener := range status.Listeners {
+	attached := types.Int64Null()
+	if status.AttachedListenerSets != nil {
+		attached = types.Int64Value(int64(*status.AttachedListenerSets))
+	}
+	value, d := types.ObjectValue(gatewayStatusTypes, map[string]attr.Value{
+		"addresses":  gatewayObjects(ctx, gatewayAddressTypes, addresses, &diags),
+		"conditions": shared.Attributes()["conditions"], "listeners": flattenGatewayListenerStatuses(ctx, status.Listeners, &diags), "attached_listener_sets": attached,
+	})
+	diags.Append(d...)
+	return value, diags
+}
+
+func flattenGatewayListenerStatuses(ctx context.Context, statuses []gatewayv1.ListenerStatus, diags *diag.Diagnostics) types.List {
+	listeners := make([]attr.Value, 0, len(statuses))
+	for _, listener := range statuses {
 		conditions, d := flattenStatus(ctx, gatewayv1.GatewayClassStatus{Conditions: listener.Conditions})
 		diags.Append(d...)
 		value, d := types.ObjectValue(gatewayListenerStatusTypes, map[string]attr.Value{
 			"name": types.StringValue(string(listener.Name)), "attached_routes": types.Int64Value(int64(listener.AttachedRoutes)),
-			"supported_kinds": flattenGatewayKinds(ctx, listener.SupportedKinds, &diags),
+			"supported_kinds": flattenGatewayKinds(ctx, listener.SupportedKinds, diags),
 			"conditions":      conditions.Attributes()["conditions"],
 		})
 		diags.Append(d...)
@@ -809,24 +832,13 @@ func flattenGatewayStatus(ctx context.Context, status gatewayv1.GatewayStatus) (
 	}
 	list, d := types.ListValue(types.ObjectType{AttrTypes: gatewayListenerStatusTypes}, listeners)
 	diags.Append(d...)
-	attached := types.Int64Null()
-	if status.AttachedListenerSets != nil {
-		attached = types.Int64Value(int64(*status.AttachedListenerSets))
-	}
-	value, d := types.ObjectValue(gatewayStatusTypes, map[string]attr.Value{
-		"addresses":  gatewayObjects(ctx, gatewayAddressTypes, addresses, &diags),
-		"conditions": shared.Attributes()["conditions"], "listeners": list, "attached_listener_sets": attached,
-	})
-	diags.Append(d...)
-	return value, diags
+	return list
 }
 
-// validateGatewaySpec checks cross-field constraints that schema validators
-// cannot express, including uniqueness and protocol-dependent TLS rules.
-func validateGatewaySpec(ctx context.Context, spec gatewaySpec) diag.Diagnostics {
+func validateGatewayListeners(ctx context.Context, listeners types.List, owner string) diag.Diagnostics {
 	var diags diag.Diagnostics
 	names, combinations := map[string]bool{}, map[string]bool{}
-	for index, value := range spec.Listeners.Elements() {
+	for index, value := range listeners.Elements() {
 		object, ok := value.(types.Object)
 		if !ok || object.IsNull() || object.IsUnknown() {
 			continue
@@ -841,7 +853,7 @@ func validateGatewaySpec(ctx context.Context, spec gatewaySpec) diag.Diagnostics
 		if !listener.Name.IsNull() && !listener.Name.IsUnknown() {
 			name := listener.Name.ValueString()
 			if names[name] {
-				diags.AddAttributeError(p.AtName("name"), "Duplicate listener name", "Listener names must be unique within a Gateway.")
+				diags.AddAttributeError(p.AtName("name"), "Duplicate listener name", "Listener names must be unique within a "+owner+".")
 			}
 			names[name] = true
 		}
@@ -873,6 +885,14 @@ func validateGatewaySpec(ctx context.Context, spec gatewaySpec) diag.Diagnostics
 			}
 		}
 	}
+	return diags
+}
+
+// validateGatewaySpec checks cross-field constraints that schema validators
+// cannot express, including uniqueness and protocol-dependent TLS rules.
+func validateGatewaySpec(ctx context.Context, spec gatewaySpec) diag.Diagnostics {
+	var diags diag.Diagnostics
+	diags.Append(validateGatewayListeners(ctx, spec.Listeners, "Gateway")...)
 	seenAddresses := map[string]bool{}
 	for index, value := range spec.Addresses.Elements() {
 		object, ok := value.(types.Object)

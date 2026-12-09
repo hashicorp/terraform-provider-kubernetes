@@ -1,0 +1,31 @@
+```release-note:new-resource
+`kubernetes_gateway_tcp_route_v1`: Add a new resource for managing a Gateway API v1 TCPRoute.
+```
+
+```release-note:new-data-source
+`kubernetes_gateway_tcp_route_v1`: Add a new data source for reading a Gateway API v1 TCPRoute.
+```
+
+```release-note:new-resource
+`kubernetes_gateway_udp_route_v1`: Add a new resource for managing a Gateway API v1 UDPRoute.
+```
+
+```release-note:new-data-source
+`kubernetes_gateway_udp_route_v1`: Add a new data source for reading a Gateway API v1 UDPRoute.
+```
+
+```release-note:new-resource
+`kubernetes_gateway_listener_set_v1`: Add a new resource for managing a Gateway API v1 ListenerSet.
+```
+
+```release-note:new-data-source
+`kubernetes_gateway_listener_set_v1`: Add a new data source for reading a Gateway API v1 ListenerSet.
+```
+
+```release-note:breaking-change
+`kubernetes_http_route_v1`: The resource and data source are renamed to `kubernetes_gateway_http_route_v1`, matching the `kubernetes_gateway_` prefix of the other Gateway API types. Rename the type in configuration. With Terraform 1.8 or later, a `moved` block from `kubernetes_http_route_v1` keeps existing HTTPRoutes without replacing them.
+```
+
+```release-note:breaking-change
+`kubernetes_reference_grant_v1`: The resource and data source are renamed to `kubernetes_gateway_reference_grant_v1`, matching the `kubernetes_gateway_` prefix of the other Gateway API types. Rename the type in configuration. With Terraform 1.8 or later, a `moved` block from `kubernetes_reference_grant_v1` keeps existing ReferenceGrants without replacing them.
+```

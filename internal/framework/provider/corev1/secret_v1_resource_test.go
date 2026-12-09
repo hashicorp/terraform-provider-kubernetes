@@ -3647,6 +3647,100 @@ func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 	})
 }
 
+// TestAccKubernetesSecretV1_binaryData_woUnknownRevisionWithData: a binary_data_wo_revision
+// known only at apply, next to a data that changes. Terraform plans twice, once with the
+// revision unknown and once at apply with it known, and a provider may not change a known
+// planned value between the two ("Provider produced inconsistent final plan"). At apply the
+// revision is 2, so data is suppressed (prior value kept, as in
+// TestAccKubernetesSecretV1_binaryData_woRotationWithData); the first plan must keep it too.
+// SDKv2's own first plan showed the configured data, but it applied the suppressed plan.
+func TestAccKubernetesSecretV1_binaryData_woUnknownRevisionWithData(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	priorData := knownvalue.MapExact(map[string]knownvalue.Check{"endpoint": knownvalue.StringExact("local")})
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 1, "AAEC"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), priorData),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x00\x01\x02"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_binaryDataWoUnknownRevisionWithData(name, "remote", "AQID"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						plancheck.ExpectUnknownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision")),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), priorData),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), priorData),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(2)),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+			},
+		},
+	})
+}
+
+// TestAccKubernetesSecretV1_data_woUnknownRevisionRemoved: data omitted, and a data_wo_revision
+// that is unknown at plan time and null at apply, on a Secret whose stored revision is 1. At
+// apply the revision is removed, so Update writes data_wo again (SDKv2's HasChange on the
+// revision) and data is read back from the Secret: the first plan must plan data unknown, not
+// its prior value ("Provider produced inconsistent final plan").
+func TestAccKubernetesSecretV1_data_woUnknownRevisionRemoved(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoRevision(name, "first", 1),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "first"}),
+			},
+			{
+				Config: testAccKubernetesSecretV1Config_dataWoUnknownRevisionRemoved(name, "second"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						plancheck.ExpectUnknownValue(secretV1Address, tfjsonpath.New("data_wo_revision")),
+						plancheck.ExpectUnknownValue(secretV1Address, tfjsonpath.New("data")),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(0)),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"password": knownvalue.StringExact("second"),
+					})),
+				},
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "second"}),
+			},
+		},
+	})
+}
+
 // TestAccKubernetesSecretV1_writeOnlyWithoutRevision: a write-only map without its revision
 // is accepted and never written: the Secret is created empty, and nothing reaches state.
 func TestAccKubernetesSecretV1_writeOnlyWithoutRevision(t *testing.T) {
@@ -7113,6 +7207,68 @@ func testAccKubernetesSecretV1Config_binaryDataWoWithData(name, endpoint string,
   }
 }
 `, name, endpoint, revision, frame)
+}
+
+// testAccKubernetesSecretV1Config_binaryDataWoUnknownRevisionWithData is
+// testAccKubernetesSecretV1Config_binaryDataWoWithData with binary_data_wo_revision taken from
+// a terraform_data created in the same apply: unknown at plan time, 2 at apply.
+func testAccKubernetesSecretV1Config_binaryDataWoUnknownRevisionWithData(name, endpoint, frame string) string {
+	return fmt.Sprintf(`resource "terraform_data" "revision" {
+  input = 2
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data = {
+    endpoint = %q
+  }
+
+  binary_data_wo_revision = terraform_data.revision.output
+  binary_data_wo = {
+    frame = %q
+  }
+}
+`, name, endpoint, frame)
+}
+
+// testAccKubernetesSecretV1Config_dataWoUnknownRevisionRemoved is
+// testAccKubernetesSecretV1Config_dataWoRevision with a data_wo_revision that is unknown at
+// plan time (it depends on a terraform_data created in the same apply) and null at apply.
+func testAccKubernetesSecretV1Config_dataWoUnknownRevisionRemoved(name, password string) string {
+	return fmt.Sprintf(`resource "terraform_data" "revision" {
+  input = 2
+}
+
+resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
+  }
+
+  data_wo_revision = terraform_data.revision.output > 100 ? 1 : null
+  data_wo = {
+    password = %q
+  }
+}
+`, name, password)
 }
 
 // testAccKubernetesSecretV1Config_writeOnlyWithoutRevision: see

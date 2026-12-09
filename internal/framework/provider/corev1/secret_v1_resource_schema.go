@@ -330,7 +330,16 @@ func secretGetRevision(ctx context.Context, from secretAttributeGetter, attribut
 // above 0 as SDKv2's data DiffSuppressFunc saw it. That function calls d.Get, which merges the
 // configuration over the prior state: a revision in the configuration wins, and a revision
 // removed from the configuration still reads its stored value (so the plan that removes it
-// still suppresses data). An unknown configured revision reads as 0, as d.Get returned it.
+// still suppresses data).
+//
+// A revision unknown at plan time counts as set. Its validator (at least 1) leaves it two
+// values at apply: 1 or more, which suppresses data, or null, which reads the stored revision.
+// SDKv2's d.Get read the unknown as 0, so its first plan showed the configured data, but the
+// plan it applied, made with the value known, suppressed it. A framework provider may not move
+// a known planned data between those two plans ("Provider produced inconsistent final plan"),
+// so the first plan already keeps the prior data, as the applied plan does in the usual case.
+// Only an unknown revision that turns out null, on a Secret with no stored revision, still
+// plans differently at apply.
 func secretWriteOnlyRevisionSet(ctx context.Context, config tfsdk.Config, state tfsdk.State) (bool, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	for _, attribute := range []string{"binary_data_wo_revision", "data_wo_revision"} {
@@ -341,7 +350,7 @@ func secretWriteOnlyRevisionSet(ctx context.Context, config tfsdk.Config, state 
 		if diags.HasError() {
 			return false, diags
 		}
-		if revision.ValueInt64() > 0 {
+		if revision.IsUnknown() || revision.ValueInt64() > 0 {
 			return true, diags
 		}
 	}
@@ -351,12 +360,15 @@ func secretWriteOnlyRevisionSet(ctx context.Context, config tfsdk.Config, state 
 // secretOmittedDataRefreshedByApply reports whether, with data omitted from the configuration,
 // SDKv2's Read at the end of this update stored a data that can differ from the prior one
 // (priorData). SDKv2's Read refreshes data only when no write-only revision is above 0 after
-// the apply, so nothing is reported while a configured revision is above 0 (or unknown, which
-// keeps the prior value as before). Otherwise:
+// the apply, so nothing is reported while a configured revision is above 0. Otherwise:
 //
 //   - A revision above 0 in state is being removed. SDKv2's Update rewrote /data (from the
 //     write-only map, if still configured) and its Read then stored the Secret's keys, where
-//     state held data that Read had not refreshed while the revision was set.
+//     state held data that Read had not refreshed while the revision was set. A configured
+//     revision unknown at plan time counts as possibly removed: at apply it is either 1 or more
+//     (the prior data stays) or null (data is refreshed). Planning unknown now is consistent
+//     with both; planning the prior data would fail the null case with "Provider produced
+//     inconsistent final plan".
 //   - binary_data changes and a binary_data key is in the prior data (a key moved from data to
 //     binary_data, its value possibly unknown), or binary_data is unknown while the prior data
 //     is not empty. SDKv2's Read removed every binary_data key from data.
@@ -366,9 +378,10 @@ func secretOmittedDataRefreshedByApply(ctx context.Context, config tfsdk.Config,
 	for _, attribute := range []string{"data_wo_revision", "binary_data_wo_revision"} {
 		configured := secretGetRevision(ctx, config, attribute, &diags)
 		stored := secretGetRevision(ctx, state, attribute, &diags)
-		if diags.HasError() || configured.IsUnknown() || configured.ValueInt64() > 0 {
+		if diags.HasError() || (!configured.IsUnknown() && configured.ValueInt64() > 0) {
 			return false, diags
 		}
+		// Null, 0 or unknown: a stored revision above 0 is (or may be) removed.
 		revisionStored = revisionStored || stored.ValueInt64() > 0
 	}
 	if revisionStored {

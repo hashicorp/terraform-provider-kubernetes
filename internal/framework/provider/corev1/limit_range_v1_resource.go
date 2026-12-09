@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -51,44 +52,8 @@ func (r *LimitRangeV1) Configure(_ context.Context, req resource.ConfigureReques
 	if req.ProviderData == nil {
 		return
 	}
-	sdkv2Meta, ok := req.ProviderData.(func() any)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected provider data",
-			fmt.Sprintf("Expected func() any, got %T. This is a bug in the provider.", req.ProviderData),
-		)
-		return
-	}
-	r.SDKv2Meta = sdkv2Meta
-}
 
-// meta resolves the SDKv2 provider metadata into the two interfaces this resource needs.
-// Called per-request because the mux configures the SDKv2 provider independently.
-func (r *LimitRangeV1) meta() (kubernetes.KubeClientsets, kubernetes.MetadataFilters, diag.Diagnostics) {
-	var diags diag.Diagnostics
-
-	if r.SDKv2Meta == nil {
-		diags.AddError("Provider not configured",
-			"The SDKv2 provider metadata is unavailable. This is a bug in the provider.")
-		return nil, nil, diags
-	}
-
-	meta := r.SDKv2Meta()
-	clients, ok := meta.(kubernetes.KubeClientsets)
-	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected kubernetes.KubeClientsets, got %T. This is a bug in the provider.", meta))
-		return nil, nil, diags
-	}
-
-	filters, ok := meta.(kubernetes.MetadataFilters)
-	if !ok {
-		diags.AddError("Unexpected provider data",
-			fmt.Sprintf("Expected kubernetes.MetadataFilters, got %T. This is a bug in the provider.", meta))
-		return nil, nil, diags
-	}
-
-	return clients, filters, diags
+	r.SDKv2Meta = req.ProviderData.(func() any)
 }
 
 // ImportState implements [resource.ResourceWithImportState].
@@ -257,20 +222,33 @@ func sdkv2LimitRangeSpecToFramework(ctx context.Context, sdkSpec []sdkv2LimitRan
 		}
 		var d diag.Diagnostics
 
-		item.Default, d = common.SDKv2MapToFramework(ctx, l.Default)
+		item.Default, d = sdkv2QuantityMapToFramework(l.Default)
 		diags.Append(d...)
-		item.DefaultRequest, d = common.SDKv2MapToFramework(ctx, l.DefaultRequest)
+		item.DefaultRequest, d = sdkv2QuantityMapToFramework(l.DefaultRequest)
 		diags.Append(d...)
-		item.Max, d = common.SDKv2MapToFramework(ctx, l.Max)
+		item.Max, d = sdkv2QuantityMapToFramework(l.Max)
 		diags.Append(d...)
-		item.MaxLimitRequestRatio, d = common.SDKv2MapToFramework(ctx, l.MaxLimitRequestRatio)
+		item.MaxLimitRequestRatio, d = sdkv2QuantityMapToFramework(l.MaxLimitRequestRatio)
 		diags.Append(d...)
-		item.Min, d = common.SDKv2MapToFramework(ctx, l.Min)
+		item.Min, d = sdkv2QuantityMapToFramework(l.Min)
 		diags.Append(d...)
 
 		items[i] = item
 	}
 	return []LimitRangeSpecModel{{Limit: items}}, diags
+}
+
+// sdkv2QuantityMapToFramework is common.SDKv2MapToFramework for a map of quantities:
+// nil becomes null and {} an empty map.
+func sdkv2QuantityMapToFramework(m map[string]string) (types.Map, diag.Diagnostics) {
+	if m == nil {
+		return types.MapNull(common.QuantityType{}), nil
+	}
+	elems := make(map[string]attr.Value, len(m))
+	for k, v := range m {
+		elems[k] = common.NewQuantityValue(v)
+	}
+	return types.MapValue(common.QuantityType{}, elems)
 }
 
 // UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity].

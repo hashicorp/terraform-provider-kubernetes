@@ -40,6 +40,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_role_binding_v1` | v3.5.0 | [RoleBinding resource](#resource-kubernetes_role_binding_v1) |
 | Resource | `kubernetes_cluster_role_binding_v1` | v3.5.0 | [ClusterRoleBinding resource](#resource-kubernetes_cluster_role_binding_v1) |
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
+| Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -198,6 +199,31 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_limit_range_v1
+
+- **Empty maps:** For `labels`, `annotations` or a limit map such as `min` or `max_limit_request_ratio`, the first plan may show `null` to `{}` when you explicitly configure `{}`, or `{}` to `null` when you omit the map and SDKv2 stored it as `{}` after a refresh. Both are one-time, in-place changes to Terraform state; the LimitRange is not modified. An import followed by a plan can show the same update for `{}` maps.
+- **Empty spec block:** A configured `spec {}`, or a `spec` whose last `limit` was removed, is now kept in state as an empty block, so `length(spec)` is `1` instead of `0`. SDKv2 stored `spec = []` and planned `+ spec {}` after every apply. The first plan after upgrading shows that update once; applying it changes Terraform state only, and the next plan is empty.
+- **Quantities:** Values in the limit maps keep the spelling you configure (for example `1000m`, `0.5` or `1024Mi`) even though the Kubernetes API returns the canonical form (`1`, `500m`, `1Gi`). SDKv2 showed an update on every plan for such values. After upgrading, the first plan shows a one-time, state-only update for them.
+- **Validation:** Limit map values must be valid quantities. A value that does not parse, or a `null` entry such as `default = { cpu = null }`, is rejected during planning. SDKv2 failed at apply for an invalid quantity and silently dropped a `null` entry. Remove `null` entries or provide quantity strings.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a limit range configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the limit range.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Name and generated name:** Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning. Keep `name`, or keep the original `generate_name` and remove `name`.
+- **Import:** String import IDs must contain a non-empty namespace and name (`namespace/name`). Identity imports are new and require Terraform 1.12 or later; an omitted namespace defaults to `default`. For a limit range created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_limit_range
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_limit_range` resource to `kubernetes_limit_range_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_limit_range.example
+  to   = kubernetes_limit_range_v1.example
+}
+```
+
+Moved state shows the same one-time updates for empty maps and `spec {}`. Verify that the plan does not replace the limit range. See the [LimitRange resource reference](../resources/limit_range_v1.md#metadata-and-upgrades) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

@@ -42,6 +42,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
 | Resource | `kubernetes_config_map_v1` | v3.7.0 | [ConfigMap resource](#resource-kubernetes_config_map_v1) |
+| Resource | `kubernetes_secret_v1_data` | v3.7.0 | [Secret data resource](#resource-kubernetes_secret_v1_data) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -254,6 +255,11 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty maps. Verify that the plan does not replace the Config Map. See the [ConfigMap resource reference](../resources/config_map_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_secret_v1_data
+
+- **Empty data:** `data = {}` is now stored in state as `{}` instead of SDKv2's `null`. A normal, refresh-enabled plan shows no change. Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update from `null` to `{}`; applying it changes Terraform state only and does not modify the Secret.
+- **Null data entries:** Entries such as `key = null` are now kept in Terraform state but still left out of the Secret. The first plan after upgrading shows a one-time in-place update (`+ "key" = null`) that does not modify the Secret.
 
 ## Data source: kubernetes_namespace_v1
 

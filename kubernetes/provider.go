@@ -258,7 +258,6 @@ func Provider() *schema.Provider {
 			"kubernetes_default_service_account":    resourceKubernetesDefaultServiceAccountV1("Deprecated; use kubernetes_default_service_account_v1."),
 			"kubernetes_default_service_account_v1": resourceKubernetesDefaultServiceAccountV1(""),
 			"kubernetes_config_map":                 resourceKubernetesConfigMapV1("Deprecated; use kubernetes_config_map_v1."),
-			"kubernetes_config_map_v1":              resourceKubernetesConfigMapV1(""),
 			"kubernetes_config_map_v1_data":         resourceKubernetesConfigMapV1Data(),
 			// kubernetes_secret_v1 is now handled by the Plugin Framework resource
 			"kubernetes_secret":                     resourceKubernetesSecretV1("Deprecated; use kubernetes_secret_v1."),
@@ -270,7 +269,6 @@ func Provider() *schema.Provider {
 			"kubernetes_endpoint_slice_v1":          resourceKubernetesEndpointSliceV1(),
 			"kubernetes_env":                        resourceKubernetesEnv(),
 			"kubernetes_limit_range":                resourceKubernetesLimitRangeV1("Deprecated; use kubernetes_limit_range_v1."),
-			"kubernetes_limit_range_v1":             resourceKubernetesLimitRangeV1(""),
 			"kubernetes_node_taint":                 resourceKubernetesNodeTaint(),
 			"kubernetes_persistent_volume":          resourceKubernetesPersistentVolumeV1("Deprecated; use kubernetes_persistent_volume_v1."),
 			"kubernetes_persistent_volume_v1":       resourceKubernetesPersistentVolumeV1(""),

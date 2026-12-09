@@ -225,6 +225,7 @@ moved {
 ```
 
 Moved state shows the same one-time updates for empty maps and `spec {}`. Verify that the plan does not replace the limit range. See the [LimitRange resource reference](../resources/limit_range_v1.md#metadata-and-upgrades) for further details.
+
 ## Resource: kubernetes_config_map_v1
 
 - **Existing state:** Upgrading does not require re-importing objects or manually editing state, including state written by provider 2.36.0 or earlier, before resource identity was introduced.

@@ -42,9 +42,10 @@ func (r *LimitRangeV1) Schema(ctx context.Context, req resource.SchemaRequest, r
 						// SDKv2 spec.limit: Optional TypeList with resource-quantity
 						// TypeMap children. The maps use common.QuantityType, whose semantic
 						// equality keeps the configured spelling when the API returns the
-						// canonical form ("1000m" comes back as "1"), as SDKv2's
-						// suppressEquivalentResourceQuantity did. The validator ports
-						// validateResourceList and also rejects a null element at plan time.
+						// canonical form ("1000m" comes back as "1"); SDKv2 planned an update
+						// for those on every plan. The validator rejects a value that does not
+						// parse, or a null element, at plan time; SDKv2 failed at apply for the
+						// first and dropped the second.
 						"limit": schema.ListNestedBlock{
 							Description: "Limits is the list of objects that are enforced.",
 							NestedObject: schema.NestedBlockObject{

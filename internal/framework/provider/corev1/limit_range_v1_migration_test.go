@@ -298,11 +298,12 @@ func TestAccLimitRange_UpgradeFromSDKV2_emptySpecMaps(t *testing.T) {
 
 // `spec {}`: SDKv2 stored spec = [] for an empty block and planned `+ spec {}` after every
 // apply. The first framework plan is a one-time update that adds the empty block to state,
-// without replacing the object, and the plan is empty after it.
+// without replacing or modifying the object, and the plan is empty after it.
 func TestAccLimitRange_UpgradeFromSDKV2_emptySpecBlock(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesLimitRangeV1MigrationConfig_emptySpecBlock(name)
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:     func() { testAccPreCheck(t) },
@@ -320,6 +321,7 @@ func TestAccLimitRange_UpgradeFromSDKV2_emptySpecBlock(t *testing.T) {
 				ExpectNonEmptyPlan: true,
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
 				},
 			},
 			{
@@ -332,6 +334,7 @@ func TestAccLimitRange_UpgradeFromSDKV2_emptySpecBlock(t *testing.T) {
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(limitRangeResourceName, limitRangeUIDPath),
+					sameResourceVersion.AddStateValue(limitRangeResourceName, limitRangeResourceVersionPath),
 					statecheck.ExpectKnownValue(limitRangeResourceName, tfjsonpath.New("spec"), knownvalue.ListSizeExact(1)),
 				},
 			},

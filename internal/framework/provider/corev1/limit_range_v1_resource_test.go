@@ -39,7 +39,7 @@ func limitPath(index int, attribute string) tfjsonpath.Path {
 
 // _basic starts from the required fields only, then sets the SDKv2 test's fields, then
 // updates metadata and spec. Its steps and assertions are a superset of SDKv2's
-// TestAccKubernetesLimitRangeV1_basic.
+// TestAccKubernetesLimitRange_basic.
 func TestAccKubernetesLimitRangeV1_basic(t *testing.T) {
 	var conf corev1api.LimitRange
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
@@ -678,8 +678,8 @@ func TestAccKubernetesLimitRangeV1_nullSpecMapValue(t *testing.T) {
 	})
 }
 
-// A quantity that does not parse is rejected at plan time, as SDKv2's validateResourceList
-// did.
+// A quantity that does not parse is rejected at plan time. SDKv2 had no check for it and
+// failed at apply.
 func TestAccKubernetesLimitRangeV1_invalidQuantity(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
 	config := testAccKubernetesLimitRangeV1Config_invalidQuantity(name)

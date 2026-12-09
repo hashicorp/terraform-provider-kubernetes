@@ -50,19 +50,9 @@ type MatchExpressionModel struct {
 // slices and maps because SDKv2 keeps null and empty apart for them.
 type sdkv2ClusterRoleStateV0 struct {
 	ID              string                          `json:"id"`
-	Metadata        []sdkv2ClusterRoleMetadataV0    `json:"metadata"`
+	Metadata        []common.SDKv2MetadataV0        `json:"metadata"`
 	Rule            []sdkv2ClusterRolePolicyRuleV0  `json:"rule"`
 	AggregationRule []sdkv2ClusterRoleAggregationV0 `json:"aggregation_rule"`
-}
-
-type sdkv2ClusterRoleMetadataV0 struct {
-	Annotations     map[string]string `json:"annotations"`
-	GenerateName    string            `json:"generate_name"`
-	Generation      int64             `json:"generation"`
-	Labels          map[string]string `json:"labels"`
-	Name            string            `json:"name"`
-	ResourceVersion string            `json:"resource_version"`
-	UID             string            `json:"uid"`
 }
 
 type sdkv2ClusterRolePolicyRuleV0 struct {

@@ -41,10 +41,10 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_role_v1` | v3.4.0 | [Role resource](#resource-kubernetes_role_v1) |
 | Resource | `kubernetes_role_binding_v1` | v3.5.0 | [RoleBinding resource](#resource-kubernetes_role_binding_v1) |
 | Resource | `kubernetes_cluster_role_binding_v1` | v3.5.0 | [ClusterRoleBinding resource](#resource-kubernetes_cluster_role_binding_v1) |
-| Resource | `kubernetes_cluster_role_v1` | v3.6.0 | [ClusterRole resource](#resource-kubernetes_cluster_role_v1) |
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
+| Resource | `kubernetes_cluster_role_v1` | v4.0.0 | [ClusterRole resource](#resource-kubernetes_cluster_role_v1) |
 | Resource | `kubernetes_deployment_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_daemon_set_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_stateful_set_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
@@ -191,7 +191,7 @@ Moved state shows the same one-time updates for empty metadata maps and `api_gro
 
 - **Aggregated roles:** For a ClusterRole with an `aggregation_rule`, the Kubernetes controller manager owns `.rules`. SDKv2 read them into `rule` and planned their removal if they were also configured. The Framework resource keeps `rule` empty for an aggregated role with no `rule` blocks and describes it by `aggregation_rule`. Upgrading does not plan a change for it. `rule` blocks configured next to an `aggregation_rule` are sent to the API and read back, as in SDKv2, so they plan an in-place update on every run only while the controller overwrites them, that is when the selectors match a ClusterRole. If you configure them, the first plan after upgrading, or after moving the role from `kubernetes_cluster_role`, shows a one-time in-place update that starts tracking them. Prefer to remove them and grant permissions through a ClusterRole that the `aggregation_rule` selects.
 - **Rule blocks are authoritative:** SDKv2 made `rule` `Optional` and `Computed`, so a configuration with no `rule` block left a ClusterRole's existing rules alone. A Framework block cannot be `Computed`, so omitting every `rule` block now plans removing all rules from a ClusterRole that has some, for example one imported or edited outside Terraform. Add the `rule` blocks you want to keep before you apply. A ClusterRole with an `aggregation_rule` is not affected, because its rules are owned by the Kubernetes controller manager.
-- **Rule attributes:** `api_groups`, `non_resource_urls`, `resource_names`, `resources` and `verbs` remain lists, so element order and index references such as `rule[0].verbs[0]` keep working. Terraform rejects `null` elements, as it did before the migration. `api_groups` must contain at least one element when it is set; omit it for a `non_resource_urls` rule. Omitted rule attributes are empty lists. A first plan with `-refresh=false` after upgrading shows an in-place update, because SDKv2 state holds `null` for an omitted `non_resource_urls` or `resource_names`; the update changes nothing in the cluster, and a normal refresh settles it.
+- **Rule attributes:** `api_groups`, `non_resource_urls`, `resource_names`, `resources` and `verbs` remain lists, so element order and index references such as `rule[0].verbs[0]` keep working. Terraform rejects `null` elements in these lists and in `aggregation_rule` `match_labels` and `values`; earlier versions accepted them without an error. `api_groups` must contain at least one element when it is set; omit it for a `non_resource_urls` rule. Omitted rule attributes are empty lists. A first plan with `-refresh=false` after upgrading shows an in-place update, because SDKv2 state holds `null` for an omitted `non_resource_urls` or `resource_names`. For a ClusterRole with an `aggregation_rule` and no `rule` blocks, it also drops the rules SDKv2 recorded from state, while they stay on the ClusterRole. The update changes nothing in the cluster, and a normal refresh settles it.
 - **Empty metadata maps:** Explicit `labels = {}` or `annotations = {}` can require a one-time in-place update from SDKv2's `null`. Conversely, a ClusterRole imported with an earlier provider version may have stored empty maps that now change to `null` when omitted from configuration. Neither replaces the ClusterRole.
 - **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
 - **Unset generated-name prefix:** Omitted `metadata.generate_name` changes from SDKv2's `""` to `null`. This state-only change needs no ClusterRole update or replacement.
@@ -210,6 +210,7 @@ moved {
 ```
 
 Moved state shows the same one-time update for explicitly empty metadata maps, and for `rule` blocks configured next to an `aggregation_rule`. Verify that the plan does not replace the ClusterRole. See the [ClusterRole resource reference](../resources/cluster_role_v1.md#migrating-from-kubernetes_cluster_role) for further details.
+
 ## Resource: kubernetes_priority_class_v1
 
 - **Value validation:** Plans now reject values outside the signed 32-bit range instead of silently wrapping them. User-defined classes are limited to `1000000000`.

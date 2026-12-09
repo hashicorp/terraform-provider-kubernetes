@@ -139,8 +139,7 @@ remove them and grant permissions to an aggregated role through a ClusterRole th
 
 The `rule` attributes `api_groups`, `non_resource_urls`, `resource_names`, `resources`
 and `verbs` are lists, so element order is significant and index references such as
-`rule[0].verbs[0]` work. Terraform rejects
-`null` elements, as it did before the migration. Omitted rule attributes default to an empty list, and `api_groups`
+`rule[0].verbs[0]` work. Terraform rejects `null` elements in these lists and in `aggregation_rule` `match_labels` and `values`; earlier versions accepted them without an error. Omitted rule attributes default to an empty list, and `api_groups`
 must contain at least one element when it is set. A rule that targets
 `non_resource_urls` omits `api_groups`.
 
@@ -181,7 +180,9 @@ that the rules are tracked. The ClusterRole is not replaced.
 
 A first plan with `-refresh=false` after upgrading also shows an in-place update, because
 SDKv2 state holds `null` for an omitted `generate_name`, `non_resource_urls` or
-`resource_names`. It changes nothing in the cluster, and a normal refresh settles it.
+`resource_names`. For a ClusterRole with an `aggregation_rule` and no `rule` blocks, the
+update also drops the rules SDKv2 recorded from state; they stay on the ClusterRole. The
+update changes nothing in the cluster, and a normal refresh settles it.
 
 ## Migrating from `kubernetes_cluster_role`
 

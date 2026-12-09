@@ -1,5 +1,5 @@
 ```release-note:note
-`resource/kubernetes_cluster_role_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state, including state written before resource identity was introduced, without re-import. `moved` blocks from the deprecated `kubernetes_cluster_role` resource are supported with Terraform 1.8 or later. Explicitly empty `labels` or `annotations` show a one-time in-place update after upgrading, never a replacement. A first plan with `-refresh=false` also shows an in-place update that sets an unset `generate_name` to `null` and omitted `non_resource_urls` and `resource_names` to empty lists; it changes nothing in the cluster. See the Plugin Framework upgrade guide for details.
+`resource/kubernetes_cluster_role_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state, including state written before resource identity was introduced, without re-import. `moved` blocks from the deprecated `kubernetes_cluster_role` resource are supported with Terraform 1.8 or later. Explicitly empty `labels` or `annotations` show a one-time in-place update after upgrading, never a replacement. A first plan with `-refresh=false` also shows an in-place update that sets an unset `generate_name` to `null` and omitted `non_resource_urls` and `resource_names` to empty lists, and, for a ClusterRole with an `aggregation_rule` and no `rule` blocks, drops the rules SDKv2 recorded from state; it changes nothing in the cluster. See the Plugin Framework upgrade guide for details.
 ```
 
 ```release-note:breaking-change
@@ -11,5 +11,5 @@
 ```
 
 ```release-note:breaking-change
-`resource/kubernetes_cluster_role_v1`: `null` is no longer accepted as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it and silently dropped the entry.
+`resource/kubernetes_cluster_role_v1`: `null` is no longer accepted as an element of `rule` lists (`api_groups`, `non_resource_urls`, `resource_names`, `resources`, `verbs`), of `aggregation_rule` `match_labels` and `match_expressions.values`, or as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it without an error, and sent a `null` in a `rule` list as an empty string.
 ```

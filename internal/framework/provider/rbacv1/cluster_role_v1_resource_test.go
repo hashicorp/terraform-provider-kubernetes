@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -1034,8 +1035,8 @@ func testAccClusterRoleCheckExternalMetadata(name string) resource.TestCheckFunc
 
 // TestAccClusterRole_ruleValidation checks plan-time validation of the rule attributes.
 // SDKv2 required at least one api_groups item when it was set, and let every other
-// attribute be empty. Null elements are rejected, as they are by SDKv2 and every released
-// provider version, because Terraform core rejects null list elements for these attributes.
+// attribute be empty. Null elements are rejected at plan time; SDKv2 accepted them and
+// sent an empty string in their place.
 func TestAccClusterRole_ruleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, rule, expectError string
@@ -1074,6 +1075,174 @@ func TestAccClusterRole_ruleValidation(t *testing.T) {
 				Steps:                    []resource.TestStep{step},
 			})
 		})
+	}
+}
+
+// TestAccClusterRole_aggregationRuleValidation checks that null elements in the
+// selector's match_labels and values are rejected at plan time, which SDKv2 did not do,
+// and that the same selector with non-null elements is accepted.
+func TestAccClusterRole_aggregationRuleValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, selector, expectError string
+	}{
+		{"nullMatchLabelValue", `match_labels = {
+        a = null
+      }`, "Null Map Value"},
+		{"nullExpressionValue", `match_expressions {
+        key      = "a"
+        operator = "In"
+        values   = ["b", null]
+      }`, "Null Set Value"},
+		{"nonNullElements", `match_labels = {
+        a = "b"
+      }
+
+      match_expressions {
+        key      = "a"
+        operator = "In"
+        values   = ["b"]
+      }`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "tf-acc-test-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
+			config := testAccClusterRoleConfig_aggregationSelector(name, tc.selector)
+			step := resource.TestStep{
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: tc.expectError == "",
+			}
+			if tc.expectError != "" {
+				step.ExpectError = regexp.MustCompile(tc.expectError)
+			}
+			resource.ParallelTest(t, resource.TestCase{
+				PreCheck:                 func() { testAccPreCheck(t) },
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps:                    []resource.TestStep{step},
+			})
+		})
+	}
+}
+
+// TestAccClusterRole_removeAggregationRule removes the aggregation_rule from a ClusterRole
+// whose rules the controller manager filled, with no `rule` blocks configured. The rules
+// the controller copied in must be removed by the same apply, so that the role no longer
+// grants them and the next plan is empty.
+func TestAccClusterRole_removeAggregationRule(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	aggregated := testAccClusterRoleConfig_aggRuleSource(name)
+	removed := testAccClusterRoleConfig_aggRuleSourceRemoved(name)
+	var uid string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: aggregated,
+				Check:  testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+			},
+			{
+				PreConfig: func() { testAccClusterRoleWaitForAggregatedRules(t, name) },
+				Config:    removed,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					testAccClusterRoleCheckLiveRuleCount(name, 0),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "rule.#", "0"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "aggregation_rule.#", "0"),
+				),
+			},
+			{
+				ResourceName:      clusterRoleResourceName,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+		},
+	})
+}
+
+// TestAccClusterRole_externalMetadataSurvivesFirstLabel adds the first label and the
+// first annotation to a ClusterRole that already holds keys added outside Terraform. The
+// outside keys must survive: a patch that adds the whole map would replace them.
+func TestAccClusterRole_externalMetadataSurvivesFirstLabel(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	noMetadata := testAccClusterRoleConfig_noMetadataMaps(name)
+	firstMetadata := testAccClusterRoleConfig_firstMetadataMaps(name)
+	var uid string
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccClusterRoleCheckDestroy,
+		Steps: []resource.TestStep{
+			{
+				Config: noMetadata,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					resource.TestCheckNoResourceAttr(clusterRoleResourceName, "metadata.0.labels.%"),
+				),
+			},
+			{
+				PreConfig: func() { testAccClusterRoleInjectExternalMetadata(t, name) },
+				Config:    firstMetadata,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(clusterRoleResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccClusterRoleCheckExists(clusterRoleResourceName, &uid),
+					testAccClusterRoleCheckExternalMetadata(name),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.labels.team", "platform"),
+					resource.TestCheckResourceAttr(clusterRoleResourceName, "metadata.0.annotations.team", "platform"),
+				),
+			},
+		},
+	})
+}
+
+// testAccClusterRoleWaitForAggregatedRules waits until the controller manager has filled
+// the rules of the aggregated ClusterRole name.
+func testAccClusterRoleWaitForAggregatedRules(t *testing.T, name string) {
+	t.Helper()
+	conn, err := testAccClusterRoleClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
+		role, err := conn.RbacV1().ClusterRoles().Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("get ClusterRole %q: %v", name, err)
+		}
+		if len(role.Rules) > 0 {
+			return
+		}
+	}
+	t.Fatalf("the controller manager did not fill the rules of ClusterRole %q", name)
+}
+
+// testAccClusterRoleCheckLiveRuleCount checks the number of rules on the live object,
+// which state cannot show for an aggregated ClusterRole.
+func testAccClusterRoleCheckLiveRuleCount(name string, want int) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		conn, err := testAccClusterRoleClient()
+		if err != nil {
+			return err
+		}
+		role, err := conn.RbacV1().ClusterRoles().Get(context.Background(), name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if len(role.Rules) != want {
+			return fmt.Errorf("ClusterRole %q has %d rules, want %d: %v", name, len(role.Rules), want, role.Rules)
+		}
+		return nil
 	}
 }
 
@@ -1477,6 +1646,99 @@ resource "kubernetes_cluster_role_v1" "source" {
     api_groups = [""]
     resources  = ["pods", "pods/log"]
     verbs      = ["get", "list"]
+  }
+}
+`, name)
+}
+
+// testAccClusterRoleConfig_aggRuleSourceRemoved is testAccClusterRoleConfig_aggRuleSource
+// with the aggregation_rule removed from the aggregated role.
+func testAccClusterRoleConfig_aggRuleSourceRemoved(name string) string {
+	return fmt.Sprintf(`
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_cluster_role_v1" "source" {
+  metadata {
+    labels = {
+      "rbac.example.com/aggregate-to-monitoring-%[1]s" = "true"
+    }
+    name = "%[1]s-source"
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods", "pods/log"]
+    verbs      = ["get", "list"]
+  }
+}
+`, name)
+}
+
+func testAccClusterRoleConfig_aggregationSelector(name, selector string) string {
+	return fmt.Sprintf(`
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  aggregation_rule {
+    cluster_role_selectors {
+      %[2]s
+    }
+  }
+}
+`, name, selector)
+}
+
+func testAccClusterRoleConfig_noMetadataMaps(name string) string {
+	return fmt.Sprintf(`
+provider "kubernetes" {
+  ignore_annotations = ["^external\\.io/"]
+  ignore_labels      = ["^external\\.io/"]
+}
+
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["get"]
+  }
+}
+`, name)
+}
+
+func testAccClusterRoleConfig_firstMetadataMaps(name string) string {
+	return fmt.Sprintf(`
+provider "kubernetes" {
+  ignore_annotations = ["^external\\.io/"]
+  ignore_labels      = ["^external\\.io/"]
+}
+
+resource "kubernetes_cluster_role_v1" "test" {
+  metadata {
+    name = %[1]q
+
+    annotations = {
+      team = "platform"
+    }
+
+    labels = {
+      team = "platform"
+    }
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods"]
+    verbs      = ["get"]
   }
 }
 `, name)

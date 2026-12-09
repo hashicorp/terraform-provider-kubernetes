@@ -47,21 +47,6 @@ func setAggregatedRulesTracked(ctx context.Context, plan ClusterRoleModel, priva
 	return private.SetKey(ctx, aggregatedRulesTrackedKey, value)
 }
 
-func (r *ClusterRoleV1) conn() (kubernetes.KubeClientsets, error) {
-	if r.SDKv2Meta == nil {
-		return nil, fmt.Errorf("provider meta is not configured")
-	}
-	meta := r.SDKv2Meta()
-	if meta == nil {
-		return nil, fmt.Errorf("provider meta is not configured")
-	}
-	clientsets, ok := meta.(kubernetes.KubeClientsets)
-	if !ok {
-		return nil, fmt.Errorf("provider meta does not implement kubernetes.KubeClientsets")
-	}
-	return clientsets, nil
-}
-
 func (r *ClusterRoleV1) identity(name string) common.ResourceIdentity {
 	return common.ResourceIdentity{
 		APIVersion: types.StringValue(clusterRoleAPIVersion),
@@ -88,12 +73,7 @@ func (r *ClusterRoleV1) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	clientset, err := r.conn()
-	if err != nil {
-		resp.Diagnostics.AddError("kubernetes client error", err.Error())
-		return
-	}
-	conn, err := clientset.MainClientset()
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return
@@ -139,12 +119,7 @@ func (r *ClusterRoleV1) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
-	clientset, err := r.conn()
-	if err != nil {
-		resp.Diagnostics.AddError("kubernetes client error", err.Error())
-		return
-	}
-	conn, err := clientset.MainClientset()
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return
@@ -177,11 +152,7 @@ func (r *ClusterRoleV1) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 	tflog.Info(ctx, "Received ClusterRole", map[string]any{"cluster_role": fmt.Sprintf("%#v", out)})
 
-	filters, ok := r.SDKv2Meta().(kubernetes.MetadataFilters)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected provider metadata", "Provider metadata does not implement kubernetes.MetadataFilters.")
-		return
-	}
+	filters := r.SDKv2Meta().(kubernetes.MetadataFilters)
 	metadata, diags := common.FlattenMetadata(ctx, out.ObjectMeta, state.Metadata, filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -233,18 +204,22 @@ func (r *ClusterRoleV1) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	clientset, err := r.conn()
-	if err != nil {
-		resp.Diagnostics.AddError("kubernetes client error", err.Error())
-		return
-	}
-	conn, err := clientset.MainClientset()
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return
 	}
 
 	name := state.ID.ValueString()
+
+	live, err := conn.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		resp.Diagnostics.AddError(
+			"error reading ClusterRole",
+			fmt.Sprintf("Failed to read ClusterRole %q: %s", name, err.Error()),
+		)
+		return
+	}
 
 	var stateMetadata, planMetadata common.MetadataModel
 	if len(state.Metadata) > 0 {
@@ -254,14 +229,31 @@ func (r *ClusterRoleV1) Update(ctx context.Context, req resource.UpdateRequest, 
 		planMetadata = plan.Metadata[0]
 	}
 
-	// Build the patch from prior Terraform state to plan so that only Terraform-managed
-	// keys are modified. Externally added and provider-ignored keys are absent from
-	// state (filtered during Read) and so never appear in the diff.
-	ops := common.MetadataPatchOps("/metadata/", stateMetadata, planMetadata)
+	// Diff the managed keys against the live maps, so that adding the first label or
+	// annotation does not replace a map that holds keys added outside Terraform.
+	ops := common.MetadataPatchOpsAgainstLive("/metadata/", stateMetadata, planMetadata, live.ObjectMeta)
+
+	tracked, diags := req.Private.GetKey(ctx, aggregatedRulesTrackedKey)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	stateAggregated, planAggregated := len(state.AggregationRule) > 0, len(plan.AggregationRule) > 0
+
+	// The controller manager owns the rules of a ClusterRole that stays aggregated with
+	// no `rule` blocks. Prior state can still hold its rules, from SDKv2 or a plan made
+	// with -refresh=false, and the plan holds none: patching them would empty the role
+	// until the controller fills it again.
+	controllerOwnedRules := stateAggregated && planAggregated && len(plan.Rule) == 0 && len(tracked) == 0
+
+	// Removing the aggregation rule hands the rules back to Terraform. State holds no
+	// rules for an untracked aggregated role, so always send the planned rules, or the
+	// rules the controller copied in would stay on the role.
+	aggregationRemoved := stateAggregated && !planAggregated
 
 	// SDKv2 patched rules index by index (remove, replace, add) and ended with the
 	// planned list. Replacing /rules in one operation produces the same result.
-	if !clusterRoleRulesEqual(state.Rule, plan.Rule) {
+	if !controllerOwnedRules && (aggregationRemoved || !clusterRoleRulesEqual(state.Rule, plan.Rule)) {
 		rules, diags := expandClusterRoleRules(plan.Rule)
 		resp.Diagnostics.Append(diags...)
 		if resp.Diagnostics.HasError() {
@@ -285,20 +277,12 @@ func (r *ClusterRoleV1) Update(ctx context.Context, req resource.UpdateRequest, 
 		}
 	}
 
-	// Nothing to patch: fetch the object to refresh computed fields rather than send an
-	// empty patch, which the API rejects.
+	// Nothing to patch: fill computed fields from the object already fetched rather than
+	// send an empty patch, which the API rejects.
 	if len(ops) == 0 {
-		out, err := conn.RbacV1().ClusterRoles().Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			resp.Diagnostics.AddError(
-				"error reading ClusterRole",
-				fmt.Sprintf("Failed to read ClusterRole %q: %s", name, err.Error()),
-			)
-			return
-		}
-		applyClusterRolePlanResult(&plan, out)
+		applyClusterRolePlanResult(&plan, live)
 		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-		resp.Diagnostics.Append(resp.Identity.Set(ctx, r.identity(out.Name))...)
+		resp.Diagnostics.Append(resp.Identity.Set(ctx, r.identity(live.Name))...)
 		resp.Diagnostics.Append(setAggregatedRulesTracked(ctx, plan, resp.Private)...)
 		return
 	}
@@ -333,12 +317,7 @@ func (r *ClusterRoleV1) Delete(ctx context.Context, req resource.DeleteRequest, 
 		return
 	}
 
-	clientset, err := r.conn()
-	if err != nil {
-		resp.Diagnostics.AddError("kubernetes client error", err.Error())
-		return
-	}
-	conn, err := clientset.MainClientset()
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
 		return

@@ -42,6 +42,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
 | Resource | `kubernetes_config_map_v1` | v3.7.0 | [ConfigMap resource](#resource-kubernetes_config_map_v1) |
+| Resource | `kubernetes_secret_v1_data` | v3.7.0 | [Secret data resource](#resource-kubernetes_secret_v1_data) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -254,6 +255,16 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty maps. Verify that the plan does not replace the Config Map. See the [ConfigMap resource reference](../resources/config_map_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_secret_v1_data
+
+The one-time updates below change Terraform state only. They do not update or replace the Secret.
+
+- **Empty data map:** `data = {}` is now stored as `{}` instead of `null`. A normal plan shows no change. Running `terraform plan -refresh=false` immediately after upgrading shows a one-time update from `null` to `{}`. Expressions such as `coalesce(kubernetes_secret_v1_data.example.data, ...)` now return `{}` instead of the fallback.
+- **Null data entries:** Entries such as `key = null` are still left out of the Secret, but are now kept in state. The first plan after upgrading shows a one-time update (`+ "key" = null`). Expressions that read `data` now see the key: `lookup` returns `null` instead of the fallback, and `keys()`, `length()` and `for` expressions include it.
+- **Failed updates:** If an update fails, for example because another field manager owns a key, Terraform keeps the previous state instead of saving the planned values. The next plan shows the change again.
+- **Omitted `force`:** An omitted `force` is now always `null` in state. Earlier versions could store `false` after `force` was set and later removed. In that case, the first plan after upgrading shows a one-time update from `false` to `null`. Removing `force = false` from the configuration now shows the same update.
+- **Destroy errors:** If Terraform cannot read the Secret during destroy, for example because of a permission error or timeout, destroy now fails and the resource stays in state for a retry. Earlier versions dropped the resource from state without releasing its keys.
 
 ## Data source: kubernetes_namespace_v1
 

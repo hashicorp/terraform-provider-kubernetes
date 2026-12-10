@@ -202,7 +202,6 @@ moved {
 
 Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the priority class. See the [PriorityClass resource reference](../resources/priority_class_v1.md#metadata-and-upgrades) for further details.
 
-
 ## Resource: kubernetes_limit_range_v1
 
 - **Empty maps:** For `labels`, `annotations` or a limit map such as `min` or `max_limit_request_ratio`, the first plan may show `null` to `{}` when you explicitly configure `{}`, or `{}` to `null` when you omit the map and SDKv2 stored it as `{}` after a refresh. Both are one-time, in-place changes to Terraform state; the LimitRange is not modified. An import followed by a plan can show the same update for `{}` maps.

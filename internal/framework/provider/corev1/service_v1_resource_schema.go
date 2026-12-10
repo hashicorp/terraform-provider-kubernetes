@@ -50,7 +50,7 @@ func (r *ServiceV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *
 		Blocks: map[string]schema.Block{
 			"metadata": serviceMetadataSchema(),
 			"spec":     serviceSpecSchema(),
-			// SDKv2 exposes only create; delete uses its implicit 20-minute timeout.
+			// Only create has a configurable timeout. Delete uses the fixed 20-minute timeout.
 			"timeouts": timeouts.Block(ctx, timeouts.Opts{Create: true}),
 		},
 	}
@@ -235,8 +235,7 @@ func serviceSpecSchema() schema.ListNestedBlock {
 							Computed:    true,
 							Default:     stringdefault.StaticString(""),
 						},
-						// SDKv2's unnamed-port state is "", including after import.
-						// Keep that established output rather than converting it to null.
+						// An unnamed port is recorded as "", including after import.
 						"name": schema.StringAttribute{
 							Description: "The name of this port within the service. All ports within the service must have unique names. Optional if only one ServicePort is defined on this service. Defaults to an empty string for an unnamed port.",
 							Optional:    true,

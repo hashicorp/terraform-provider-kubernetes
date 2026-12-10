@@ -262,9 +262,8 @@ func (r *CronJobV1) Delete(ctx context.Context, req resource.DeleteRequest, resp
 	}
 }
 
-// expandCronJobSpec converts the single "spec" element at path at with SDKv2's
-// field semantics: history limits are sent only when they differ from the
-// defaults. config is passed for a write payload, see podspec.Built.ExpandSpec.
+// expandCronJobSpec omits history limits that equal their defaults. For writes, pass config so
+// ExpandSpec can distinguish omitted fields from explicit zeroes.
 func expandCronJobSpec(ctx context.Context, value types.List, config *tfsdk.Config, at path.Path) (batch.CronJobSpec, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	spec, ok := singleObject(value)

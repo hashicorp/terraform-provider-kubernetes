@@ -44,13 +44,9 @@ func (r *RoleV1) Configure(_ context.Context, req resource.ConfigureRequest, res
 	r.SDKv2Meta = req.ProviderData.(func() any)
 }
 
-// UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity].
-//
-// Without this, any Role created by provider 2.37.x or older fails its first plan with
-// "Unable to Upgrade Resource Identity": identity shipped in 2.38.0, so older state carries
-// identity_schema_version 0 and no identity, and Terraform asks for an upgrade whenever the
-// stored version differs from the declared one — even when nothing is stored. SDKv2 answers
-// that generically in its gRPC server; the framework requires each resource to supply it.
+// UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity] for roles predating
+// resource identity. State from 2.37.x or earlier has identity version zero and no identity
+// data; Read fills in the upgraded identity.
 func (r *RoleV1) UpgradeIdentity(ctx context.Context) map[int64]resource.IdentityUpgrader {
 	return common.UpgradeNamespacedIdentity(roleKind, rbacAPIVersion)
 }
@@ -111,10 +107,8 @@ func (r *RoleV1) moveFromDeprecatedRole(ctx context.Context, req resource.MoveSt
 		return
 	}
 
-	// SDKv2 has no null for primitives, so it stores an unset generate_name as "".
-	// Carrying that across verbatim leaves state holding "" where the framework would
-	// hold null, and a plan that skips refresh then sees a change on a ForceNew
-	// attribute. Normalise here, as the namespace mover does.
+	// Normalize an unset generate_name from "" to null so that a plan without refresh does not
+	// replace the Role.
 	generateName := types.StringNull()
 	if m.GenerateName != "" {
 		generateName = types.StringValue(m.GenerateName)

@@ -1045,7 +1045,8 @@ func (c pdbStateCheck) CheckState(_ context.Context, req statecheck.CheckStateRe
 	if c.compare {
 		wantVersion = 1
 	}
-	// Released SDKv2 versions had no identity; the Framework resource records one.
+	// The baseline release did not record a PDB identity. The upgraded resource must record
+	// one.
 	if found == nil || found.SchemaVersion != wantVersion || (len(found.IdentityValues) != 0) != c.compare {
 		resp.Error = fmt.Errorf("PDB absent or schema/identity contract changed: %#v", found)
 		return

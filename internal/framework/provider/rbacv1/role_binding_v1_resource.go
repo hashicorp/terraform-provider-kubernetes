@@ -28,9 +28,7 @@ var (
 
 // RoleBindingV1 is the Plugin Framework resource for kubernetes_role_binding_v1.
 type RoleBindingV1 struct {
-	// SDKv2Meta is a function that returns the provider metadata (KubeClientsets).
-	// It bridges the mux setup where the framework provider delegates client
-	// creation to the SDKv2 provider configuration.
+	// Resolve the shared Kubernetes clients after provider configuration.
 	SDKv2Meta func() any
 }
 
@@ -45,7 +43,6 @@ func (r *RoleBindingV1) Metadata(_ context.Context, req resource.MetadataRequest
 	resp.TypeName = req.ProviderTypeName + "_role_binding_v1"
 }
 
-// Configure stores the SDKv2Meta function passed through from the mux provider.
 func (r *RoleBindingV1) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
@@ -59,8 +56,7 @@ func (r *RoleBindingV1) Configure(_ context.Context, req resource.ConfigureReque
 	r.SDKv2Meta = sdkv2Meta
 }
 
-// MoveState returns the StateMover handlers that enable `moved {}` block support
-// for migrating from the deprecated kubernetes_role_binding (SDKv2) resource.
+// MoveState handles cross-type moves from the deprecated kubernetes_role_binding resource.
 func (r *RoleBindingV1) MoveState(_ context.Context) []resource.StateMover {
 	return []resource.StateMover{{StateMover: moveStateFromKubernetesRoleBindingHandler}}
 }
@@ -119,7 +115,7 @@ func moveStateFromKubernetesRoleBindingHandler(ctx context.Context, req resource
 		},
 		Namespace: types.StringValue(m.Namespace),
 	}
-	// Normalize SDKv2's unset prefix even when the first plan skips refresh.
+	// Normalize an unset prefix even when the first plan skips refresh.
 	if m.GenerateName != "" {
 		meta.GenerateName = types.StringValue(m.GenerateName)
 	}

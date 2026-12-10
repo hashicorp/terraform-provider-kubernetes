@@ -85,11 +85,9 @@ func (b *Built) ObjectType() basetypes.ObjectTypable {
 	return b.objectType
 }
 
-// ExpandSpec converts the "spec" list at path at into a PodSpec with the SDKv2
-// expander. Unknown values are rejected unless the schema marks them
-// API-computed. A write payload passes the configuration, which decides how
-// zero-valued podZeroBlockUnset blocks are sent; without one they are unset,
-// so expansions of a plan and a state agree.
+// ExpandSpec converts the spec block to a PodSpec. Only API-computed fields may be unknown.
+// Pass config for writes to distinguish explicitly configured zero-valued blocks from omitted
+// ones; plan and state comparisons omit them when config is unavailable.
 func (b *Built) ExpandSpec(ctx context.Context, value types.List, config *tfsdk.Config, at path.Path) (corev1.PodSpec, diag.Diagnostics) {
 	var diagnostics diag.Diagnostics
 	configured := types.ListNull(b.objectType)
@@ -138,8 +136,8 @@ func (b *Built) FlattenSpec(ctx context.Context, spec corev1.PodSpec, baseline t
 	return value.(types.List), diagnostics
 }
 
-// RefreshSpec is FlattenSpec for reads, with the prior state as the baseline.
-// An API-defaulted string configured as "" records the live value, as SDKv2 did.
+// RefreshSpec flattens a live PodSpec using prior state as a baseline. An API-defaulted string
+// configured as "" records the live value.
 func (b *Built) RefreshSpec(ctx context.Context, spec corev1.PodSpec, baseline types.List, at path.Path) (types.List, diag.Diagnostics) {
 	r := *b
 	r.refresh = true
@@ -207,9 +205,8 @@ func podTolerationMatches(element attr.Value, toleration corev1.Toleration) bool
 	return true
 }
 
-// A pod security_context holding only zero values is sent as unset, as SDKv2
-// sent it as [nil], unless its configuration sets a bool or a nested block:
-// SDKv2 then sent runAsNonRoot = false, which Pod Security admission checks.
+// A zero-valued security_context is omitted unless a bool or nested block was configured. In
+// that case send runAsNonRoot = false: Pod Security admission distinguishes it from omission.
 var podZeroBlockUnset = map[string]bool{"spec.security_context": true}
 
 // podUnsetZeroBlocks sends the zero-valued podZeroBlockUnset blocks of raw as
@@ -238,8 +235,8 @@ func podSpecBlock(spec types.List, name string) []attr.Value {
 	return block.Elements()
 }
 
-// podConfigSets reports whether a configured value is one SDKv2 sent: any
-// bool, non-empty string or collection, or nested block element.
+// podConfigSets reports whether the configured value contributes to the API payload: a bool, a
+// nonempty string or collection, or a nested block element.
 func podConfigSets(value attr.Value) bool {
 	if value == nil || value.IsNull() {
 		return false
@@ -258,7 +255,7 @@ func podConfigSets(value attr.Value) bool {
 	return podNonzeroValue(value)
 }
 
-// podSpecAPIValue converts a known Framework value into SDKv2 expander input.
+// podSpecAPIValue converts a planned PodSpec value into the input for the shared expander.
 func podSpecAPIValue(ctx context.Context, value attr.Value, at path.Path, key string, computed map[string]bool, diagnostics *diag.Diagnostics) interface{} {
 	// These pointer fields were absent from older state. In particular, an
 	// omitted host_users must never become false through ValueBool().
@@ -327,7 +324,7 @@ func podSpecAPIValue(ctx context.Context, value attr.Value, at path.Path, key st
 			}
 			result = append(result, podSpecAPIValue(ctx, entry, at.AtListIndex(index), key, computed, diagnostics))
 		}
-		// The SDKv2 expanders read sets as *schema.Set.
+		// The shared expanders expect sets as *schema.Set.
 		hash := sdkschema.HashString
 		if v.ElementType(ctx).Equal(types.Int64Type) {
 			hash = sdkschema.HashInt
@@ -405,8 +402,8 @@ func podSpecBlockPaths(object schema.NestedBlockObject, prefix string, blocks ma
 	}
 }
 
-// podSpecStateValue converts SDKv2 flattener output into a value of typ, with
-// prior deciding null versus empty.
+// podSpecStateValue converts flattened API data to typ, using prior to distinguish null from
+// empty.
 func podSpecStateValue(ctx context.Context, typ attr.Type, raw interface{}, prior attr.Value, names []string, key string, b *Built, diagnostics *diag.Diagnostics) attr.Value {
 	// Older state never owned these optional fields. Do not adopt admission
 	// values during upgrade; import has no baseline and records the live value.
@@ -697,8 +694,8 @@ func podAbsentZeroBlocks(b *Built) map[string]bool {
 	return result
 }
 
-// expandSDKPodSpec adapts object arguments to SDKv2 singleton lists without
-// changing the caller's value.
+// expandSDKPodSpec converts object arguments to singleton lists for expansion without mutating
+// its input.
 func expandSDKPodSpec(spec []interface{}) (*corev1.PodSpec, error) {
 	adapted := make([]interface{}, len(spec))
 	for i, entry := range spec {
@@ -749,7 +746,7 @@ func expandSDKPodSpec(spec []interface{}) (*corev1.PodSpec, error) {
 	return kubernetes.ExpandPodSpec(adapted)
 }
 
-// flattenSDKPodSpec adapts SDKv2 singleton lists to object arguments.
+// flattenSDKPodSpec unwraps singleton lists to produce object arguments.
 func flattenSDKPodSpec(spec corev1.PodSpec) ([]interface{}, error) {
 	flat, err := kubernetes.FlattenPodSpec(spec)
 	if err != nil {

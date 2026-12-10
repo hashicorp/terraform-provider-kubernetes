@@ -55,7 +55,7 @@ func (r *PodDisruptionBudgetV1) client() (policyclient.PolicyV1Interface, kubern
 		diags.AddError("Provider not configured", "The SDKv2 provider metadata is unavailable.")
 		return nil, nil, diags
 	}
-	// Resolve lazily: the mux configures the SDKv2 server independently.
+	// Resolve the client lazily because the mux configures each server independently.
 	meta := r.SDKv2Meta()
 	if meta == nil || (reflect.ValueOf(meta).Kind() == reflect.Pointer && reflect.ValueOf(meta).IsNil()) {
 		diags.AddError("Provider not configured", "The SDKv2 provider metadata is unavailable.")

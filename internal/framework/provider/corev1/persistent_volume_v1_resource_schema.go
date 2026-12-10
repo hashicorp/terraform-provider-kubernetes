@@ -19,8 +19,8 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
-// persistentVolumeSpecAdapter adapts the spec block to the SDKv2 expander and
-// flattener, which the deprecated resource and the data source still use.
+// persistentVolumeSpecAdapter converts the spec block to and from the representation shared by
+// the volume resource and data source.
 var persistentVolumeSpecAdapter = sync.OnceValue(func() *common.SDKv2BlockAdapter {
 	return common.NewSDKv2BlockAdapter("spec", persistentVolumeSpecBlock(), "spec.capacity")
 })

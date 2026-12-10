@@ -68,11 +68,9 @@ func (p *PodV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, 
 	}
 }
 
-// Kubernetes rejects most Pod spec updates, including fields SDKv2 left
-// updatable. Replace the Pod when Update, which patches only the fields that
-// podV1ApplySpecPatch sets, cannot make the live Pod match the planned spec.
-// The prior state stands in for a Pod that no longer exists; Update then
-// reports it as missing.
+// Replace the Pod only if the supported update patch cannot bring the live spec into agreement
+// with the plan. If the Pod is already gone, compare against prior state and let Update report
+// the missing object.
 func (p *PodV1) planSpecReplacement(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	var planned, prior types.List
 	var id types.String

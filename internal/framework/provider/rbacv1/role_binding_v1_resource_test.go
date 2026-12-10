@@ -143,7 +143,7 @@ func TestRoleBindingReadMissingAndErrors(t *testing.T) {
 // verifies all computed fields are populated, and confirms import round-trips
 // without drift.
 func TestAccRoleBinding_basic(t *testing.T) {
-	// RBAC names may contain colons, as in SDKv2's TestAccKubernetesRoleBindingV1_basic.
+	// Colons are valid in RBAC path-segment names.
 	name := "tf-acc-test:" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 	resourceName := "kubernetes_role_binding_v1.test"
 
@@ -534,9 +534,8 @@ func TestAccRoleBinding_disappears(t *testing.T) {
 	})
 }
 
-// TestAccRoleBinding_subjectReorder replays the SDKv2 _Bug sequence on the
-// Framework resource: removing subjects from the front and middle and
-// inserting at the front must update in place and converge with no drift.
+// Removing or inserting subjects at different positions must update the binding in place and
+// converge.
 func TestAccRoleBinding_subjectReorder(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-rb")
 	resourceName := "kubernetes_role_binding_v1.test"
@@ -632,11 +631,7 @@ func TestAccRoleBinding_computedAPIGroup(t *testing.T) {
 	})
 }
 
-// TestAccRoleBinding_noRefreshLabelUpdate reproduces the review scenario for
-// skipping unchanged subjects: a subject is removed outside Terraform, then a
-// label-only change is applied with -refresh=false. Update must patch only
-// metadata, as SDKv2 did when !d.HasChange("subject"), so the apply succeeds
-// and the out-of-band subject removal is left untouched.
+// A label-only apply with -refresh=false must not restore a subject removed outside Terraform.
 func TestAccRoleBinding_noRefreshLabelUpdate(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-rb")
 	resourceName := "kubernetes_role_binding_v1.test"
@@ -968,11 +963,8 @@ func TestAccRoleBinding_validation(t *testing.T) {
 
 // ── Check helpers ─────────────────────────────────────────────────────────────
 
-// TestAccRoleBinding_externalMetadataSubjectUpdate adds an ignored annotation and
-// label outside Terraform, then updates only the subjects. With no managed
-// metadata, the patch must leave both maps alone (the namespace K8S-CRUD-006
-// regression). Step 3 also adds unignored keys: they are removed, as in SDKv2,
-// and the ignored ones survive.
+// A subject-only update must leave ignored metadata intact even when Terraform manages no
+// metadata keys. Unignored keys added in step 3 are removed.
 func TestAccRoleBinding_externalMetadataSubjectUpdate(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-rb")
 	resourceName := "kubernetes_role_binding_v1.test"

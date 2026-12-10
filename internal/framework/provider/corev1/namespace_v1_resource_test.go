@@ -209,21 +209,13 @@ func TestNamespaceReadMissingWithoutIdentity(t *testing.T) {
 	}
 }
 
-// mainClientset resolves a Kubernetes client the same way the resource does at runtime:
-// through the SDKv2 provider meta that the framework provider is handed at configure
-// time. The SDKv2 test file uses the package-level testAccProvider, which does not exist
-// in this package.
+// mainClientset obtains the client from the same provider configuration as the resource under
+// test.
 func mainClientset() (*k8sclient.Clientset, error) {
 	return sdkv2providerMeta()().(kubernetes.KubeClientsets).MainClientset()
 }
 
-// nullMetadataMap asserts that a metadata map is null rather than an empty map.
-//
-// SDKv2 could not tell the two apart, so its tests assert `metadata.0.labels.% == 0`.
-// The framework can, and an omitted map stays null — which has no "%" entry in the
-// flatmap at all, so the SDKv2 form of the assertion fails with "attribute not found"
-// rather than a value mismatch. Asserting null directly also catches a regression that
-// turns null into an empty map.
+// nullMetadataMap distinguishes null from {}, which a flat-map element count cannot do.
 func nullMetadataMap(attr string) statecheck.StateCheck {
 	return statecheck.ExpectKnownValue(
 		namespaceResourceName,
@@ -516,13 +508,8 @@ func TestAccKubernetesNamespaceV1_generatedName(t *testing.T) {
 	})
 }
 
-// Keys containing "/" require escaping: it separates tokens in an RFC 6901
-// pointer and must be written as "~1".
-//
-// The SDKv2 suite only creates such keys, and a create sends the whole object rather
-// than a patch, so the escaping was never actually exercised. The second step here
-// changes one escaped key's value, removes another, and adds a third, producing
-// Replace, Remove, and Add operations against escaped paths.
+// Exercise RFC 6901 escaping on an update: adding, replacing and removing keys containing "/"
+// must use "~1" in each patch path.
 func TestAccKubernetesNamespaceV1_withSpecialCharacters(t *testing.T) {
 	var conf k8sv1.Namespace
 	nsName := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -845,9 +832,6 @@ func testAccCheckKubernetesDefaultServiceAccountExists(n string, obj *k8sv1.Serv
 			return err
 		}
 
-		// The namespace resource ID is the namespace name; the SDKv2 test routed it
-		// through idParts, which is unexported and unnecessary for a cluster-scoped
-		// resource.
 		out, err := conn.CoreV1().ServiceAccounts(rs.Primary.ID).Get(context.TODO(), "default", metav1.GetOptions{})
 		if err != nil {
 			return err

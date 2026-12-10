@@ -189,9 +189,7 @@ func (r *RoleBindingV1) Update(ctx context.Context, req resource.UpdateRequest, 
 		current = out.ObjectMeta
 	}
 	ops := roleBindingMetadataPatchOps(stateMeta.MetadataModel, planMeta.MetadataModel, current)
-	// Patch subjects only when they changed, mirroring SDKv2 d.HasChange("subject").
-	// One replace of the whole list is simpler than index-based operations and yields
-	// the same final list.
+	// Replace the subject list as a unit only when its contents have changed.
 	changedSubjects := subjectsChanged(state.Subject, plan.Subject)
 	if changedSubjects {
 		ops = append(ops, &kubernetes.ReplaceOperation{

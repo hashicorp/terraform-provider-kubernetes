@@ -13,28 +13,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// The data source metadata block, the counterpart of SDKv2's metadataSchema /
-// namespacedMetadataSchema when called from a data source.
-// DataSourceMetadataSchema returns the metadata block for a cluster-scoped data source.
-// Decode into MetadataBase.
+// DataSourceMetadataSchema returns the cluster-scoped metadata block. Decode it into
+// MetadataBase.
 func DataSourceMetadataSchema(objectName string) schema.ListNestedBlock {
 	return dataSourceMetadataBlock(objectName, dataSourceMetadataAttributes(objectName))
 }
 
-// NamespacedDataSourceMetadataSchema returns the metadata block for a namespaced data
-// source: the cluster-scoped attributes plus namespace. Decode into
-// NamespacedMetadataBase.
-//
-// namespace is Optional but carries no default, because the framework has no defaults
-// for data sources at all — datasource/schema attributes have no Default field, since
-// defaults are applied during plan modification and a data source has none.
-//
-// SDKv2 does default it. namespacedMetadataSchema sets Default: "default" (via
-// conditionalDefault in kubernetes/schema_metadata.go) and the 10 namespaced data
-// sources using it read from the default namespace when the configuration omits one.
-// Callers must therefore apply the fallback in Read — see ResolveDataSourceNamespace —
-// and write the result back into the model, or omitting namespace will look up a
-// different object than SDKv2 did.
+// NamespacedDataSourceMetadataSchema adds namespace to data source metadata. Because data
+// sources do not apply schema defaults, Read must use ResolveDataSourceNamespace for the lookup
+// and record its result in state. Decode into NamespacedMetadataBase.
 func NamespacedDataSourceMetadataSchema(objectName string) schema.ListNestedBlock {
 	attributes := dataSourceMetadataAttributes(objectName)
 	attributes["namespace"] = schema.StringAttribute{
@@ -46,17 +33,9 @@ func NamespacedDataSourceMetadataSchema(objectName string) schema.ListNestedBloc
 	return dataSourceMetadataBlock(objectName, attributes)
 }
 
-// dataSourceMetadataAttributes mirrors SDKv2's metadataFields, minus generate_name.
-//
-// annotations and labels stay settable, as in SDKv2, even though the read consumes only
-// metadata.name: making them read-only would reject configurations that validate today,
-// which is a breaking change. They are Optional and Computed rather than SDKv2's Optional
-// alone, because the read returns every key the object carries, and without Computed the
-// framework rejects a result that does not match configuration.
-//
-// name is Required, diverging from SDKv2's Optional + Computed. That is not a breaking
-// change: there is nothing to look up without a name, so a configuration that omitted it
-// could never succeed — SDKv2's declaration only deferred the failure from plan to read.
+// dataSourceMetadataAttributes requires a name for lookup and omits generate_name. Labels and
+// annotations accept configuration, but Read returns the object's full maps, so both attributes
+// are also computed.
 func dataSourceMetadataAttributes(objectName string) map[string]schema.Attribute {
 	return map[string]schema.Attribute{
 		"annotations": schema.MapAttribute{
@@ -99,8 +78,7 @@ func dataSourceMetadataAttributes(objectName string) map[string]schema.Attribute
 	}
 }
 
-// dataSourceMetadataBlock wraps the attributes in the list block shape SDKv2 produced,
-// so existing state and configuration keep working.
+// dataSourceMetadataBlock preserves the metadata[0] path in configuration and state.
 func dataSourceMetadataBlock(objectName string, attributes map[string]schema.Attribute) schema.ListNestedBlock {
 	return schema.ListNestedBlock{
 		// "Exactly one" is in the description because tfplugindocs cannot see it
@@ -108,8 +86,8 @@ func dataSourceMetadataBlock(objectName string, attributes map[string]schema.Att
 		// the validators, which the docs generator does not read.
 		Description: fmt.Sprintf("Standard %s's metadata. Exactly one metadata block is required. More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#metadata", objectName),
 		Validators: []validator.List{
-			listvalidator.IsRequired(),  // SDKv2 Required: true
-			listvalidator.SizeAtMost(1), // SDKv2 MaxItems: 1
+			listvalidator.IsRequired(),
+			listvalidator.SizeAtMost(1),
 		},
 		NestedObject: schema.NestedBlockObject{Attributes: attributes},
 	}

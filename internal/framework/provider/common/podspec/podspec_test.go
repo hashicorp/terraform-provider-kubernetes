@@ -30,10 +30,8 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// Each owner forces replacement exactly where its SDKv2 resource declared ForceNew.
-// SDKv2 is read through its deprecated unversioned names, the ones it still
-// registers; kubernetes_cron_job is batch/v1beta1, whose job template is the
-// same jobSpecFields schema as the v1 resource.
+// Compare replacement behavior with the deprecated unversioned resources. The batch/v1beta1
+// CronJob alias shares the v1 Job template schema.
 func TestReplacementMatchesSDKv2(t *testing.T) {
 	sdk := kubernetes.Provider().ResourcesMap
 	template := []string{"spec", "template", "spec"}
@@ -59,7 +57,7 @@ func TestReplacementMatchesSDKv2(t *testing.T) {
 			// Framework-only, and replaced on change like the claim template fields beside it.
 			want["spec.volume.ephemeral.volume_claim_template.spec.volume_attributes_class_name"] = true
 			if !tc.options.Immutable {
-				// A workload's pod template is mutable; SDKv2 still forced replacement here.
+				// These fields can change in a mutable workload template.
 				for path := range want {
 					if strings.HasPrefix(path, "spec.volume.ephemeral.") || strings.Contains(path, ".match_fields") || path == "spec.volume.azure_file.secret_namespace" {
 						want[path] = false
@@ -67,7 +65,7 @@ func TestReplacementMatchesSDKv2(t *testing.T) {
 				}
 			}
 			if tc.options.Immutable {
-				// SDKv2 omitted ForceNew here, but the API rejects the change.
+				// Changing DNS searches is not allowed on an immutable spec.
 				want["spec.dns_config.searches"] = true
 				// These features are exposed only by the Framework resources.
 				want["spec.host_users"] = true
@@ -124,8 +122,8 @@ func sdkForceNew(path string, s *sdkschema.Schema, out map[string]bool) {
 	}
 }
 
-// Lists of objects that SDKv2 modelled as blocks carry their children's
-// replacement on the list itself.
+// For lists of objects represented as nested attributes, the list modifier also checks the
+// replacement rules of its children.
 func frameworkReplacement(path string, attributes map[string]schema.Attribute, blocks map[string]schema.Block, out map[string]bool) {
 	for name, attribute := range attributes {
 		p := path + "." + name
@@ -179,8 +177,8 @@ func union(a, b map[string]bool) map[string]bool {
 	return out
 }
 
-// SDKv2 stored omitted scalars as zero values, so moving between zero and
-// null must not replace an immutable pod spec.
+// Switching a scalar between null and its zero value must not replace an immutable pod spec
+// when there is no API change.
 func TestReplacementIgnoresZeroValues(t *testing.T) {
 	modifier := podStringRequiresReplace{stringplanmodifier.RequiresReplace()}
 	for _, tc := range []struct {
@@ -681,10 +679,8 @@ func TestAbsentResourcesWriteBack(t *testing.T) {
 	}
 }
 
-// Adding a pod-spec element replaces a workload only when it holds a value that
-// forces replacement for that owner. As in SDKv2, an unknown value, such as a
-// dynamic block over a value known only after apply, replaces only when the
-// unknown node is itself ForceNew.
+// Adding an element only replaces the owner if a value in it requires replacement. An unknown
+// collection follows the rule for the collection itself.
 func TestAddedElementReplacement(t *testing.T) {
 	ctx := context.Background()
 	object := func(typ attr.Type, set map[string]attr.Value) types.Object {
@@ -789,7 +785,7 @@ func TestAddedElementReplacement(t *testing.T) {
 	}
 }
 
-// As in SDKv2, a replacing collection that is unknown until apply replaces.
+// An unknown collection requires replacement if its size must not change.
 func TestCollectionSizeReplacement(t *testing.T) {
 	element := types.ObjectType{AttrTypes: map[string]attr.Type{"key": types.StringType}}
 	list := func(n int) types.List {
@@ -842,9 +838,8 @@ func TestNumberSpellingPaths(t *testing.T) {
 	}
 }
 
-// As in SDKv2, a pod security_context holding only zero values is sent with
-// runAsNonRoot = false when its configuration sets a bool or a nested block.
-// Without a configuration it is unset, as plan predictions compare it.
+// A zero-valued security_context with a configured bool or nested block sends runAsNonRoot =
+// false. Without configuration, plan comparisons treat it as unset.
 func TestZeroSecurityContextPayload(t *testing.T) {
 	ctx := context.Background()
 	b := For(Pod())

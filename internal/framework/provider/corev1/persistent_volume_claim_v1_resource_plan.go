@@ -316,7 +316,7 @@ func (r *PersistentVolumeClaimV1) planReplacementPreflight(ctx context.Context, 
 	}
 }
 
-// claimResources returns the resources block of an SDKv2-shaped claim spec.
+// claimResources returns the resources block from the claim spec passed to the expander.
 func claimResources(spec map[string]interface{}) map[string]interface{} {
 	list, _ := spec["resources"].([]interface{})
 	if len(list) != 1 {

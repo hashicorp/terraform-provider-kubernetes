@@ -219,8 +219,8 @@ func (d *DaemonSetV1) Update(ctx context.Context, req resource.UpdateRequest, re
 			if diags := podspec.TCPHostPatchBaseline(ctx, req.State, req.Plan, path.Root("spec").AtListIndex(0).AtName("template").AtListIndex(0).AtName("spec"), &from.Template.Spec, &updated.Spec.Template.Spec); diags.HasError() {
 				return fmt.Errorf("unable to prepare TCP probe host update: %v", diags)
 			}
-			// The selector is immutable and replaces on any change, so the live one is
-			// kept: state written by SDKv2 may order its set values differently.
+			// Keep the live selector: it is immutable, and set elements in state can be ordered
+			// differently.
 			from.Selector, to.Selector = updated.Spec.Selector, updated.Spec.Selector
 			patch, err := daemonSetSpecPatch(from, to)
 			if err != nil {
@@ -440,8 +440,8 @@ func (d *DaemonSetV1) daemonSetStateFromObject(
 	result.Metadata = metadata
 	result.Spec = spec
 	if result.WaitForRollout.IsNull() || result.WaitForRollout.IsUnknown() {
-		// SDKv2 import state has no configuration/default pass and therefore
-		// records the bool zero value until configuration is applied.
+		// Import has no configuration; leave the local rollout policy false until the next
+		// apply.
 		result.WaitForRollout = types.BoolValue(false)
 	}
 	return result

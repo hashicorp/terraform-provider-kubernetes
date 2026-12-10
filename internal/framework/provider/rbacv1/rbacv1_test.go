@@ -42,9 +42,8 @@ var testAccMuxProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderSe
 	},
 }
 
-// testAccPreCheck fails fast when no cluster configuration is set, and checks the
-// SDKv2 provider can be configured. Shared by every resource in this package, as in
-// the corev1 package.
+// testAccPreCheck checks the cluster configuration and that the shared provider client can be
+// initialized.
 func testAccPreCheck(t *testing.T) {
 	ctx := context.TODO()
 	hasFileCfg := (os.Getenv("KUBE_CTX_AUTH_INFO") != "" && os.Getenv("KUBE_CTX_CLUSTER") != "") ||

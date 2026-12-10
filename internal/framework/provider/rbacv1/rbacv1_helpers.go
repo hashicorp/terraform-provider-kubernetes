@@ -156,19 +156,14 @@ func expandSubjects(in []SubjectModel) []rbacv1api.Subject {
 	return subjects
 }
 
-// flattenSubjects converts API subjects to the model. When prior (the subject list
-// from state) is given, it keeps a prior-state api_group of "" when the API returns
-// the canonical rbac.authorization.k8s.io for a User or Group subject: the API
-// server defaults an empty api_group for those kinds, so the two values are
-// equivalent and rewriting the configured "" would cause a perpetual diff. SDKv2
-// has no equivalent code: it stores the API value, and its SDK treats "" as unset
-// for this Optional+Computed attribute, so it shows no diff. Pass nil for prior
-// when there is no state.
+// flattenSubjects preserves a configured empty API group when Kubernetes returns
+// rbac.authorization.k8s.io for a User or Group. Rewriting the equivalent value would cause
+// perpetual drift. Pass nil for prior on import.
 func flattenSubjects(in []rbacv1api.Subject, prior []SubjectModel) []SubjectModel {
 	result := make([]SubjectModel, 0, len(in))
 	for _, s := range in {
 		model := SubjectModel{
-			// SDKv2 stores an empty api_group for ServiceAccount subjects.
+			// ServiceAccount subjects use the empty API group.
 			APIGroup: types.StringValue(s.APIGroup),
 			Kind:     types.StringValue(s.Kind),
 			Name:     types.StringValue(s.Name),

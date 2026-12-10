@@ -18,12 +18,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// TestRequiresReplaceUnlessSDKv2Unset covers the exemption that keeps a plan run without
-// refresh from destroying objects whose state SDKv2 wrote.
-//
-// This cannot be an acceptance test: terraform-plugin-testing has no way to skip the refresh
-// before a plan (only RefreshState, which is refresh-only), so the harness always normalises
-// "" away through Read before any plan check runs.
+// Exercise replacement directly against prior state, before Read can normalize an empty
+// generate_name to null.
 func TestRequiresReplaceUnlessSDKv2Unset(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -32,7 +28,7 @@ func TestRequiresReplaceUnlessSDKv2Unset(t *testing.T) {
 		want  bool
 	}{
 		{
-			// The bug: SDKv2 stores "" for an unset generate_name, the config plans null.
+			// An omitted generate_name can be "" in state and null in the plan.
 			name:  "SDKv2 unset against planned null does not replace",
 			state: types.StringValue(""),
 			plan:  types.StringNull(),
@@ -166,8 +162,8 @@ func generateNamePlanModifier(t *testing.T) planmodifier.String {
 	return attr.PlanModifiers[0]
 }
 
-// Namespaced metadata only warns when name and generate_name are both set,
-// since SDKv2 accepted it there; cluster-scoped metadata still rejects it.
+// Namespaced metadata warns when both names are set; cluster-scoped metadata rejects the
+// combination.
 func TestMetadataNameAndGenerateName(t *testing.T) {
 	ctx := context.Background()
 	str := func(v *string) tftypes.Value {

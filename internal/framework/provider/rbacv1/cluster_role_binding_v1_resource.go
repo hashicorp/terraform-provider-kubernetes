@@ -25,14 +25,10 @@ var (
 	_ resource.ResourceWithUpgradeIdentity = (*ClusterRoleBindingV1)(nil)
 )
 
-// ClusterRoleBindingV1 is the Plugin Framework implementation of the
-// kubernetes_cluster_role_binding_v1 resource. It is served alongside the SDKv2
-// provider through the mux server. The schema intentionally uses blocks (rather
-// than nested attributes) so that both the HCL configuration syntax and the
-// persisted state layout remain compatible with the SDKv2 version.
+// ClusterRoleBindingV1 manages a cluster-scoped role binding. Its block syntax preserves the
+// collection shapes in configuration and state.
 type ClusterRoleBindingV1 struct {
-	// SDKv2Meta returns the provider meta struct configured by the SDKv2
-	// provider (shared through the mux server).
+	// Resolve the configured Kubernetes clients when a resource operation needs them.
 	SDKv2Meta func() any
 }
 
@@ -73,12 +69,9 @@ const (
 //	  to   = kubernetes_cluster_role_binding_v1.example
 //	}
 //
-// the supported route off the deprecated alias, which stays on SDKv2. Cross-type
-// moves need Terraform 1.8 or later.
-//
-// The source is decoded from raw JSON into the frozen sdkv2ClusterRoleBindingStateV0
-// rather than through a SourceSchema, so it does not follow this resource's
-// schema as that changes.
+// This moves the deprecated
+// kubernetes_cluster_role_binding type. Cross-type moves require Terraform 1.8+. Decode the
+// frozen version-0 JSON representation rather than interpreting it with the current schema.
 func (r *ClusterRoleBindingV1) MoveState(_ context.Context) []resource.StateMover {
 	return []resource.StateMover{{
 		StateMover: r.moveFromDeprecatedClusterRoleBinding,
@@ -133,9 +126,8 @@ func (r *ClusterRoleBindingV1) moveFromDeprecatedClusterRoleBinding(ctx context.
 		return
 	}
 
-	// SDKv2 stores an unset generate_name as "", where the framework holds null.
-	// Left as "", a plan that skips refresh sees a change on a RequiresReplace
-	// attribute and recreates the binding. Normalise as Role and Namespace do.
+	// Normalize an empty stored generate_name to null so a plan without refresh does not
+	// replace the binding.
 	generateName := types.StringNull()
 	if m.GenerateName != "" {
 		generateName = types.StringValue(m.GenerateName)

@@ -92,12 +92,8 @@ func AnnotationsValidator() validator.Map {
 	return annotationsValidator{}
 }
 
-// dataSourceAnnotationsValidator is AnnotationsValidator without the null-value check, for
-// data sources. SDKv2 accepted `annotations = { a = null }` there: validateAnnotations
-// checks keys only, and validateConfigNulls rejects null elements in lists and sets but not
-// in maps. Rejecting it would break configurations that validate today. The resource-side
-// reasons for the check do not apply either — a data source has no apply, and its read
-// replaces the map with the API response.
+// dataSourceAnnotationsValidator checks annotation keys but accepts null map values. A data
+// source does not send its configured metadata to Kubernetes.
 func dataSourceAnnotationsValidator() validator.Map {
 	return annotationsValidator{allowNullValues: true}
 }
@@ -119,7 +115,7 @@ func (v annotationsValidator) ValidateMap(_ context.Context, req validator.MapRe
 		return
 	}
 	for k, raw := range req.ConfigValue.Elements() {
-		// SDKv2's validateAnnotations lowercases the key before checking;
+		// Validate a lowercase copy without changing the configured key.
 		for _, msg := range utilValidation.IsQualifiedName(strings.ToLower(k)) {
 			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
 				req.Path.AtMapKey(k), "key "+msg, fmt.Sprintf("%q", k)))
@@ -132,11 +128,8 @@ func (v annotationsValidator) ValidateMap(_ context.Context, req validator.MapRe
 		if val.IsUnknown() {
 			continue
 		}
-		// Terraform passes `annotations = { a = null }` through to the provider. Without
-		// this check, Create fails at apply with a Value Conversion Error that blames the
-		// provider, and Update silently drops the key while state keeps `a = null`,
-		// producing a permanent diff. SDKv2's validateAnnotations checks keys only, so
-		// this is a deliberate tightening;
+		// Reject null values before apply: Create cannot convert them, and dropping them on
+		// Update would leave state inconsistent with the API.
 		if val.IsNull() && !v.allowNullValues {
 			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
 				req.Path.AtMapKey(k), "value must be a string", val.String()))
@@ -199,13 +192,8 @@ func (v labelsValidator) ValidateMap(_ context.Context, req validator.MapRequest
 	}
 }
 
-// RBACNameValidator validates a name the way SDKv2's validateRBACNameFunc does
-// (kubernetes/schema_rbac.go), with apimachinery's content.IsPathSegmentName rather than
-// NameIsDNSSubdomain.
-//
-// RBAC names are path segments, not DNS subdomains: "system:controller:foo" is a legitimate
-// ClusterRole name and the API accepts it. Using the DNS rule here would reject names that
-// both Kubernetes and every released provider version accept.
+// RBACNameValidator checks that a name is a Kubernetes path segment rather than a DNS
+// subdomain. For example, "system:controller:foo" is a valid RBAC name.
 func RBACNameValidator() validator.String {
 	return rbacNameValidator{}
 }
@@ -231,8 +219,7 @@ func (v rbacNameValidator) ValidateString(_ context.Context, req validator.Strin
 	}
 }
 
-// NotEmptyList rejects a configured empty list of objects, which, unlike an
-// absent SDKv2 block, does not mean "omitted".
+// NotEmptyList rejects a configured empty collection where omission must be expressed as null.
 func NotEmptyList() validator.List {
 	return emptyListValidator{}
 }

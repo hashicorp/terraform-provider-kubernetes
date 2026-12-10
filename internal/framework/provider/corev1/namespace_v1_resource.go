@@ -31,10 +31,8 @@ var (
 )
 
 type NamespaceV1 struct {
-	// SDKv2Meta must stay func() any: that is the concrete type stored in
-	// ProviderData by internal/framework/provider/provider_configure.go. Go
-	// function types are invariant, so asserting to func() kubernetes.KubeClientsets
-	// compiles but panics at runtime. Assert the *result* instead — see meta().
+	// ProviderData contains a func() any, not a func() kubernetes.KubeClientsets. Assert the
+	// type of its return value, not of the function.
 	SDKv2Meta func() any
 }
 
@@ -73,13 +71,9 @@ func (n *NamespaceV1) ImportState(ctx context.Context, req resource.ImportStateR
 	resource.ImportStatePassthroughWithIdentity(ctx, path.Root("id"), path.Root("name"), req, resp)
 }
 
-// sdkv2NamespaceStateV0 is kubernetes_namespace state as SDKv2 stores it at schema version
-// 0. It is frozen: it describes stored JSON, not this resource's schema.
-//
-// Types follow what SDKv2 writes (checked against 2.37.1 and 3.2.1 state). Its legacy type
-// system has no null for primitives, so an unset string is "" and an unset bool is false.
-// Maps are the exception — unset is null, except after an import, which stores {} — so they
-// stay Go maps, where nil and empty are distinct.
+// The frozen version-0 JSON shape for kubernetes_namespace was verified against providers
+// 2.37.1 and 3.2.1. Unset primitives contain zero values; map fields must distinguish null from
+// {}, including after import.
 type sdkv2NamespaceStateV0 struct {
 	ID                           string                     `json:"id"`
 	WaitForDefaultServiceAccount bool                       `json:"wait_for_default_service_account"`
@@ -118,12 +112,9 @@ const moveStateErrSummary = "Unable to move kubernetes_namespace state"
 //	  to   = kubernetes_namespace_v1.example
 //	}
 //
-// the supported route off the deprecated alias, which stays on SDKv2. Terraform allows a
-// cross-type move only when the destination provider implements this.
-//
-// The source is decoded from raw JSON into a frozen struct rather than through a
-// SourceSchema, so it does not follow this resource's schema as that changes. A future SDKv2
-// schema version needs its own struct and a SourceSchemaVersion branch, not edits to this one.
+// This moves the deprecated kubernetes_namespace
+// alias. It decodes the frozen version-0 JSON format independently of the current schema. A
+// different source version needs a separate decoder.
 func (n *NamespaceV1) MoveState(ctx context.Context) []resource.StateMover {
 	schemaResp := &resource.SchemaResponse{}
 	n.Schema(ctx, resource.SchemaRequest{}, schemaResp)
@@ -184,9 +175,8 @@ func (n *NamespaceV1) MoveState(ctx context.Context) []resource.StateMover {
 				meta.Annotations, diags = common.SDKv2MapToFramework(ctx, m.Annotations)
 				resp.Diagnostics.Append(diags...)
 
-				// SDKv2 writes "" for an unset generate_name, where the framework needs null.
-				// Left as "", a plan with -refresh=false compares "" against null and
-				// RequiresReplace recreates the namespace.
+				// Normalize an unset prefix to null now; a plan without refresh would otherwise
+				// see a change and replace the namespace.
 				meta.GenerateName = types.StringNull()
 				if m.GenerateName != "" {
 					meta.GenerateName = types.StringValue(m.GenerateName)
@@ -260,13 +250,9 @@ func sdkv2TimeoutsToFramework(attrTypes map[string]attr.Type, t *sdkv2NamespaceT
 	return timeouts.Value{Object: obj}, diags
 }
 
-// UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity].
-//
-// SDKv2 never needed this: its gRPC server upgrades identity generically. The framework
-// requires every resource to supply one, and Terraform asks for an upgrade whenever the
-// stored version differs from the declared one — including for objects created before
-// 2.38.0, which carry version 0 and no identity at all. common.UpgradeIdentity handles
-// both cases; see its documentation for why an all-null result is required for the second.
+// UpgradeIdentity handles version-0 state, including namespaces created before resource
+// identity was introduced in 2.38.0. If identity is absent, Read populates the all-null result
+// returned by common.UpgradeIdentity.
 func (n *NamespaceV1) UpgradeIdentity(ctx context.Context) map[int64]resource.IdentityUpgrader {
 	return common.UpgradeIdentity(namespaceKind, namespaceAPIVersion)
 }

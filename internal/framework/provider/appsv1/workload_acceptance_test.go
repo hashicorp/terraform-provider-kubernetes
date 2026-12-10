@@ -197,9 +197,8 @@ func TestAccKubernetesWorkloadsV1_httpGetDefaultPath(t *testing.T) {
 	})
 }
 
-// Adding a volume and an affinity whose nested blocks come from dynamic blocks
-// over a value known only after apply updates each workload in place, as in
-// SDKv2: neither unknown block is itself replace-on-change.
+// Adding volumes or affinity through dynamic blocks of unknown size must not replace the
+// workload.
 func TestAccKubernetesWorkloadsV1_addBlocksWithUnknownContent(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	var checks []resource.TestCheckFunc

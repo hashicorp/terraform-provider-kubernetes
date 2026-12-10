@@ -33,7 +33,7 @@ func TestAccKubernetesJobV1_upgradeExplicitEmpty(t *testing.T) {
 				ExternalProviders: kubetest.ReleasedProvider("3.3.0"),
 				Config:            testAccBatchExplicitEmptyJob(name, sdkResources("0.5", "64Mi")),
 				Check:             testAccCheckKubernetesJobV1Exists(address, &before),
-				// The SDKv2 provider never settles on these values.
+				// The baseline release still plans a change after applying these values.
 				ExpectNonEmptyPlan: true,
 			},
 			{
@@ -208,7 +208,7 @@ func TestAccKubernetesCronJobV1_upgradeExplicitEmpty(t *testing.T) {
 				ExternalProviders: kubetest.ReleasedProvider("3.3.0"),
 				Config:            testAccBatchExplicitEmptyCronJob(name, sdkResources("0.5", "64Mi"), "busybox:1.36"),
 				Check:             testAccCheckKubernetesCronJobV1Exists(address, &before),
-				// The SDKv2 provider never settles on these values.
+				// The baseline release still plans a change after applying these values.
 				ExpectNonEmptyPlan: true,
 			},
 			{
@@ -367,7 +367,7 @@ func (c noReplacement) CheckPlan(_ context.Context, req plancheck.CheckPlanReque
 	}
 }
 
-// The SDKv2 provider spells container resources as a block, v4 as an object.
+// Provider 3.x accepts container resources as a block; v4 accepts an object.
 func sdkResources(cpu, memory string) string {
 	return fmt.Sprintf(`resources {
               limits = { cpu = %q, memory = %q }

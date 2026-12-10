@@ -28,9 +28,8 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// The persistent volume and claim schemas keep the SDKv2 state values: an
-// optional scalar holds its SDKv2 default or zero value when omitted, and an
-// omitted map or set keeps the empty value SDKv2 may have stored.
+// Omitted scalars retain their defaults or zero values. Omitted maps and sets preserve an
+// existing empty collection in state.
 
 func pvRequiredString(description string, validators ...validator.String) schema.StringAttribute {
 	return schema.StringAttribute{Description: description, Required: true, Validators: validators}
@@ -58,8 +57,8 @@ func pvAssignedString(description string, validators ...validator.String) schema
 	}
 }
 
-// pvReplaceOnChange replaces the object when the string changes. Null and ""
-// both mean unset, as in SDKv2, so one never replaces the other.
+// pvReplaceOnChange requires replacement for a changed string, except that null and "" both
+// mean unset.
 func pvReplaceOnChange(a schema.StringAttribute, object string) schema.StringAttribute {
 	const description = "Replaces the object when the value changes. An empty string and null both mean unset."
 	a.PlanModifiers = append(a.PlanModifiers, stringplanmodifier.RequiresReplaceIf(
@@ -137,8 +136,8 @@ func pvSet(description string) schema.SetAttribute {
 	}
 }
 
-// pvBlock mirrors an SDKv2 list block; maximum 0 means unbounded. The
-// description states the cardinality, which a Framework block schema cannot.
+// pvBlock also documents cardinality because the generated docs do not display block
+// validators. A maximum of zero means unbounded.
 func pvBlock(description string, required bool, maximum int, object schema.NestedBlockObject) schema.ListNestedBlock {
 	block := schema.ListNestedBlock{NestedObject: object}
 	hint := ""

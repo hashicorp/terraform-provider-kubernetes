@@ -15,9 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-// sdkv2ExternalProvider is step 1 of every migration test here: the last released
-// SDKv2 provider, pinned by the sdkv2ProviderVersion constant this package already
-// defines for the resource migration tests.
+// Use the same pinned release as the namespace resource migration tests.
 func sdkv2ExternalProvider() map[string]resource.ExternalProvider {
 	return map[string]resource.ExternalProvider{
 		"kubernetes": {
@@ -27,10 +25,8 @@ func sdkv2ExternalProvider() map[string]resource.ExternalProvider {
 	}
 }
 
-// TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2 establishes state with the
-// published SDKv2 provider, then runs the identical config against the local framework
-// implementation. The empty plan proves the attribute values, captured in a
-// terraform_data anchor, are unchanged.
+// Re-plan the same configuration after upgrading. A terraform_data anchor makes any changes to
+// the data source's outputs visible in the plan.
 func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		Steps: []resource.TestStep{
@@ -49,9 +45,8 @@ func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2(t *testing.T) {
 	})
 }
 
-// TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_withInputs covers a namespace
-// that exists, with annotations and labels set in configuration — one label null, which
-// SDKv2 accepted. The read reports what the namespace carries, not what was configured.
+// Read must report the existing namespace's metadata, even if configured labels or annotations
+// differ or include null entries.
 func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_withInputs(t *testing.T) {
 	check := resource.ComposeAggregateTestCheckFunc(
 		resource.TestCheckResourceAttr(namespaceDataSourceName, "id", "kube-system"),
@@ -81,11 +76,8 @@ func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_withInputs(t *testi
 	})
 }
 
-// TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFound covers a namespace
-// that does not exist. Step 1 pins what SDKv2 records, step 2 that the framework records
-// the same — unset metadata as zero values ({} maps, "" strings, 0 generation) and a null
-// spec — so the plan stays empty. Existence checks written as metadata[0].uid != ""
-// depend on those zero values.
+// A missing namespace returns zero-valued metadata and null spec before and after the upgrade.
+// In particular, metadata[0].uid != "" must remain false.
 func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFound(t *testing.T) {
 	// Randomised so a concurrent test cannot create it, and held in a variable so both
 	// steps read the same name.
@@ -95,8 +87,8 @@ func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFound(t *testing
 		return tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey(field)
 	}
 
-	// id and metadata.name agree: the framework sets the synthetic ID before the API
-	// call, as SDKv2's d.SetId does. spec is null under both, for different reasons.
+	// A missing namespace retains its requested name as both id and metadata.name; spec stays
+	// null.
 	sdkv2Shape := []statecheck.StateCheck{
 		statecheck.ExpectKnownValue(namespaceDataSourceName, tfjsonpath.New("id"), knownvalue.StringExact(name)),
 		statecheck.ExpectKnownValue(namespaceDataSourceName, meta("name"), knownvalue.StringExact(name)),
@@ -116,8 +108,7 @@ func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFound(t *testing
 	resource.ParallelTest(t, resource.TestCase{
 		Steps: []resource.TestStep{
 			{
-				// That this step applies at all is part of the check: the SDKv2 read
-				// must not error on a 404.
+				// The initial read must accept a 404.
 				ExternalProviders: sdkv2ExternalProvider(),
 				Config:            testAccNamespaceDataSourceAnchoredConfig(name),
 				ConfigStateChecks: sdkv2Shape,
@@ -134,9 +125,7 @@ func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFound(t *testing
 	})
 }
 
-// TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFoundWithInputs covers a
-// missing namespace whose configuration sets annotations and labels. SDKv2 keeps the
-// configured values on a 404 but drops null entries, so null-key must be absent.
+// On a 404 keep configured metadata and drop null entries, including null-key.
 func TestAccKubernetesDataSourceNamespaceV1_MigrateFromSDKv2_notFoundWithInputs(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-ns-absent-in-%s", acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum))
 
@@ -196,8 +185,8 @@ resource "terraform_data" "anchor" {
 }`
 }
 
-// testAccNamespaceDataSourceAnchoredWithInputsConfig is testAccNamespaceDataSourceAnchoredConfig
-// with both settable metadata maps set, one label null, which SDKv2 accepted on data sources.
+// This variant of the anchored configuration sets both metadata maps, including a null label
+// value.
 func testAccNamespaceDataSourceAnchoredWithInputsConfig(name string) string {
 	return fmt.Sprintf(`
 data "kubernetes_namespace_v1" "test" {

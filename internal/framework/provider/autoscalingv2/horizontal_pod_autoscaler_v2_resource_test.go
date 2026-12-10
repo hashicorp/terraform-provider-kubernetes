@@ -299,7 +299,7 @@ func TestAccKubernetesHorizontalPodAutoscalerV2_containerResource(t *testing.T) 
 	})
 }
 
-// SDKv2 sent select_policy = "" when it was omitted, which Kubernetes rejects.
+// Omitting select_policy must not send an empty string, which Kubernetes rejects.
 func TestAccKubernetesHorizontalPodAutoscalerV2_scaleDownWithoutSelectPolicy(t *testing.T) {
 	name := randomName()
 	resource.ParallelTest(t, resource.TestCase{

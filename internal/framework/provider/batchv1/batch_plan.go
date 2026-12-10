@@ -341,7 +341,7 @@ func resolveUnconfigured(at *tftypes.AttributePath, config, plan, state tftypes.
 	case config.IsNull() && !plan.IsKnown():
 		return prior, true
 	case config.IsNull() && isScalar(plan.Type()) && state.IsNull() && isZero(plan):
-		// SDKv2 state may lack a field that later releases default to zero.
+		// Older state can lack a field that now defaults to zero.
 		return state, true
 	case config.IsNull():
 		// A value removed from the configuration is removed, not inherited.
@@ -463,8 +463,7 @@ func valueAt(root tftypes.Value, at *tftypes.AttributePath) (tftypes.Value, bool
 	return value, ok
 }
 
-// SDKv2 stored omitted integers as zero; moving between zero and null is not a
-// change of the object.
+// For these integers, changing between null and zero does not change the API object.
 type zeroEquivalentInt64RequiresReplace struct{}
 
 func (zeroEquivalentInt64RequiresReplace) Description(context.Context) string {
@@ -521,7 +520,8 @@ func (apiDefaultedStringRequiresReplace) PlanModifyString(_ context.Context, req
 	resp.RequiresReplace = true
 }
 
-// SDKv2's ForceNew on a block governs only how many elements it has.
+// Only the number of blocks is compared here; child attributes have their own replacement
+// rules.
 type listSizeRequiresReplace struct{}
 
 func (listSizeRequiresReplace) Description(context.Context) string {

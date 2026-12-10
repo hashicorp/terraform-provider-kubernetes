@@ -108,8 +108,8 @@ func (c planClientsets) MainClientset() (*k8sclient.Clientset, error) { return c
 func (planClientsets) GetIgnoreAnnotations() []string                 { return nil }
 func (planClientsets) GetIgnoreLabels() []string                      { return nil }
 
-// A Pod created by SDKv2 holds runAsNonRoot: false, which the prior state
-// cannot tell apart from an unset field.
+// Prior state does not distinguish an explicitly false runAsNonRoot from an absent field on the
+// live Pod.
 func TestPodV1ModifyPlanReadsLivePod(t *testing.T) {
 	ctx := context.Background()
 	for name, test := range map[string]struct {

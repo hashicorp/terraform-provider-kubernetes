@@ -32,8 +32,8 @@ func applySubjectComputedFields(plan *[]SubjectModel, apiSubjects []rbacv1api.Su
 	}
 }
 
-// subjectsChanged mirrors SDKv2 d.HasChange("subject"). An unknown planned value comes from an unconfigured computed
-// field and keeps the state value, so it does not count as a change.
+// subjectsChanged ignores unknown computed fields whose values will be filled from state; they
+// are not subject changes.
 func subjectsChanged(state, plan []SubjectModel) bool {
 	if len(state) != len(plan) {
 		return true

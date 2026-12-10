@@ -15,7 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
-// 3.4.0 is the last release that serves kubernetes_role_binding_v1 from SDKv2.
+// Use 3.4.0 as the source release for the RoleBinding upgrade tests.
 const migratedRoleBindingProviderVersion = "3.4.0"
 const preIdentityRoleBindingProviderVersion = "2.37.1"
 
@@ -332,7 +332,8 @@ func TestAccMigrateRoleBinding_emptyMetadataMaps(t *testing.T) {
 					checkUnchanged,
 				),
 			},
-			// SDKv2 stored the explicit empty maps as null; the framework keeps {}.
+			// The source state contains null, but the configuration explicitly requests empty
+			// maps.
 			{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
@@ -351,10 +352,8 @@ func TestAccMigrateRoleBinding_emptyMetadataMaps(t *testing.T) {
 	})
 }
 
-// TestAccMigrateRoleBinding_externalMetadataSubjectUpdate creates the binding with
-// SDKv2, adds ignored metadata outside Terraform, then updates only the subjects
-// with the framework. The ignored keys must survive. Step 3 also adds unignored
-// keys, which are removed, as in SDKv2.
+// The first subject update after upgrade must retain ignored labels and annotations added by
+// another client. Unignored keys not present in the configuration are removed.
 func TestAccMigrateRoleBinding_externalMetadataSubjectUpdate(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-migrate")
 	resourceName := "kubernetes_role_binding_v1.test"

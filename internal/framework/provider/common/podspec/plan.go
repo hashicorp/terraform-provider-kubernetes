@@ -19,7 +19,7 @@ import (
 	kquantity "k8s.io/apimachinery/pkg/api/resource"
 )
 
-// SDKv2's ForceNew on a list of objects governs only its size.
+// For a list of objects, this modifier compares the number of elements, not their contents.
 type podListStructureRequiresReplace struct{}
 
 func (podListStructureRequiresReplace) Description(context.Context) string {
@@ -246,8 +246,7 @@ func podPreserveHTTPGetPath(prior, current attr.Value) attr.Value {
 	return current
 }
 
-// As in SDKv2, "" on an API-defaulted string means "unset": it keeps the value
-// already in state instead of planning a change to "".
+// An empty configuration string leaves the API-populated value in state.
 type podEmptyStringKeepsState struct{}
 
 func (podEmptyStringKeepsState) Description(context.Context) string {
@@ -265,8 +264,8 @@ func (podEmptyStringKeepsState) PlanModifyString(_ context.Context, req planmodi
 	}
 }
 
-// These pointer fields use nonzero API defaults, so SDKv2's null/zero
-// equivalence cannot decide whether changing them needs replacement.
+// These pointer fields have nonzero API defaults, so omission and an explicit zero can require
+// different replacement decisions.
 type podHostUsersRequiresReplace struct{}
 
 func (podHostUsersRequiresReplace) Description(context.Context) string {
@@ -430,7 +429,7 @@ func (m podSetRequiresReplace) PlanModifySet(ctx context.Context, req planmodifi
 	}
 }
 
-// SDKv2's absent scalar is zero; zero-to-absent is likewise not an API mutation.
+// Treat removal of a zero-valued scalar as no API change.
 func podZeroEquivalent(before, after attr.Value) bool {
 	return !podNonzeroValue(before) && !podNonzeroValue(after)
 }
@@ -519,9 +518,8 @@ func (m podListInheritedRequiresReplace) PlanModifyList(_ context.Context, req p
 	}
 }
 
-// As in SDKv2, an unknown value replaces only when it is itself ForceNew for
-// this owner; a dynamic block over an unknown collection is updated in place
-// even when its elements could hold values that force replacement.
+// An unknown dynamic block does not by itself replace its owner. Require replacement only when
+// the unknown field itself has that rule.
 func podObjectHasImmutableValue(object schema.NestedBlockObject, value attr.Value) bool {
 	if value.IsNull() || value.IsUnknown() {
 		return false
@@ -564,7 +562,7 @@ func podObjectHasImmutableValue(object schema.NestedBlockObject, value attr.Valu
 	return false
 }
 
-// SDKv2 treats absent scalar values as their zero value during removal.
+// Omitted scalars compare as zero when evaluating removal.
 func podNonzeroValue(value attr.Value) bool {
 	if value == nil || value.IsNull() {
 		return false

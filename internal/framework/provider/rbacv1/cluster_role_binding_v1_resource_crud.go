@@ -217,10 +217,8 @@ func (r *ClusterRoleBindingV1) Update(ctx context.Context, req resource.UpdateRe
 	// Read) and therefore never appear in the diff.
 	ops := common.MetadataPatchOps("/metadata/", stateMetadata, planMetadata)
 
-	// role_ref is immutable (RequiresReplace), so only subjects can change here.
-	// SDKv2's patchRbacSubject patches index by index (remove, replace, add) and
-	// also ends with the planned list. Replacing /subjects in one operation is a
-	// simplification that produces the same result.
+	// role_ref is immutable; only the subjects list can change here. Replace the list as a unit
+	// to preserve the planned order through insertions and removals.
 	if !subjectsEqual(state.Subject, plan.Subject) {
 		ops = append(ops, &kubernetes.ReplaceOperation{
 			Path:  "/subjects",

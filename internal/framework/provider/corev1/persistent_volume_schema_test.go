@@ -17,9 +17,8 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
-// The Framework schemas keep the arguments of the SDKv2 schemas, which the
-// deprecated resources still serve: names, required arguments, defaults and
-// descriptions. claim_ref is an object instead of a block.
+// Compare names, required arguments, defaults and descriptions with the deprecated resource
+// schemas. The versioned PV uses an object rather than a block for claim_ref.
 func TestPersistentVolumeSchemasMatchSDKv2(t *testing.T) {
 	sdk := kubernetes.Provider().ResourcesMap
 	for deprecated, migrated := range map[string]fwresource.Resource{
@@ -91,8 +90,8 @@ func compareWithSDKv2(t *testing.T, at string, fields map[string]*sdkschema.Sche
 		if attribute.GetDescription() != field.Description {
 			t.Errorf("%s: description differs from SDKv2", at)
 		}
-		// An optional scalar holds its SDKv2 default, or the zero value SDKv2
-		// stored; one that Kubernetes fills in has none.
+		// Omitted optional scalars have a default or a zero value unless Kubernetes supplies
+		// the value.
 		want := ""
 		switch {
 		case field.Required || field.Computed:

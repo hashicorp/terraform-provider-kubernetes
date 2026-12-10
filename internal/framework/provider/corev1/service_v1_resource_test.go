@@ -6678,9 +6678,8 @@ func serviceCLIPlanContainsUnknown(value any) bool {
 	return false
 }
 
-// This exception is only for explicitly configured empty collections. SDKv2
-// reads them as null; Framework must honor the configured {} or []. It permits
-// no other known value change and the API's migration write guard remains on.
+// Only explicitly configured empty collections may change from stored null to {} or []. No
+// other known value may change, and the upgrade must not write to the API.
 type serviceCLIEmptyCollectionNormalization struct {
 	allowedPaths []string
 }

@@ -41,8 +41,7 @@ import (
 // builder builds the PodSpec schema for one Options value.
 type builder struct{ o Options }
 
-// replace reports whether a field with the given SDKv2 ForceNew forces
-// replacement for this owner.
+// replace reports whether changing a field replaces this owner.
 func (b builder) replace(f forceNew) bool {
 	return f == alwaysNew || (f == immutable && b.o.Immutable)
 }
@@ -82,7 +81,7 @@ func (b builder) specBlock() schema.ListNestedBlock {
 	return block
 }
 
-// Optional scalars default to zero, the value SDKv2 stored when omitted.
+// Omitted optional scalars with a declared fallback retain that value in state.
 func (b builder) str(required, computed bool, f forceNew, fallback string, validators ...validator.String) schema.StringAttribute {
 	a := schema.StringAttribute{Required: required, Optional: !required, Computed: computed, Validators: validators}
 	if !required && !computed {
@@ -105,7 +104,7 @@ func (b builder) str(required, computed bool, f forceNew, fallback string, valid
 	return a
 }
 
-// New optional fields retain absence instead of inheriting SDKv2's zero defaults.
+// These optional fields distinguish omission from an explicit zero.
 func (b builder) optionalString(f forceNew, validators ...validator.String) schema.StringAttribute {
 	a := schema.StringAttribute{Optional: true, Validators: validators}
 	if b.replace(f) {
@@ -201,9 +200,8 @@ func (b builder) mapping(computed bool, f forceNew) schema.MapAttribute {
 	return a
 }
 
-// block mirrors an SDKv2 TypeList block. Its ForceNew governs only the number
-// of elements; adding or removing an element that holds a replace-on-change
-// value still replaces.
+// block compares list size for structural changes. Adding or removing an element can also
+// trigger replacement if that element has a replace-on-change value.
 func (b builder) block(object schema.NestedBlockObject, minimum, maximum int, f forceNew) schema.ListNestedBlock {
 	l := schema.ListNestedBlock{NestedObject: object}
 	if minimum > 0 {
@@ -329,7 +327,7 @@ func (b builder) podDNSConfigObject() schema.NestedBlockObject {
 	return schema.NestedBlockObject{
 		Attributes: map[string]schema.Attribute{
 			"nameservers": b.list(false, immutable, types.StringType, listvalidator.ValueStringsAre(podStringRule("ip"))),
-			// SDKv2 omitted ForceNew here, but the API rejects the change on an immutable spec.
+			// The API rejects this change on an immutable spec.
 			"searches": b.list(false, immutable, types.StringType, listvalidator.ValueStringsAre(podStringRule("dns-search"))),
 		},
 		Blocks: map[string]schema.Block{

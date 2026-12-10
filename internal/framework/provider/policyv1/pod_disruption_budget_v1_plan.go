@@ -77,7 +77,7 @@ func pdbSpecValuesEqual(a, b attr.Value) bool {
 		return ok && len(a.Elements()) == 0 && len(b.Elements()) == 0
 	case types.String:
 		b, ok := b.(types.String)
-		// All spec strings have SDKv2's empty-string default.
+		// Treat null and "" as equivalent when comparing these spec strings.
 		return ok && a.ValueString() == "" && b.ValueString() == ""
 	default:
 		return false

@@ -72,8 +72,7 @@ func (r *PersistentVolumeClaimV1) ImportState(ctx context.Context, req resource.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("wait_until_bound"), true)...)
 }
 
-// configureSDKv2Meta returns the provider data of a resource: the function
-// that resolves the SDKv2 provider's clients once the mux has configured it.
+// Resolve the Kubernetes clients lazily, after the mux has configured the provider.
 func configureSDKv2Meta(req resource.ConfigureRequest, resp *resource.ConfigureResponse) func() any {
 	if req.ProviderData == nil {
 		return nil

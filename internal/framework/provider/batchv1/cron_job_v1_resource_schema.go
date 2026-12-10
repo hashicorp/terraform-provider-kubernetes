@@ -56,7 +56,7 @@ func (r *CronJobV1) IdentitySchema(_ context.Context, _ resource.IdentitySchemaR
 
 func cronJobSpecBlock() schema.ListNestedBlock {
 	templateMetadata := templateMetadataBlock(common.NamespacedMetadataSchema("jobTemplateSpec", true))
-	// A template has no namespace default in Kubernetes; omission plans SDKv2's empty value.
+	// A template has no default namespace; omission plans an empty string.
 	templateMetadata.NestedObject.Attributes["namespace"] = schema.StringAttribute{
 		Description:   "Namespace defines the space within which name of the jobTemplateSpec must be unique.",
 		Optional:      true,

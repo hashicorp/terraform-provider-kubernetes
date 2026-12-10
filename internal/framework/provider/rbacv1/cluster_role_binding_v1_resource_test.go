@@ -38,10 +38,8 @@ import (
 
 const clusterRoleBindingResourceName = "kubernetes_cluster_role_binding_v1.test"
 
-// TestAccClusterRoleBinding_basic follows SDKv2's TestAccKubernetesClusterRoleBindingV1_basic
-// step for step with the same assertions, plus an import after each step as in the
-// SDKv2 kubernetes_cluster_role_binding test. Adding subjects must update in place
-// (same UID); changing role_ref must replace the binding.
+// Adding subjects must preserve the binding's UID; changing role_ref must replace it. Verify
+// import after each step.
 func TestAccClusterRoleBinding_basic(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	checkUID := testAccClusterRoleBindingCheckSameUID()
@@ -214,7 +212,6 @@ func TestAccClusterRoleBinding_identity(t *testing.T) {
 	})
 }
 
-// TestAccClusterRoleBinding_generatedName follows SDKv2's TestAccKubernetesClusterRoleBindingV1_generatedName.
 func TestAccClusterRoleBinding_generatedName(t *testing.T) {
 	prefix := "tf-acc-test-gen:"
 
@@ -250,7 +247,6 @@ func TestAccClusterRoleBinding_generatedName(t *testing.T) {
 	})
 }
 
-// TestAccClusterRoleBinding_serviceAccountSubject follows SDKv2's TestAccKubernetesClusterRoleBindingV1_serviceaccount_subject.
 func TestAccClusterRoleBinding_serviceAccountSubject(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -285,7 +281,6 @@ func TestAccClusterRoleBinding_serviceAccountSubject(t *testing.T) {
 	})
 }
 
-// TestAccClusterRoleBinding_groupSubject follows SDKv2's TestAccKubernetesClusterRoleBindingV1_group_subject.
 func TestAccClusterRoleBinding_groupSubject(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -433,10 +428,8 @@ func testAccKubernetesClusterRoleBindingV1Config_subjects(name string, subjects 
 `, name, strings.Join(subjects, "\n\n  "))
 }
 
-// TestAccClusterRoleBinding_updatePatchOperationsOrderWithRemovals ports SDKv2's
-// TestAccKubernetesClusterRoleBindingV1_UpdatePatchOperationsOrderWithRemovals with the
-// same sequence, 1,2,3 -> 2,4 -> 0,1,2,3: it removes from the front, adds a new name
-// and inserts at the front. Every step must update in place.
+// Removing leading subjects, adding new names and inserting at the front must all update the
+// same binding in place.
 func TestAccClusterRoleBinding_updatePatchOperationsOrderWithRemovals(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	checkUID := testAccClusterRoleBindingCheckSameUID()
@@ -874,11 +867,8 @@ func TestAccClusterRoleBinding_importInvalidIdentity(t *testing.T) {
 	})
 }
 
-// TestAccClusterRoleBinding_invalidMetadataName verifies that metadata.name is
-// validated as an RBAC path segment name, as SDKv2's validateRBACNameFunc does:
-// "/" and "%" are rejected anywhere, and "." and ".." as the whole name. The
-// names the DNS rule would reject but RBAC allows are accepted by
-// TestAccClusterRoleBinding_completeName.
+// RBAC metadata names reject "/" and "%" anywhere, and reject "." and ".." as complete names.
+// Colons, which are not valid in DNS names, are accepted.
 func TestAccClusterRoleBinding_invalidMetadataName(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -904,10 +894,7 @@ func TestAccClusterRoleBinding_invalidMetadataName(t *testing.T) {
 	})
 }
 
-// TestAccClusterRoleBinding_invalidMetadataGenerateName verifies that
-// generate_name gets the same RBAC path segment validation as name, as in
-// SDKv2. The prefixes the DNS rule would reject but RBAC allows are accepted by
-// TestAccClusterRoleBinding_completeGeneratedName.
+// Generated-name prefixes use the same RBAC path-segment validation as names.
 func TestAccClusterRoleBinding_invalidMetadataGenerateName(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -1890,7 +1877,6 @@ import {
 `, identityName, kind, apiVersion)
 }
 
-// testAccKubernetesClusterRoleBindingV1ConfigBug_step_0 is SDKv2's ConfigBug_step_0: notauser1, notauser2, notauser3.
 func testAccKubernetesClusterRoleBindingV1ConfigBug_step_0(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_cluster_role_binding_v1" "test" {
   metadata {

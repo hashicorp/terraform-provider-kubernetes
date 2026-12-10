@@ -24,12 +24,10 @@ const (
 	namespaceAPIVersion = "v1"
 	namespaceKind       = "Namespace"
 
-	// defaultDeleteTimeout matches SDKv2's `Delete: schema.DefaultTimeout(5 * time.Minute)`.
-	// It is only the fallback — this one IS user-settable via the timeouts block.
+	// defaultDeleteTimeout is the fallback when the timeouts block does not specify delete.
 	defaultDeleteTimeout = 5 * time.Minute
 
-	// defaultCreateTimeout is not user-settable — matching SDKv2, where Create was not a declared timeout
-	// either and d.Timeout(schema.TimeoutCreate) fell through to the SDK's 20m default.
+	// defaultCreateTimeout is fixed; the resource exposes no create timeout.
 	defaultCreateTimeout = 20 * time.Minute
 )
 
@@ -154,10 +152,7 @@ func (n *NamespaceV1) Read(ctx context.Context, req resource.ReadRequest, resp *
 	})...)
 	namespace, err := conn.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		// Not-found is not an error: it means the namespace was removed outside
-		// Terraform. SDKv2 signalled this via its Exists hook and d.SetId("");
-		// the framework equivalent is RemoveResource, which lets the next plan
-		// offer to recreate it instead of failing permanently.
+		// Removing a missing namespace from state lets Terraform plan to recreate it.
 		if apierrors.IsNotFound(err) {
 			tflog.Info(ctx, "Namespace no longer exists, removing from state",
 				map[string]any{"name": name})

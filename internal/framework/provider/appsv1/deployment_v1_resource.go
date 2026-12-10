@@ -139,7 +139,7 @@ func (d *DeploymentV1) ImportState(ctx context.Context, req resource.ImportState
 	}
 	id := namespace + "/" + identity.Name.ValueString()
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
-	// SDKv2 identity imports leave this local policy at its zero value.
+	// Identity import has no configured rollout policy.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("wait_for_rollout"), false)...)
 }
 

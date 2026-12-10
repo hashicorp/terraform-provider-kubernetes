@@ -201,6 +201,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		corev1.NewLimitRangeV1,
 		rbacv1.NewClusterRoleBindingV1,
 		corev1.NewConfigMapV1,
+		corev1.NewConfigMapV1Data,
 		corev1.NewNamespaceV1,
 		rbacv1.NewRoleBindingV1,
 		rbacv1.NewRoleV1,

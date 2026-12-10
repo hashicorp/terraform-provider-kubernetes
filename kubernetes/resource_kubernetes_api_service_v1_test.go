@@ -3,6 +3,10 @@
 
 package kubernetes
 
+// This file retains its historical _v1 name, but kubernetes_api_service_v1 has migrated
+// to the Plugin Framework. It contains acceptance tests for the deprecated,
+// unversioned SDKv2 resource kubernetes_api_service.
+
 import (
 	"context"
 	"fmt"
@@ -14,11 +18,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestAccKubernetesAPIServiceV1_basic(t *testing.T) {
+func TestAccKubernetesAPIService_basic(t *testing.T) {
 	group := fmt.Sprintf("tf-acc-test-%s.k8s.io", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	version := "v1"
 	name := fmt.Sprintf("%s.%s", version, group)
-	resourceName := "kubernetes_api_service_v1.test"
+	resourceName := "kubernetes_api_service.test"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:          func() { testAccPreCheck(t) },
@@ -118,7 +122,7 @@ func testAccCheckKubernetesAPIServiceV1Destroy(s *terraform.State) error {
 	ctx := context.TODO()
 
 	for _, rs := range s.RootModule().Resources {
-		if rs.Type != "kubernetes_api_service_v1" {
+		if rs.Type != "kubernetes_api_service" {
 			continue
 		}
 
@@ -127,7 +131,7 @@ func testAccCheckKubernetesAPIServiceV1Destroy(s *terraform.State) error {
 		resp, err := conn.ApiregistrationV1().APIServices().Get(ctx, name, metav1.GetOptions{})
 		if err == nil {
 			if resp.Name == rs.Primary.ID {
-				return fmt.Errorf("Service still exists: %s", rs.Primary.ID)
+				return fmt.Errorf("API service still exists: %s", rs.Primary.ID)
 			}
 		}
 	}
@@ -160,7 +164,7 @@ func testAccCheckKubernetesAPIServiceV1Exists(n string) resource.TestCheckFunc {
 }
 
 func testAccKubernetesAPIServiceV1Config_basic(name, group, version string) string {
-	return fmt.Sprintf(`resource "kubernetes_api_service_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_api_service" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -195,7 +199,7 @@ func testAccKubernetesAPIServiceV1Config_basic(name, group, version string) stri
 }
 
 func testAccKubernetesAPIServiceV1Config_modified(name, group, version string) string {
-	return fmt.Sprintf(`resource "kubernetes_api_service_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_api_service" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"
@@ -230,7 +234,7 @@ func testAccKubernetesAPIServiceV1Config_modified(name, group, version string) s
 }
 
 func testAccKubernetesAPIServiceV1Config_modified_local_service(name, group, version string) string {
-	return fmt.Sprintf(`resource "kubernetes_api_service_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_api_service" "test" {
   metadata {
     annotations = {
       TestAnnotationOne = "one"

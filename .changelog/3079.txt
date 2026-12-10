@@ -1,0 +1,7 @@
+```release-note:note
+`resource/kubernetes_api_service_v1`: Migrated from SDKv2 to the Plugin Framework, preserving configuration syntax and supporting existing state without re-import. Explicit empty `labels` and `annotations` maps may require a one-time in-place update, and `terraform plan -refresh=false` immediately after upgrading may show a one-time in-place update normalizing an unset `generate_name` from `""` to `null`; neither replaces the API service. `moved` blocks from the deprecated `kubernetes_api_service` resource are supported with Terraform 1.8 or later. Import by resource identity requires Terraform 1.12 or later. See the Plugin Framework upgrade guide for details.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_api_service_v1`: `null` is no longer accepted as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value; omitting the whole map or setting it to `null` remains supported.
+```

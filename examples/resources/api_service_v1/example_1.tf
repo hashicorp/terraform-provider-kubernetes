@@ -1,17 +1,17 @@
 resource "kubernetes_api_service_v1" "example" {
   metadata {
-    name = "terraform-example"
+    name = "v1beta1.metrics.example.com"
   }
-  spec {
-    selector {
-      app = "${kubernetes_pod.example.metadata.0.labels.app}"
-    }
-    session_affinity = "ClientIP"
-    port {
-      port        = 8080
-      target_port = 80
-    }
 
-    type = "LoadBalancer"
+  spec {
+    group                  = "metrics.example.com"
+    group_priority_minimum = 100
+    version                = "v1beta1"
+    version_priority       = 100
+
+    service {
+      name      = "metrics-server"
+      namespace = "kube-system"
+    }
   }
 }

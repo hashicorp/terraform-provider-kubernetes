@@ -1,0 +1,3 @@
+```release-note:note
+`resource/kubernetes_node_taint`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. Upgrading plans no changes, including with `-refresh=false`. Duplicate taint keys are now rejected when the configuration is validated, so `terraform validate` reports them, rather than only at plan time.
+```

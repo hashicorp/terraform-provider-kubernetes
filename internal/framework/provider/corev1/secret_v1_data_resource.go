@@ -14,16 +14,10 @@ var (
 	_ resource.ResourceWithConfigure = (*SecretV1Data)(nil)
 )
 
-// secretV1DataDefaultFieldManager is the SDKv2 defaultFieldManagerName
-// (kubernetes/provider.go), which is unexported there.
 const secretV1DataDefaultFieldManager = "Terraform"
 
-// SecretV1Data is kubernetes_secret_v1_data. It does not own a Secret: it server-side applies
-// the configured data keys into an existing Secret under its field manager, and on destroy
-// applies an empty data map, which releases those keys and leaves the Secret in place.
-//
-// SDKv2 declares no importer and no resource identity for this type, so neither does this
-// resource.
+// SecretV1Data is kubernetes_secret_v1_data. It does not own a Secret: it manages data keys of an
+// existing one through server-side apply, and releases them on destroy. It does not support import.
 type SecretV1Data struct {
 	SDKv2Meta func() any
 }

@@ -18,9 +18,8 @@ type SecretV1DataModel struct {
 	FieldManager types.String                `tfsdk:"field_manager"`
 }
 
-// SecretV1DataMetadataModel is the metadata block of kubernetes_secret_v1_data. The SDKv2
-// block has only name and namespace (it names the Secret to patch), so the common metadata
-// models, which carry labels, annotations and server-set fields, do not fit.
+// SecretV1DataMetadataModel names the Secret. The common metadata models do not fit, because the
+// block has no labels, annotations or server-set fields.
 type SecretV1DataMetadataModel struct {
 	Name      types.String `tfsdk:"name"`
 	Namespace types.String `tfsdk:"namespace"`

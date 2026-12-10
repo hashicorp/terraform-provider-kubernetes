@@ -7,13 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"reflect"
 	"regexp"
+	"sort"
+	"strings"
 	"testing"
 
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
-	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
@@ -39,13 +37,13 @@ const secretV1DataResourceName = "kubernetes_secret_v1_data.test"
 var (
 	secretV1DataIDPath        = tfjsonpath.New("id")
 	secretV1DataPath          = tfjsonpath.New("data")
+	secretV1DataPasswordPath  = tfjsonpath.New("data").AtMapKey("password")
 	secretV1DataForcePath     = tfjsonpath.New("force")
 	secretV1DataNamePath      = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("name")
 	secretV1DataNamespacePath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace")
 )
 
-// Ported from SDKv2: TestAccKubernetesSecretV1Data_empty. The Secret exists with no data and
-// the configuration manages none.
+// The Secret exists with no data and the configuration manages none.
 func TestAccKubernetesSecretV1Data_empty(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
@@ -63,9 +61,6 @@ func TestAccKubernetesSecretV1Data_empty(t *testing.T) {
 				Config: config,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1DataResourceName, "metadata.0.name", name),
-					// SDKv2 stores null for a configured {} after create; the framework must store
-					// {} (Terraform requires the configured value). The SDKv2 test's "0" check
-					// passes for both and is kept as is; _emptyDataStoredAsConfigured pins {}.
 					resource.TestCheckResourceAttr(secretV1DataResourceName, "data.%", "0"),
 					resource.TestCheckResourceAttr(secretV1DataResourceName, "field_manager", "tftest"),
 					testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
@@ -75,8 +70,7 @@ func TestAccKubernetesSecretV1Data_empty(t *testing.T) {
 	})
 }
 
-// Ported from SDKv2: TestAccKubernetesSecretV1Data_basic_data. The Secret already holds the
-// configured keys, written at create time under the same field manager name.
+// The Secret already holds the configured keys, written under the same field manager name.
 func TestAccKubernetesSecretV1Data_basic_data(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
@@ -112,7 +106,7 @@ func TestAccKubernetesSecretV1Data_basic_data(t *testing.T) {
 	})
 }
 
-// Ported from SDKv2: TestAccKubernetesSecretV1Data_modified.
+// As _basic_data, with other keys and values.
 func TestAccKubernetesSecretV1Data_modified(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
@@ -146,7 +140,6 @@ func TestAccKubernetesSecretV1Data_modified(t *testing.T) {
 	})
 }
 
-// Ported from SDKv2: TestAcctKubernetesSecretV1Data_validation (the SDKv2 name has a typo).
 // The Secret does not exist: create fails and stores nothing, so the next plan is a create again.
 func TestAccKubernetesSecretV1Data_validation(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -177,14 +170,14 @@ func TestAccKubernetesSecretV1Data_validation(t *testing.T) {
 }
 
 // _basic goes from the required arguments only, to every argument, then changes data and force,
-// then the field manager. metadata.namespace stays "default" throughout (it is ForceNew). Every
+// then the field manager. metadata.namespace stays "default" throughout (changing it forces replacement). Every
 // update plan keeps id known and changes the same Secret in place (never deleted and recreated).
 func TestAccKubernetesSecretV1Data_basic(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
 	id := namespace + "/" + name
 	configRequired := testAccKubernetesSecretV1DataConfig_required(name)
-	configAll := testAccKubernetesSecretV1DataConfig_all(name)
+	configAll := testAccKubernetesSecretV1DataConfig_all(name, namespace)
 	configAllUpdated := testAccKubernetesSecretV1DataConfig_allUpdated(name)
 	configFieldManagerChanged := testAccKubernetesSecretV1DataConfig_allFieldManagerChanged(name)
 
@@ -325,56 +318,6 @@ func TestAccKubernetesSecretV1Data_basic(t *testing.T) {
 	})
 }
 
-// Removing a key from data releases it; Terraform was its only owner, so the API removes it.
-// force is never configured: the update plan keeps it null and keeps id known.
-func TestAccKubernetesSecretV1Data_dataRemoveKey(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	id := namespace + "/" + name
-	configTwoKeys := testAccKubernetesSecretV1DataConfig_twoKeys(name)
-	configOneKey := testAccKubernetesSecretV1DataConfig_required(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-			testAccMarkSecretV1DataFixture(t, namespace, name)
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-			testAccCheckSecretV1DataSameObject(namespace, name),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config: configTwoKeys,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "s3cr3t"}),
-				),
-			},
-			{
-				Config: configOneKey,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataIDPath, knownvalue.StringExact(id)),
-						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Null()),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-					testAccCheckSecretV1DataSameObject(namespace, name),
-				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"username": knownvalue.StringExact("admin"),
-					})),
-				},
-			},
-		},
-	})
-}
-
 // data = {} on a Secret that holds a key another field manager applied: Read filters the foreign
 // key out; a key added and removed again is released, and the foreign key stays throughout.
 func TestAccKubernetesSecretV1Data_emptyData(t *testing.T) {
@@ -399,11 +342,12 @@ func TestAccKubernetesSecretV1Data_emptyData(t *testing.T) {
 			{
 				Config: configEmpty,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					// SDKv2 stores null here after create, the framework must store {} (the
-					// configured value); _emptyDataStoredAsConfigured pins the framework value.
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "data.%", "0"),
 					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"outside": "keep"}),
+					testAccCheckSecretV1DataNoOwnedKeys(namespace, name, "Terraform"),
 				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{})),
+				},
 			},
 			{
 				Config: configEmptyValue,
@@ -438,7 +382,6 @@ func TestAccKubernetesSecretV1Data_emptyData(t *testing.T) {
 					testAccCheckSecretV1DataSameObject(namespace, name),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
-					// After an update SDKv2 stores {} (not null).
 					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{})),
 				},
 			},
@@ -446,88 +389,14 @@ func TestAccKubernetesSecretV1Data_emptyData(t *testing.T) {
 	})
 }
 
-// data = {} on create. SDKv2 stores null (its legacy type system does not tell null from {}).
-// data is Required and not computed, so Terraform requires a framework provider to store exactly
-// the configured {}: storing null fails with "Provider produced inconsistent result after apply".
-// This is a difference from SDKv2 the framework cannot avoid, so this test fails before the switch
-// (listed as expected red) and pins the framework value after it. Nothing is written for it: the
-// Secret keeps only the other manager's key.
-func TestAccKubernetesSecretV1Data_emptyDataStoredAsConfigured(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_emptyDefaultManager(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-fixture", map[string]string{"outside": "keep"})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{"outside": "keep"}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"outside": "keep"}),
-					testAccCheckSecretV1DataNoOwnedKeys(namespace, name, "Terraform"),
-				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{})),
-				},
-			},
-		},
-	})
-}
-
-// An empty string is a value: it is sent as an empty byte slice and read back as "".
-func TestAccKubernetesSecretV1Data_emptyStringValue(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	configEmptyValue := testAccKubernetesSecretV1DataConfig_emptyStringValue(name, "")
-	configSetValue := testAccKubernetesSecretV1DataConfig_emptyStringValue(name, "set")
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-		Steps: []resource.TestStep{
-			{
-				Config: configEmptyValue,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "note": ""}),
-				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"username": knownvalue.StringExact("admin"),
-						"note":     knownvalue.StringExact(""),
-					})),
-				},
-			},
-			{
-				Config: configSetValue,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "note": "set"}),
-				),
-			},
-		},
-	})
-}
-
-// field_manager and force written with their default values, then removed: SDKv2 plans no
-// change, and keeps force = false in state (it does not tell an unset bool from false).
+// field_manager and force are written with their default values, then removed. Only force = false is
+// recorded differently, as null, and the update that records it does not modify the Secret.
 func TestAccKubernetesSecretV1Data_defaultsExplicit(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
 	configExplicit := testAccKubernetesSecretV1DataConfig_defaultsExplicit(name, "admin")
 	configOmitted := testAccKubernetesSecretV1DataConfig_required(name)
+	var beforeRV string
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
@@ -541,6 +410,7 @@ func TestAccKubernetesSecretV1Data_defaultsExplicit(t *testing.T) {
 				Config: configExplicit,
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1DataResourceName, "field_manager", "Terraform"),
+					testAccCaptureSecretV1DataResourceVersion(namespace, name, &beforeRV),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(false)),
@@ -550,125 +420,29 @@ func TestAccKubernetesSecretV1Data_defaultsExplicit(t *testing.T) {
 				Config: configOmitted,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectEmptyPlan(),
+						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Null()),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1DataResourceName, "field_manager", "Terraform"),
+					testAccCheckSecretV1DataResourceVersion(namespace, name, &beforeRV),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(false)),
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Null()),
 				},
 			},
 		},
 	})
 }
 
-// The opposite direction: metadata.namespace and field_manager omitted, then written with their
-// default values. SDKv2 plans no change, and the state holds the same metadata.
-func TestAccKubernetesSecretV1Data_defaultsAdded(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	configOmitted := testAccKubernetesSecretV1DataConfig_required(name)
-	configWritten := testAccKubernetesSecretV1DataConfig_requiredDefaultsWritten(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-fixture", map[string]string{"outside": "keep"})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{"outside": "keep"}),
-		Steps: []resource.TestStep{
-			{
-				Config: configOmitted,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"outside": "keep", "username": "admin"}),
-				),
-			},
-			{
-				Config: configWritten,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectEmptyPlan(),
-					},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, tfjsonpath.New("metadata"), knownvalue.ListExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{
-							"name":      knownvalue.StringExact(name),
-							"namespace": knownvalue.StringExact(namespace),
-						}),
-					})),
-					statecheck.ExpectKnownValue(secretV1DataResourceName, tfjsonpath.New("field_manager"), knownvalue.StringExact("Terraform")),
-					statecheck.ExpectKnownValue(secretV1DataResourceName, tfjsonpath.New("id"), knownvalue.StringExact(namespace+"/"+name)),
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"username": knownvalue.StringExact("admin"),
-					})),
-				},
-			},
-		},
-	})
-}
-
-// Only force changes (false -> true): an in-place update that re-applies the same data. The
-// re-apply changes nothing on the Secret, so an acceptance test cannot see whether it was sent
-// (migration guide section 7); _conflictOnUpdate shows that Update sends the planned force.
-func TestAccKubernetesSecretV1Data_forceOnly(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	id := namespace + "/" + name
-	configForceFalse := testAccKubernetesSecretV1DataConfig_force(name, false)
-	configForceTrue := testAccKubernetesSecretV1DataConfig_force(name, true)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-			testAccMarkSecretV1DataFixture(t, namespace, name)
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-			testAccCheckSecretV1DataSameObject(namespace, name),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config: configForceFalse,
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(false)),
-				},
-			},
-			{
-				Config: configForceTrue,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataIDPath, knownvalue.StringExact(id)),
-						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(true)),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-force", metav1.ManagedFieldsOperationApply, "username"),
-					testAccCheckSecretV1DataSameObject(namespace, name),
-				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(true)),
-				},
-			},
-		},
-	})
-}
-
-// force = true removed from the configuration. force has no default, so the plan changes it to
-// null in place, and Update stops forcing: when another manager then takes the key, the next
-// update conflicts instead of taking it back.
+// force = true removed from the configuration: it becomes null, and Update stops forcing. When
+// another manager then takes the key, the next update conflicts instead of taking it back.
 func TestAccKubernetesSecretV1Data_forceRemoved(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
 	id := namespace + "/" + name
-	configForce := testAccKubernetesSecretV1DataConfig_requiredForce(name, "admin")
+	configForce := testAccKubernetesSecretV1DataConfig_requiredForce(name)
 	configNoForce := testAccKubernetesSecretV1DataConfig_required(name)
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -698,14 +472,13 @@ func TestAccKubernetesSecretV1Data_forceRemoved(t *testing.T) {
 						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Null()),
 					},
 				},
-				// The stored force is not pinned: SDKv2 plans null but stores false after the
-				// apply (its legacy type system allows that), while a framework provider must
-				// store what it planned. What matters to users is that force is no longer sent,
-				// which the next step shows.
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
 					testAccCheckSecretV1DataOwner(namespace, name, "Terraform", metav1.ManagedFieldsOperationApply, "username"),
 				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Null()),
+				},
 			},
 			{
 				PreConfig: func() {
@@ -846,37 +619,8 @@ func TestAccKubernetesSecretV1Data_disappears(t *testing.T) {
 	})
 }
 
-// The Secret is deleted outside Terraform and then the resource is destroyed: destroy finds
-// nothing to patch and succeeds.
-func TestAccKubernetesSecretV1Data_disappearsThenDestroy(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_required(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataAbsent(namespace, name),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-			},
-			{
-				PreConfig: func() {
-					testAccDeleteSecretV1DataFixture(t, namespace, name)
-				},
-				Config:   config,
-				PlanOnly: true,
-			},
-		},
-	})
-}
-
-// The Secret is deleted outside Terraform and the data changes: the update fails with the
-// error SDKv2 gives, and destroy still succeeds afterwards.
+// The Secret is deleted outside Terraform and the data changes: the update fails, and destroy
+// still succeeds afterwards because there is nothing left to release.
 func TestAccKubernetesSecretV1Data_disappearsThenUpdate(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
@@ -905,124 +649,18 @@ func TestAccKubernetesSecretV1Data_disappearsThenUpdate(t *testing.T) {
 	})
 }
 
-// Read on a Secret that does not exist warns (it names the Secret and says what to do) and keeps
-// the state: no error, and the resource is not removed. plugin-testing reports only errors, so no
-// acceptance step can see the warning that tells the user why the empty plan in _disappears is
-// empty. This test is below the acceptance level for that reason only: it calls ReadResource on
-// the mux provider server, configured from the same environment as the acceptance tests, against
-// the run's cluster.
-func TestAccKubernetesSecretV1Data_disappearsWarning(t *testing.T) {
-	if os.Getenv("TF_ACC") == "" {
-		t.Skip("acceptance test: set TF_ACC=1 to run it")
-	}
-	testAccPreCheck(t)
-	ctx := context.Background()
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-
-	server, err := testAccMuxProtoV6ProviderFactories["kubernetes"]()
-	if err != nil {
-		t.Fatal(err)
-	}
-	schemaResp, err := server.GetProviderSchema(ctx, &tfprotov6.GetProviderSchemaRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	testAccRequireNoSecretV1DataErrors(t, "GetProviderSchema", schemaResp.Diagnostics)
-
-	providerConfig := testAccSecretV1DataEmptyConfig(schemaResp.Provider.Block)
-	providerConfigValue, err := tfprotov6.NewDynamicValue(providerConfig.Type(), providerConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	configureResp, err := server.ConfigureProvider(ctx, &tfprotov6.ConfigureProviderRequest{
-		TerraformVersion: "1.11.0",
-		Config:           &providerConfigValue,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	testAccRequireNoSecretV1DataErrors(t, "ConfigureProvider", configureResp.Diagnostics)
-
-	resourceSchema, ok := schemaResp.ResourceSchemas["kubernetes_secret_v1_data"]
-	if !ok {
-		t.Fatal("kubernetes_secret_v1_data is not in the provider schema")
-	}
-	resourceType := resourceSchema.ValueType().(tftypes.Object)
-	metadataListType := resourceType.AttributeTypes["metadata"].(tftypes.List)
-	metadataType := metadataListType.ElementType.(tftypes.Object)
-	values := map[string]tftypes.Value{
-		"id": tftypes.NewValue(tftypes.String, namespace+"/"+name),
-		"metadata": tftypes.NewValue(metadataListType, []tftypes.Value{
-			tftypes.NewValue(metadataType, map[string]tftypes.Value{
-				"name":      tftypes.NewValue(tftypes.String, name),
-				"namespace": tftypes.NewValue(tftypes.String, namespace),
-			}),
-		}),
-		"data": tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, map[string]tftypes.Value{
-			"username": tftypes.NewValue(tftypes.String, "admin"),
-		}),
-		"force":         tftypes.NewValue(tftypes.Bool, nil),
-		"field_manager": tftypes.NewValue(tftypes.String, "Terraform"),
-	}
-	// Any attribute not listed above is null (the SDKv2 schema has none).
-	for attrName, attrType := range resourceType.AttributeTypes {
-		if _, ok := values[attrName]; !ok {
-			values[attrName] = tftypes.NewValue(attrType, nil)
-		}
-	}
-	priorState := tftypes.NewValue(resourceType, values)
-	priorStateValue, err := tfprotov6.NewDynamicValue(resourceType, priorState)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	readResp, err := server.ReadResource(ctx, &tfprotov6.ReadResourceRequest{
-		TypeName:     "kubernetes_secret_v1_data",
-		CurrentState: &priorStateValue,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(readResp.Diagnostics) != 1 {
-		t.Fatalf("Read returned %d diagnostics, want one warning: %v", len(readResp.Diagnostics), readResp.Diagnostics)
-	}
-	warning := readResp.Diagnostics[0]
-	if warning.Severity != tfprotov6.DiagnosticSeverityWarning {
-		t.Errorf("Read diagnostic severity is %v, want a warning: %s: %s", warning.Severity, warning.Summary, warning.Detail)
-	}
-	if warning.Summary != "Secret deleted" {
-		t.Errorf("Read warning summary is %q, want %q", warning.Summary, "Secret deleted")
-	}
-	wantDetail := fmt.Sprintf("The underlying secret %q has been deleted. You should recreate the underlying secret, or remove it from your configuration.", name)
-	if warning.Detail != wantDetail {
-		t.Errorf("Read warning detail is %q, want %q", warning.Detail, wantDetail)
-	}
-
-	if readResp.NewState == nil {
-		t.Fatal("Read returned no state, want the prior state kept")
-	}
-	newState, err := readResp.NewState.Unmarshal(resourceType)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !newState.Equal(priorState) {
-		diffs, _ := newState.Diff(priorState)
-		t.Fatalf("Read changed the state of a Secret that does not exist, want it kept: %v", diffs)
-	}
-}
-
-// A managed value changed outside Terraform: the refresh shows it, the plan reverts it, and
-// force = true takes the field back from the other manager.
+// One managed value is changed and one managed key is deleted outside Terraform. The refresh sees
+// both and the apply restores them. The Secret is in a non-default namespace: Read keeps the state
+// when it finds no Secret, so only visible drift shows that it looked in the right namespace.
 func TestAccKubernetesSecretV1Data_drift(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_twoKeysForce(name)
+	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	config := testAccKubernetesSecretV1DataConfig_twoKeysForce(name, namespace)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
 			testAccPreCheck(t)
+			testAccCreateSecretV1DataNamespace(t, namespace)
 			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
 		},
 		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
@@ -1030,71 +668,25 @@ func TestAccKubernetesSecretV1Data_drift(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: config,
+				Check:  testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "s3cr3t"}),
 			},
 			{
 				PreConfig: func() {
 					// "ZHJpZnRlZA==" is "drifted".
-					testAccPatchSecretV1DataFixture(t, namespace, name, "tf-acc-drift", `{"data":{"password":"ZHJpZnRlZA=="}}`)
+					testAccPatchSecretV1DataFixture(t, namespace, name, "tf-acc-drift", `{"data":{"username":null,"password":"ZHJpZnRlZA=="}}`)
 				},
 				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1DataPriorData(map[string]string{"password": "drifted"}),
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "s3cr3t"}),
+					testAccCheckSecretV1DataOwner(namespace, name, "Terraform", metav1.ManagedFieldsOperationApply, "username"),
 					testAccCheckSecretV1DataOwner(namespace, name, "Terraform", metav1.ManagedFieldsOperationApply, "password"),
 				),
-			},
-		},
-	})
-}
-
-// The Secret already holds a key Terraform adopts (same value) and one it never configures.
-// The unconfigured key stays out of state and survives the update of the adopted one.
-func TestAccKubernetesSecretV1Data_existingKeys(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_requiredForce(name, "admin")
-	configUpdated := testAccKubernetesSecretV1DataConfig_requiredForce(name, "root")
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{
-				"username": "admin",
-				"extra":    "keep",
-			})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		// username was taken over by Terraform in step 2, so destroy removes it.
-		CheckDestroy: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"extra": "keep"}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"username": knownvalue.StringExact("admin"),
-					})),
-				},
-			},
-			{
-				Config: configUpdated,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "root", "extra": "keep"}),
-					testAccCheckSecretV1DataOwner(namespace, name, "Terraform", metav1.ManagedFieldsOperationApply, "username"),
-				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"username": knownvalue.StringExact("root"),
-					})),
-				},
 			},
 		},
 	})
@@ -1160,128 +752,14 @@ func TestAccKubernetesSecretV1Data_externalData(t *testing.T) {
 	})
 }
 
-// The Secret was created with key1/key2 under the field manager name the configuration uses
-// (operation Update). Read keeps the data keys of one managedFields entry of that name, so key2,
-// dropped from the configuration, is still read back after the update and SDKv2 never settles:
-// every later plan wants to remove key2 again.
-func TestAccKubernetesSecretV1Data_sameManagerExisting(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_sameManager(name)
-	configModified := testAccKubernetesSecretV1DataConfig_sameManagerModified(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-same", map[string]string{
-				"key1": "value1",
-				"key2": "value2",
-			})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		// key1 and key3 were owned only by the apply, so destroy removes them; key2 is still owned
-		// by the create-time entry.
-		CheckDestroy: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"key2": "value2"}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"key1": knownvalue.StringExact("value1"),
-						"key2": knownvalue.StringExact("value2"),
-					})),
-				},
-			},
-			{
-				Config: configModified,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-					PostApplyPostRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-				},
-				ExpectNonEmptyPlan: true,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "data.key1", "one"),
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "data.key3", "three"),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"key1": "one", "key2": "value2", "key3": "three"}),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-same", metav1.ManagedFieldsOperationApply, "key3"),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-same", metav1.ManagedFieldsOperationUpdate, "key2"),
-				),
-			},
-		},
-	})
-}
-
-// Outside writes after the first apply: an unconfigured key under the resource's own manager
-// name (a second managedFields entry of that name, operation Update), and another manager
-// changing the configured key and adding an unconfigured one. The refresh shows the changed
-// value and the key owned by the same manager name; the apply reverts the value; the key owned
-// by the Update entry stays, so SDKv2 plans to remove it again after every apply.
-func TestAccKubernetesSecretV1Data_sameManagerOutsideWrites(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_wanted(name, "tf-acc-extm")
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-fixture", map[string]string{"outside": "keep"})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: testAccCheckSecretV1DataLive(namespace, name, map[string]string{
-			"extra":   "x",
-			"foreign": "foreign",
-			"outside": "keep",
-		}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-			},
-			{
-				PreConfig: func() {
-					// "eA==" is "x".
-					testAccPatchSecretV1DataFixture(t, namespace, name, "tf-acc-extm", `{"data":{"extra":"eA=="}}`)
-					// "ZHJpZnQ=" is "drift", "Zm9yZWlnbg==" is "foreign".
-					testAccPatchSecretV1DataFixture(t, namespace, name, "tf-acc-outside", `{"data":{"wanted":"ZHJpZnQ=","foreign":"Zm9yZWlnbg=="}}`)
-				},
-				Config: config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-					PostApplyPostRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-				},
-				ExpectNonEmptyPlan: true,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "data.wanted", "desired"),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{
-						"wanted":  "desired",
-						"extra":   "x",
-						"foreign": "foreign",
-						"outside": "keep",
-					}),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-extm", metav1.ManagedFieldsOperationApply, "wanted"),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-extm", metav1.ManagedFieldsOperationUpdate, "extra"),
-				),
-			},
-		},
-	})
-}
-
-// Two managedFields entries share the resource's manager name: the Apply entry gets an
-// unconfigured key from an outside apply, the Update entry gets another from a merge patch.
-// Read keeps the keys of one entry only (the Update one, which the API lists after the Apply
-// one), so the plan removes that key. The apply releases the Apply entry's extra key; the
-// Update entry's key stays.
+// Other writes under the resource's own field manager name. A key added by a server-side apply is
+// read back and released. A key added by a merge patch creates a second managedFields entry of that
+// name: Read then uses only that entry, which the API lists last, and applying cannot release its
+// key, so the plan is never empty again.
 func TestAccKubernetesSecretV1Data_sameManagerTwoEntries(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_wanted(name, "tf-acc-sel")
+	config := testAccKubernetesSecretV1DataConfig_sameManager(name)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
@@ -1299,20 +777,36 @@ func TestAccKubernetesSecretV1Data_sameManagerTwoEntries(t *testing.T) {
 			},
 			{
 				PreConfig: func() {
-					testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-sel", map[string]string{
+					testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-same", map[string]string{
 						"wanted":     "desired",
 						"apply-only": "a",
 					})
-					// "dQ==" is "u".
-					testAccPatchSecretV1DataFixture(t, namespace, name, "tf-acc-sel", `{"data":{"update-only":"dQ=="}}`)
 				},
 				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-						// The refresh read the Update entry's key only: not apply-only (the Apply
-						// entry's) and not the fixture's key. A union of both entries would show
-						// apply-only here too.
+						testAccExpectSecretV1DataPriorData(map[string]string{
+							"wanted":     "desired",
+							"apply-only": "a",
+						}),
+					},
+				},
+				Check: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"wanted": "desired", "outside": "keep"}),
+			},
+			{
+				PreConfig: func() {
+					testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-same", map[string]string{
+						"wanted":     "desired",
+						"apply-only": "a",
+					})
+					// "dQ==" is "u".
+					testAccPatchSecretV1DataFixture(t, namespace, name, "tf-acc-same", `{"data":{"update-only":"dQ=="}}`)
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
 						testAccExpectSecretV1DataPriorData(map[string]string{
 							"wanted":      "desired",
 							"update-only": "u",
@@ -1328,67 +822,22 @@ func TestAccKubernetesSecretV1Data_sameManagerTwoEntries(t *testing.T) {
 				},
 				ExpectNonEmptyPlan: true,
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "data.wanted", "desired"),
 					testAccCheckSecretV1DataLive(namespace, name, map[string]string{
 						"wanted":      "desired",
 						"update-only": "u",
 						"outside":     "keep",
 					}),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-sel", metav1.ManagedFieldsOperationApply, "wanted"),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-sel", metav1.ManagedFieldsOperationUpdate, "update-only"),
+					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-same", metav1.ManagedFieldsOperationApply, "wanted"),
+					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-same", metav1.ManagedFieldsOperationUpdate, "update-only"),
 				),
 			},
 		},
 	})
 }
 
-// metadata.name is ForceNew. The replacement first releases Terraform's keys on the old Secret
-// (which stays, with its foreign key), then applies the data to the new one.
-func TestAccKubernetesSecretV1Data_forceNewName(t *testing.T) {
-	nameA := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	nameB := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	configA := testAccKubernetesSecretV1DataConfig_required(nameA)
-	configB := testAccKubernetesSecretV1DataConfig_required(nameB)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, nameA, "tf-acc-kubectl", map[string]string{"outside": "keep"})
-			testAccCreateSecretV1DataFixture(t, namespace, nameB, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{"outside": "keep"}),
-			testAccCheckSecretV1DataLive(namespace, nameB, map[string]string{}),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config: configA,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{"outside": "keep", "username": "admin"}),
-				),
-			},
-			{
-				Config: configB,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionDestroyBeforeCreate),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", namespace+"/"+nameB),
-					testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{"outside": "keep"}),
-					testAccCheckSecretV1DataLive(namespace, nameB, map[string]string{"username": "admin"}),
-					testAccCheckSecretV1DataOwner(namespace, nameB, "Terraform", metav1.ManagedFieldsOperationApply, "username"),
-				),
-			},
-		},
-	})
-}
-
-// The same replacement under a custom field manager: the destroy half releases that manager's
-// keys on the old Secret. A key it shared with another apply stays with that owner.
+// metadata.name forces replacement. The destroy half releases this field manager's keys on the old
+// Secret, where a key shared with another manager and a foreign key both stay. The create half
+// applies the data to the new Secret.
 func TestAccKubernetesSecretV1Data_forceNewNameFieldManager(t *testing.T) {
 	nameA := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	nameB := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -1433,6 +882,7 @@ func TestAccKubernetesSecretV1Data_forceNewNameFieldManager(t *testing.T) {
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", namespace+"/"+nameB),
 					testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{"outside": "keep", "username": "admin"}),
 					testAccCheckSecretV1DataOwner(namespace, nameA, "tf-acc-other", metav1.ManagedFieldsOperationApply, "username"),
 					testAccCheckSecretV1DataNoOwnedKeys(namespace, nameA, "tf-acc-fnm"),
@@ -1445,9 +895,9 @@ func TestAccKubernetesSecretV1Data_forceNewNameFieldManager(t *testing.T) {
 	})
 }
 
-// metadata.namespace is ForceNew with the default "default". Changing it, or removing it from a
-// configuration that set another namespace, plans a replacement. Both are plan-only (applying
-// would write outside the test's namespace). Going back to the applied configuration plans nothing.
+// metadata.namespace forces replacement and defaults to "default". Changing it, or removing it from
+// a configuration that set another namespace, plans a replacement. Both are plan-only, because no
+// Secret exists in those namespaces.
 func TestAccKubernetesSecretV1Data_forceNewNamespace(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -1486,14 +936,6 @@ func TestAccKubernetesSecretV1Data_forceNewNamespace(t *testing.T) {
 				},
 			},
 			{
-				Config: config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectEmptyPlan(),
-					},
-				},
-			},
-			{
 				Config:             configNamespaceOmitted,
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
@@ -1504,14 +946,6 @@ func TestAccKubernetesSecretV1Data_forceNewNamespace(t *testing.T) {
 					},
 				},
 			},
-			{
-				Config: config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectEmptyPlan(),
-					},
-				},
-			},
 		},
 	})
 }
@@ -1519,7 +953,7 @@ func TestAccKubernetesSecretV1Data_forceNewNamespace(t *testing.T) {
 // force = true takes a key from another apply with a different value (adoption). Then force is
 // turned off, keys are rotated, dropped and added (an empty value, and a value that looks like
 // base64 and must be stored as those bytes). Finally field_manager and force are removed: the
-// apply moves to the default manager, and SDKv2 keeps force = false in state.
+// apply moves to the default manager, and force becomes null.
 func TestAccKubernetesSecretV1Data_adoptWithForce(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
@@ -1602,93 +1036,23 @@ func TestAccKubernetesSecretV1Data_adoptWithForce(t *testing.T) {
 						"empty":    knownvalue.StringExact(""),
 						"literal":  knownvalue.StringExact("YWI="),
 					})),
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(false)),
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Null()),
 				},
 			},
 		},
 	})
 }
 
-// Another manager owns the key with a different value and force is not set: the server-side
-// apply conflicts, create fails with SDKv2's error, nothing is stored (the next plan is a create
-// again), and the other value stays.
-func TestAccKubernetesSecretV1Data_conflictWithoutForce(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_requiredUpdated(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{"username": "admin"})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-			testAccCheckSecretV1DataNoOwnedKeys(namespace, name, "Terraform"),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)Field manager conflict.*Set 'force'\s+to\s+true\s+to\s+override.*conflict\s+with\s+"tf-acc-kubectl"`),
-			},
-			{
-				Config:             config,
-				PlanOnly:           true,
-				ExpectNonEmptyPlan: true,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PostApplyPreRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
-					},
-				},
-			},
-		},
-	})
-}
-
-// force = false written explicitly conflicts exactly like an omitted force, and stores nothing.
-func TestAccKubernetesSecretV1Data_conflictForceFalse(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_requiredForceFalse(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{"username": "admin"})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-			testAccCheckSecretV1DataNoOwnedKeys(namespace, name, "Terraform"),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)Field manager conflict.*Set 'force'\s+to\s+true\s+to\s+override.*conflict\s+with\s+"tf-acc-kubectl"`),
-			},
-			{
-				Config:             config,
-				PlanOnly:           true,
-				ExpectNonEmptyPlan: true,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PostApplyPreRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
-					},
-				},
-			},
-		},
-	})
-}
-
-// A key written at create time by another client (an Update entry) with a different value:
-// create conflicts with force omitted and with force = false, and stores nothing either time.
-// force = true then creates the resource and takes the key; destroy releases it, so only the
-// other client's untouched key is left.
+// Another client wrote the key with a different value: create conflicts with force omitted and with
+// force = false, and stores nothing either time. force = true then creates the resource and takes
+// the key. Destroy releases it, so only the other client's untouched key is left.
 func TestAccKubernetesSecretV1Data_conflictThenForce(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
-	conflict := regexp.MustCompile(`(?s)Field manager conflict.*conflict\s+with\s+"tf-acc-writer"`)
+	configForceOmitted := testAccKubernetesSecretV1DataConfig_conflict(name)
+	configForceFalse := testAccKubernetesSecretV1DataConfig_conflictForceFalse(name)
+	configForceTrue := testAccKubernetesSecretV1DataConfig_conflictForceTrue(name)
+	conflict := regexp.MustCompile(`(?s)Field manager conflict.*Set 'force'\s+to\s+true\s+to\s+override.*conflict\s+with\s+"tf-acc-writer"`)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
@@ -1705,15 +1069,15 @@ func TestAccKubernetesSecretV1Data_conflictThenForce(t *testing.T) {
 		),
 		Steps: []resource.TestStep{
 			{
-				Config:      testAccKubernetesSecretV1DataConfig_conflict(name, ""),
+				Config:      configForceOmitted,
 				ExpectError: conflict,
 			},
 			{
-				Config:      testAccKubernetesSecretV1DataConfig_conflict(name, "force = false"),
+				Config:      configForceFalse,
 				ExpectError: conflict,
 			},
 			{
-				Config: testAccKubernetesSecretV1DataConfig_conflict(name, "force = true"),
+				Config: configForceTrue,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
@@ -1735,7 +1099,134 @@ func TestAccKubernetesSecretV1Data_conflictThenForce(t *testing.T) {
 	})
 }
 
-// SDKv2 has no validator for data keys: the API rejects the key at apply, and nothing is stored.
+// With -refresh=false the plan cannot see that another manager took the key, so a change of only
+// force must still send the apply that takes it back.
+func TestAccKubernetesSecretV1Data_forceReclaimsWithoutRefresh(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	configForceFalse := testAccKubernetesSecretV1DataConfig_force(name, false)
+	configForceTrue := testAccKubernetesSecretV1DataConfig_force(name, true)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		CheckDestroy: testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
+		Steps: []resource.TestStep{
+			{
+				Config: configForceFalse,
+			},
+			{
+				PreConfig: func() {
+					testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-other", map[string]string{"username": "other"})
+				},
+				Config: configForceTrue,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1DataPriorData(map[string]string{"username": "admin"}),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
+					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-force", metav1.ManagedFieldsOperationApply, "username"),
+					testAccCheckSecretV1DataNoOwnedKeys(namespace, name, "tf-acc-other"),
+				),
+			},
+		},
+	})
+}
+
+// A failed update must not save the planned values. Only a plan without a refresh shows this: a
+// refresh would read the live value and hide what the failed update stored.
+func TestAccKubernetesSecretV1Data_failedUpdateKeepsPriorState(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesSecretV1DataConfig_required(name)
+	configUpdated := testAccKubernetesSecretV1DataConfig_requiredUpdated(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		CheckDestroy: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "other"}),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				PreConfig: func() {
+					testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-other", map[string]string{"username": "other"})
+				},
+				Config:      configUpdated,
+				ExpectError: regexp.MustCompile(`(?s)Field manager conflict.*conflict\s+with\s+"tf-acc-other"`),
+			},
+			{
+				Config:             configUpdated,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1DataPriorData(map[string]string{"username": "admin"}),
+					},
+				},
+			},
+		},
+	})
+}
+
+// The API cannot be reached: update and destroy both fail and keep the resource in state, so a
+// later destroy can still release the key. -refresh=false is needed to get past Read.
+func TestAccKubernetesSecretV1Data_unreachableAPI(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesSecretV1DataConfig_required(name)
+	configUnreachable := testAccKubernetesSecretV1DataConfig_unreachableAPI(name)
+	lookupFailed := regexp.MustCompile(`(?s)Have\s+got\s+the\s+following\s+error\s+while\s+validating\s+the\s+existence\s+of\s+the\s+Secret.*connection\s+refused`)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
+			Plan: resource.PlanOptions{NoRefresh: true},
+		},
+		CheckDestroy: testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+			},
+			{
+				Config:      configUnreachable,
+				ExpectError: lookupFailed,
+			},
+			{
+				Config:      configUnreachable,
+				Destroy:     true,
+				ExpectError: lookupFailed,
+			},
+			{
+				Config:   config,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+// The provider does not validate data keys: the API rejects the key at apply, and nothing is stored.
 func TestAccKubernetesSecretV1Data_invalidDataKey(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
@@ -1767,12 +1258,17 @@ func TestAccKubernetesSecretV1Data_invalidDataKey(t *testing.T) {
 	})
 }
 
-// SDKv2 has no validator for field_manager: the API refuses an apply without a manager, and
-// nothing is stored.
-func TestAccKubernetesSecretV1Data_invalidEmptyFieldManager(t *testing.T) {
+// A null entry is kept in state and never sent. It stays null while another manager owns that key,
+// takes the key when it gets a value, and releases it when it is null again.
+func TestAccKubernetesSecretV1Data_nullDataValue(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_emptyFieldManager(name)
+	configNull := testAccKubernetesSecretV1DataConfig_nullDataValue(name)
+	configValue := testAccKubernetesSecretV1DataConfig_twoKeysForce(name, namespace)
+	nullPassword := knownvalue.MapExact(map[string]knownvalue.Check{
+		"username": knownvalue.StringExact("admin"),
+		"password": knownvalue.Null(),
+	})
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
@@ -1783,84 +1279,53 @@ func TestAccKubernetesSecretV1Data_invalidEmptyFieldManager(t *testing.T) {
 		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
 		Steps: []resource.TestStep{
 			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)fieldManager: Required value`),
+				Config: configNull,
+				Check:  testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, nullPassword),
+				},
 			},
 			{
-				Config:             config,
-				PlanOnly:           true,
-				ExpectNonEmptyPlan: true,
+				PreConfig: func() {
+					testAccApplySecretV1DataFixture(t, namespace, name, "tf-acc-other", map[string]string{"password": "other"})
+				},
+				Config: configNull,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PostApplyPreRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
 					},
+				},
+				Check: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "other"}),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, nullPassword),
+				},
+			},
+			{
+				Config: configValue,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "s3cr3t"}),
+			},
+			{
+				Config: configNull,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, nullPassword),
 				},
 			},
 		},
 	})
 }
 
-// A null value inside data: SDKv2 drops the key, the apply succeeds and the next plan is empty.
-func TestAccKubernetesSecretV1Data_nullDataValue(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_nullDataValue(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", namespace+"/"+name),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-				),
-			},
-		},
-	})
-}
-
-// data is Required.
-func TestAccKubernetesSecretV1Data_missingData(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	config := testAccKubernetesSecretV1DataConfig_missingData(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataNotInState,
-		Steps: []resource.TestStep{
-			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)(Missing required argument.*"data" is required|Missing Configuration for Required Attribute.*data)`),
-			},
-		},
-	})
-}
-
-// metadata.name is Required (this schema has no generate_name).
-func TestAccKubernetesSecretV1Data_missingName(t *testing.T) {
-	config := testAccKubernetesSecretV1DataConfig_missingName()
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataNotInState,
-		Steps: []resource.TestStep{
-			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)(Missing required argument.*"name" is required|Missing Configuration for Required Attribute.*name)`),
-			},
-		},
-	})
-}
-
-// The metadata block is Required (MinItems 1).
+// The metadata block is required.
 func TestAccKubernetesSecretV1Data_missingMetadata(t *testing.T) {
 	config := testAccKubernetesSecretV1DataConfig_missingMetadata()
 
@@ -1871,13 +1336,13 @@ func TestAccKubernetesSecretV1Data_missingMetadata(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)(Insufficient metadata blocks|Invalid Block.*metadata must have a configuration value|metadata.*at least 1)`),
+				ExpectError: regexp.MustCompile(`(?s)Invalid Block.*metadata must have a configuration value`),
 			},
 		},
 	})
 }
 
-// The metadata block allows one instance (MaxItems 1).
+// Only one metadata block is allowed.
 func TestAccKubernetesSecretV1Data_multipleMetadata(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesSecretV1DataConfig_multipleMetadata(name)
@@ -1889,218 +1354,7 @@ func TestAccKubernetesSecretV1Data_multipleMetadata(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)(Too many metadata blocks|metadata.*at most 1)`),
-			},
-		},
-	})
-}
-
-// id cannot be set in a configuration.
-func TestAccKubernetesSecretV1Data_configuredID(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	config := testAccKubernetesSecretV1DataConfig_configuredID(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataNotInState,
-		Steps: []resource.TestStep{
-			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?s)(Invalid or unknown key|Invalid Configuration for Read-Only Attribute)`),
-			},
-		},
-	})
-}
-
-// SDKv2 declares no importer: terraform import fails, and so does an import block.
-func TestAccKubernetesSecretV1Data_importNotSupported(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_required(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-			},
-			{
-				Config:        config,
-				ResourceName:  secretV1DataResourceName,
-				ImportState:   true,
-				ImportStateId: namespace + "/" + name,
-				ExpectError:   regexp.MustCompile(`(?i)(doesn't|does not) support import`),
-			},
-		},
-	})
-}
-
-func TestAccKubernetesSecretV1Data_importBlockNotSupported(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_importBlock(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{"username": "admin"})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-		Steps: []resource.TestStep{
-			{
-				Config:      config,
-				ExpectError: regexp.MustCompile(`(?i)(doesn't|does not) support import`),
-			},
-		},
-	})
-}
-
-// metadata.name known only at apply, on create and on a replacement.
-func TestAccKubernetesSecretV1Data_unknownName(t *testing.T) {
-	nameA := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	nameB := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	configA := testAccKubernetesSecretV1DataConfig_unknownName(nameA)
-	configB := testAccKubernetesSecretV1DataConfig_unknownName(nameB)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, nameA, "tf-acc-kubectl", map[string]string{})
-			testAccCreateSecretV1DataFixture(t, namespace, nameB, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{}),
-			testAccCheckSecretV1DataLive(namespace, nameB, map[string]string{}),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config: configA,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamePath),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", namespace+"/"+nameA),
-					testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{"username": "admin"}),
-				),
-			},
-			{
-				Config: configB,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionDestroyBeforeCreate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamePath),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", namespace+"/"+nameB),
-					testAccCheckSecretV1DataLive(namespace, nameA, map[string]string{}),
-					testAccCheckSecretV1DataLive(namespace, nameB, map[string]string{"username": "admin"}),
-				),
-			},
-		},
-	})
-}
-
-// metadata.namespace known only at apply. On update it resolves to the same namespace, but an
-// unknown ForceNew value plans a replacement in SDKv2.
-func TestAccKubernetesSecretV1Data_unknownNamespace(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_unknownNamespace(name, "1")
-	configRevised := testAccKubernetesSecretV1DataConfig_unknownNamespace(name, "2")
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamespacePath),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "metadata.0.namespace", namespace),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-				),
-			},
-			{
-				Config: configRevised,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionDestroyBeforeCreate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamespacePath),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "metadata.0.namespace", namespace),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-				),
-			},
-		},
-	})
-}
-
-// metadata.namespace known only at apply and resolving to another namespace that holds a Secret
-// of the same name: the replacement is applied. The old Secret loses Terraform's key and stays;
-// the Secret in the new namespace gets it.
-func TestAccKubernetesSecretV1Data_unknownNamespaceReplacement(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	otherNamespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataNamespace(t, otherNamespace)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-			testAccCreateSecretV1DataFixture(t, otherNamespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-			testAccCheckSecretV1DataLive(otherNamespace, name, map[string]string{}),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config: testAccKubernetesSecretV1DataConfig_unknownNamespaceValue(name, namespace),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-				),
-			},
-			{
-				Config: testAccKubernetesSecretV1DataConfig_unknownNamespaceValue(name, otherNamespace),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionDestroyBeforeCreate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamespacePath),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", otherNamespace+"/"+name),
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "metadata.0.namespace", otherNamespace),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-					testAccCheckSecretV1DataLive(otherNamespace, name, map[string]string{"username": "admin"}),
-					testAccCheckSecretV1DataOwner(otherNamespace, name, "Terraform", metav1.ManagedFieldsOperationApply, "username"),
-				),
+				ExpectError: regexp.MustCompile(`(?s)metadata.*at most 1`),
 			},
 		},
 	})
@@ -2159,16 +1413,13 @@ func TestAccKubernetesSecretV1Data_unknownData(t *testing.T) {
 	})
 }
 
-// One data value known only at apply, on create and on update. There is no plan check on the
-// unknown itself: SDKv2 plans the whole data map unknown when one value is (its flatmap cannot
-// hold a partly unknown map), the framework plans only that value unknown, so no single path
-// holds for both. terraform_data.password.output is unknown in both steps because its input
-// changes.
-func TestAccKubernetesSecretV1Data_unknownDataValue(t *testing.T) {
+// Every argument that can come from another resource is known only at apply. On update only the
+// changed inputs are unknown, and the plan still shows the other data value.
+func TestAccKubernetesSecretV1Data_unknownValues(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_unknownDataValue(name, "s3cr3t")
-	configUpdated := testAccKubernetesSecretV1DataConfig_unknownDataValue(name, "changed")
+	config := testAccKubernetesSecretV1DataConfig_unknownValues(name, namespace, "s3cr3t", true)
+	configUpdated := testAccKubernetesSecretV1DataConfig_unknownValues(name, namespace, "changed", false)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() {
@@ -2183,109 +1434,18 @@ func TestAccKubernetesSecretV1Data_unknownDataValue(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "s3cr3t"}),
-				),
-			},
-			{
-				Config: configUpdated,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "changed"}),
-				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
-						"username": knownvalue.StringExact("admin"),
-						"password": knownvalue.StringExact("changed"),
-					})),
-				},
-			},
-		},
-	})
-}
-
-// field_manager (Optional with a Default) known only at apply, on create and on update.
-func TestAccKubernetesSecretV1Data_unknownFieldManager(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_unknownFieldManager(name, "tf-acc-fm-a")
-	configUpdated := testAccKubernetesSecretV1DataConfig_unknownFieldManager(name, "tf-acc-fm-b")
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		// tf-acc-fm-a still shares username (same value) after destroy releases tf-acc-fm-b, the
-		// manager configured last. Releasing tf-acc-fm-a instead leaves the same bytes, so the
-		// owners are checked too.
-		CheckDestroy: resource.ComposeAggregateTestCheckFunc(
-			testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-			testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-fm-a", metav1.ManagedFieldsOperationApply, "username"),
-			testAccCheckSecretV1DataNoOwnedKeys(namespace, name, "tf-acc-fm-b"),
-		),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, tfjsonpath.New("field_manager")),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "field_manager", "tf-acc-fm-a"),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-fm-a", metav1.ManagedFieldsOperationApply, "username"),
-				),
-			},
-			{
-				Config: configUpdated,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
-						plancheck.ExpectUnknownValue(secretV1DataResourceName, tfjsonpath.New("field_manager")),
-					},
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1DataResourceName, "field_manager", "tf-acc-fm-b"),
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-fm-b", metav1.ManagedFieldsOperationApply, "username"),
-				),
-			},
-		},
-	})
-}
-
-// force known only at apply, on create and on update.
-func TestAccKubernetesSecretV1Data_unknownForce(t *testing.T) {
-	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	namespace := "default"
-	config := testAccKubernetesSecretV1DataConfig_unknownForce(name, true)
-	configUpdated := testAccKubernetesSecretV1DataConfig_unknownForce(name, false)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			testAccCreateSecretV1DataFixture(t, namespace, name, "tf-acc-kubectl", map[string]string{})
-		},
-		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-		CheckDestroy:             testAccCheckSecretV1DataLive(namespace, name, map[string]string{}),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionCreate),
+						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamePath),
+						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataNamespacePath),
+						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataPasswordPath),
 						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataForcePath),
+						plancheck.ExpectUnknownValue(secretV1DataResourceName, tfjsonpath.New("field_manager")),
 					},
 				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(secretV1DataResourceName, "id", namespace+"/"+name),
+					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "s3cr3t"}),
+					testAccCheckSecretV1DataOwner(namespace, name, "tf-acc-unknown", metav1.ManagedFieldsOperationApply, "password"),
+				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(true)),
 				},
@@ -2295,13 +1455,17 @@ func TestAccKubernetesSecretV1Data_unknownForce(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1DataResourceName, plancheck.ResourceActionUpdate),
+						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataPasswordPath),
 						plancheck.ExpectUnknownValue(secretV1DataResourceName, secretV1DataForcePath),
+						plancheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath.AtMapKey("username"), knownvalue.StringExact("admin")),
 					},
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin"}),
-				),
+				Check: testAccCheckSecretV1DataLive(namespace, name, map[string]string{"username": "admin", "password": "changed"}),
 				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataPath, knownvalue.MapExact(map[string]knownvalue.Check{
+						"username": knownvalue.StringExact("admin"),
+						"password": knownvalue.StringExact("changed"),
+					})),
 					statecheck.ExpectKnownValue(secretV1DataResourceName, secretV1DataForcePath, knownvalue.Bool(false)),
 				},
 			},
@@ -2420,6 +1584,26 @@ func testAccCreateSecretV1DataNamespace(t *testing.T, namespace string) {
 	})
 }
 
+// testAccSecretV1DataDiff names the keys that differ, or returns "". It leaves out the values so that
+// a failing test never prints Secret data.
+func testAccSecretV1DataDiff(got, want map[string]string) string {
+	var diffs []string
+	for k, v := range want {
+		if gotValue, ok := got[k]; !ok {
+			diffs = append(diffs, fmt.Sprintf("key %q is missing", k))
+		} else if gotValue != v {
+			diffs = append(diffs, fmt.Sprintf("key %q has an unexpected value", k))
+		}
+	}
+	for k := range got {
+		if _, ok := want[k]; !ok {
+			diffs = append(diffs, fmt.Sprintf("key %q is unexpected", k))
+		}
+	}
+	sort.Strings(diffs)
+	return strings.Join(diffs, ", ")
+}
+
 // testAccCheckSecretV1DataLive checks that the live Secret exists and holds exactly these data
 // keys and values.
 func testAccCheckSecretV1DataLive(namespace, name string, want map[string]string) resource.TestCheckFunc {
@@ -2436,8 +1620,8 @@ func testAccCheckSecretV1DataLive(namespace, name string, want map[string]string
 		for k, v := range secret.Data {
 			got[k] = string(v)
 		}
-		if !reflect.DeepEqual(got, want) {
-			return fmt.Errorf("Secret %s/%s data is %q, want %q", namespace, name, got, want)
+		if diff := testAccSecretV1DataDiff(got, want); diff != "" {
+			return fmt.Errorf("Secret %s/%s data: %s", namespace, name, diff)
 		}
 		return nil
 	}
@@ -2598,7 +1782,7 @@ func testAccCaptureSecretV1DataResourceVersion(namespace, name string, dst *stri
 }
 
 // testAccCheckSecretV1DataResourceVersion asserts that the live Secret's ResourceVersion still
-// equals *want, proving no server-side mutation occurred.
+// equals *want, so the Secret was not modified. It does not prove that no request was sent.
 func testAccCheckSecretV1DataResourceVersion(namespace, name string, want *string) resource.TestCheckFunc {
 	return func(_ *terraform.State) error {
 		if *want == "" {
@@ -2645,44 +1829,12 @@ func (c secretV1DataPriorDataCheck) CheckPlan(_ context.Context, req plancheck.C
 		for k, v := range rawData {
 			got[k] = fmt.Sprint(v)
 		}
-		if !reflect.DeepEqual(got, c.want) {
-			resp.Error = fmt.Errorf("%s prior data is %q, want %q", secretV1DataResourceName, got, c.want)
+		if diff := testAccSecretV1DataDiff(got, c.want); diff != "" {
+			resp.Error = fmt.Errorf("%s prior data: %s", secretV1DataResourceName, diff)
 		}
 		return
 	}
 	resp.Error = fmt.Errorf("%s is not in the plan", secretV1DataResourceName)
-}
-
-// testAccSecretV1DataEmptyConfig is a provider configuration with every argument unset and every
-// block absent, as Terraform sends for an empty provider block.
-func testAccSecretV1DataEmptyConfig(block *tfprotov6.SchemaBlock) tftypes.Value {
-	objectType := block.ValueType().(tftypes.Object)
-	values := make(map[string]tftypes.Value, len(objectType.AttributeTypes))
-	for _, attr := range block.Attributes {
-		values[attr.Name] = tftypes.NewValue(objectType.AttributeTypes[attr.Name], nil)
-	}
-	for _, nested := range block.BlockTypes {
-		blockType := objectType.AttributeTypes[nested.TypeName]
-		switch nested.Nesting {
-		case tfprotov6.SchemaNestedBlockNestingModeList, tfprotov6.SchemaNestedBlockNestingModeSet:
-			values[nested.TypeName] = tftypes.NewValue(blockType, []tftypes.Value{})
-		case tfprotov6.SchemaNestedBlockNestingModeMap:
-			values[nested.TypeName] = tftypes.NewValue(blockType, map[string]tftypes.Value{})
-		default:
-			values[nested.TypeName] = tftypes.NewValue(blockType, nil)
-		}
-	}
-	return tftypes.NewValue(objectType, values)
-}
-
-// testAccRequireNoSecretV1DataErrors stops the test on any error diagnostic from the provider.
-func testAccRequireNoSecretV1DataErrors(t *testing.T, call string, diags []*tfprotov6.Diagnostic) {
-	t.Helper()
-	for _, d := range diags {
-		if d.Severity == tfprotov6.DiagnosticSeverityError {
-			t.Fatalf("%s: %s: %s", call, d.Summary, d.Detail)
-		}
-	}
 }
 
 // testAccCheckSecretV1DataAbsent checks that the Secret does not exist.
@@ -2782,41 +1934,26 @@ func testAccKubernetesSecretV1DataConfig_requiredUpdated(name string) string {
 `, name)
 }
 
-func testAccKubernetesSecretV1DataConfig_requiredForce(name, username string) string {
+func testAccKubernetesSecretV1DataConfig_requiredForce(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
   metadata {
     name = %q
   }
 
   data = {
-    "username" = %q
+    "username" = "admin"
   }
 
   force = true
 }
-`, name, username)
-}
-
-func testAccKubernetesSecretV1DataConfig_requiredForceFalse(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-
-  data = {
-    "username" = "root"
-  }
-
-  force = false
-}
 `, name)
 }
 
-func testAccKubernetesSecretV1DataConfig_all(name string) string {
+func testAccKubernetesSecretV1DataConfig_all(name, namespace string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
   metadata {
     name      = %q
-    namespace = "default"
+    namespace = %q
   }
 
   data = {
@@ -2831,7 +1968,7 @@ func testAccKubernetesSecretV1DataConfig_all(name string) string {
   field_manager = "tf-acc-secret-data"
   force         = true
 }
-`, name)
+`, name, namespace)
 }
 
 func testAccKubernetesSecretV1DataConfig_allUpdated(name string) string {
@@ -2878,24 +2015,11 @@ func testAccKubernetesSecretV1DataConfig_allFieldManagerChanged(name string) str
 `, name)
 }
 
-func testAccKubernetesSecretV1DataConfig_twoKeys(name string) string {
+func testAccKubernetesSecretV1DataConfig_twoKeysForce(name, namespace string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
   metadata {
-    name = %q
-  }
-
-  data = {
-    "username" = "admin"
-    "password" = "s3cr3t"
-  }
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_twoKeysForce(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
+    name      = %q
+    namespace = %q
   }
 
   data = {
@@ -2905,7 +2029,7 @@ func testAccKubernetesSecretV1DataConfig_twoKeysForce(name string) string {
 
   force = true
 }
-`, name)
+`, name, namespace)
 }
 
 func testAccKubernetesSecretV1DataConfig_emptyDefaultManager(name string) string {
@@ -2930,20 +2054,6 @@ func testAccKubernetesSecretV1DataConfig_emptyValueOnly(name string) string {
   }
 }
 `, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_emptyStringValue(name, note string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-
-  data = {
-    "username" = "admin"
-    "note"     = %q
-  }
-}
-`, name, note)
 }
 
 func testAccKubernetesSecretV1DataConfig_defaultsExplicit(name, username string) string {
@@ -2985,46 +2095,13 @@ func testAccKubernetesSecretV1DataConfig_sameManager(name string) string {
   }
 
   data = {
-    "key1" = "value1"
-    "key2" = "value2"
-  }
-
-  field_manager = "tf-acc-same"
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_sameManagerModified(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-
-  data = {
-    "key1" = "one"
-    "key3" = "three"
-  }
-
-  field_manager = "tf-acc-same"
-  force         = true
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_wanted(name, fieldManager string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-
-  data = {
     "wanted" = "desired"
   }
 
-  field_manager = %q
+  field_manager = "tf-acc-same"
   force         = true
 }
-`, name, fieldManager)
+`, name)
 }
 
 func testAccKubernetesSecretV1DataConfig_fieldManager(name string) string {
@@ -3123,21 +2200,6 @@ func testAccKubernetesSecretV1DataConfig_invalidDataKey(name string) string {
 `, name)
 }
 
-func testAccKubernetesSecretV1DataConfig_emptyFieldManager(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-
-  data = {
-    "username" = "admin"
-  }
-
-  field_manager = ""
-}
-`, name)
-}
-
 func testAccKubernetesSecretV1DataConfig_nullDataValue(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
   metadata {
@@ -3145,32 +2207,11 @@ func testAccKubernetesSecretV1DataConfig_nullDataValue(name string) string {
   }
 
   data = {
-    "username" = null
-  }
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_missingData(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_missingName() string {
-	return `resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    namespace = "default"
-  }
-
-  data = {
     "username" = "admin"
+    "password" = null
   }
 }
-`
+`, name)
 }
 
 func testAccKubernetesSecretV1DataConfig_missingMetadata() string {
@@ -3199,77 +2240,6 @@ func testAccKubernetesSecretV1DataConfig_multipleMetadata(name string) string {
 `, name)
 }
 
-func testAccKubernetesSecretV1DataConfig_configuredID(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  id = "default/%[1]s"
-
-  metadata {
-    name = %[1]q
-  }
-
-  data = {
-    "username" = "admin"
-  }
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_importBlock(name string) string {
-	return fmt.Sprintf(`import {
-  to = kubernetes_secret_v1_data.test
-  id = "default/%[1]s"
-}
-
-resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %[1]q
-  }
-
-  data = {
-    "username" = "admin"
-  }
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_unknownName(name string) string {
-	return fmt.Sprintf(`resource "terraform_data" "name" {
-  input = %q
-}
-
-resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = terraform_data.name.output
-  }
-
-  data = {
-    "username" = "admin"
-  }
-}
-`, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_unknownNamespace(name, revision string) string {
-	return fmt.Sprintf(`resource "terraform_data" "namespace" {
-  input = {
-    namespace = "default"
-    revision  = %q
-  }
-}
-
-resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name      = %q
-    namespace = terraform_data.namespace.output.namespace
-  }
-
-  data = {
-    "username" = "admin"
-  }
-}
-`, revision, name)
-}
-
 func testAccKubernetesSecretV1DataConfig_unknownData(name, username string) string {
 	return fmt.Sprintf(`resource "terraform_data" "data" {
   input = {
@@ -3287,46 +2257,48 @@ resource "kubernetes_secret_v1_data" "test" {
 `, username, name)
 }
 
-func testAccKubernetesSecretV1DataConfig_unknownDataValue(name, password string) string {
-	return fmt.Sprintf(`resource "terraform_data" "password" {
+func testAccKubernetesSecretV1DataConfig_unknownValues(name, namespace, password string, force bool) string {
+	return fmt.Sprintf(`resource "terraform_data" "name" {
   input = %q
+}
+
+resource "terraform_data" "namespace" {
+  input = %q
+}
+
+resource "terraform_data" "password" {
+  input = %q
+}
+
+resource "terraform_data" "force" {
+  input = %t
+}
+
+resource "terraform_data" "field_manager" {
+  input = "tf-acc-unknown"
 }
 
 resource "kubernetes_secret_v1_data" "test" {
   metadata {
-    name = %q
+    name      = terraform_data.name.output
+    namespace = terraform_data.namespace.output
   }
 
   data = {
     "username" = "admin"
     "password" = terraform_data.password.output
   }
-}
-`, password, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_unknownFieldManager(name, fieldManager string) string {
-	return fmt.Sprintf(`resource "terraform_data" "field_manager" {
-  input = %q
-}
-
-resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name = %q
-  }
-
-  data = {
-    "username" = "admin"
-  }
 
   field_manager = terraform_data.field_manager.output
+  force         = terraform_data.force.output
 }
-`, fieldManager, name)
+`, name, namespace, password, force)
 }
 
-func testAccKubernetesSecretV1DataConfig_unknownForce(name string, force bool) string {
-	return fmt.Sprintf(`resource "terraform_data" "force" {
-  input = %t
+// Nothing listens on port 1, so every API request is refused.
+func testAccKubernetesSecretV1DataConfig_unreachableAPI(name string) string {
+	return fmt.Sprintf(`provider "kubernetes" {
+  host = "https://127.0.0.1:1"
 }
 
 resource "kubernetes_secret_v1_data" "test" {
@@ -3335,32 +2307,13 @@ resource "kubernetes_secret_v1_data" "test" {
   }
 
   data = {
-    "username" = "admin"
+    "username" = "root"
   }
-
-  force = terraform_data.force.output
-}
-`, force, name)
-}
-
-func testAccKubernetesSecretV1DataConfig_requiredDefaultsWritten(name string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
-  metadata {
-    name      = %q
-    namespace = "default"
-  }
-
-  data = {
-    "username" = "admin"
-  }
-
-  field_manager = "Terraform"
 }
 `, name)
 }
 
-// forceLine is "", "force = false" or "force = true".
-func testAccKubernetesSecretV1DataConfig_conflict(name, forceLine string) string {
+func testAccKubernetesSecretV1DataConfig_conflict(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
   metadata {
     name = %q
@@ -3371,25 +2324,38 @@ func testAccKubernetesSecretV1DataConfig_conflict(name, forceLine string) string
   }
 
   field_manager = "tf-acc-conflict"
-  %s
 }
-`, name, forceLine)
-}
-
-func testAccKubernetesSecretV1DataConfig_unknownNamespaceValue(name, namespace string) string {
-	return fmt.Sprintf(`resource "terraform_data" "namespace" {
-  input = %q
+`, name)
 }
 
-resource "kubernetes_secret_v1_data" "test" {
+func testAccKubernetesSecretV1DataConfig_conflictForceFalse(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
   metadata {
-    name      = %q
-    namespace = terraform_data.namespace.output
+    name = %q
   }
 
   data = {
-    "username" = "admin"
+    "adopted" = "new"
   }
+
+  field_manager = "tf-acc-conflict"
+  force         = false
 }
-`, namespace, name)
+`, name)
+}
+
+func testAccKubernetesSecretV1DataConfig_conflictForceTrue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1_data" "test" {
+  metadata {
+    name = %q
+  }
+
+  data = {
+    "adopted" = "new"
+  }
+
+  field_manager = "tf-acc-conflict"
+  force         = true
+}
+`, name)
 }

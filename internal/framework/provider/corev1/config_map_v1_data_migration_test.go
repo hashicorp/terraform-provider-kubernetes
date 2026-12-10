@@ -160,6 +160,36 @@ func TestAccKubernetesConfigMapV1Data_UpgradeFromSDKV2NoRefresh_emptyData(t *tes
 	testAccConfigMapV1DataMigrationNoRefresh(t, namespace, name, config, plancheck.ResourceActionUpdate)
 }
 
+func TestAccKubernetesConfigMapV1Data_UpgradeFromSDKV2_emptyDataDeletedConfigMap(t *testing.T) {
+	namespace := "default"
+	name := testAccConfigMapV1DataName()
+	config := testAccConfigMapV1DataConfig_emptyWithoutLive(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccConfigMapV1DataCreateFixture(t, namespace, name)
+		},
+		CheckDestroy: testAccCheckConfigMapV1DataDestroy(namespace, name, nil),
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: map[string]resource.ExternalProvider{
+					"kubernetes": {VersionConstraint: configMapSDKv2ProviderVersion, Source: "hashicorp/kubernetes"},
+				},
+				Config: config,
+			},
+			{
+				PreConfig:                func() { testAccConfigMapV1DataDeleteConfigMap(t, namespace, name) },
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(configMapV1DataResourceName, plancheck.ResourceActionNoop)},
+				},
+			},
+		},
+	})
+}
+
 // SDKv2 dropped a `key = null` element from state. The Framework must store it as null,
 // so the first plan is an update in both modes.
 func TestAccKubernetesConfigMapV1Data_UpgradeFromSDKV2_nullValue(t *testing.T) {

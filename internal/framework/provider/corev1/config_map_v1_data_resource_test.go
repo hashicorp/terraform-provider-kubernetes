@@ -815,6 +815,42 @@ func TestAccKubernetesConfigMapV1Data_deletedConfigMap(t *testing.T) {
 	})
 }
 
+// A no-refresh plan shows the failed change again only if the failed update did not overwrite state.
+func TestAccKubernetesConfigMapV1Data_failedUpdateKeepsPriorState(t *testing.T) {
+	namespace := "default"
+	name := testAccConfigMapV1DataName()
+	initial := testAccConfigMapV1DataConfig_withoutLive(name)
+	updated := testAccConfigMapV1DataConfig_withoutLiveTwoKeys(name)
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			testAccConfigMapV1DataCreateFixture(t, namespace, name)
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckConfigMapV1DataDestroy(namespace, name, map[string]string{"b": "X"}),
+		AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+		Steps: []resource.TestStep{
+			{Config: initial},
+			{
+				PreConfig: func() {
+					testAccConfigMapV1DataApplyAs(t, namespace, name, configMapV1DataOtherManager, map[string]string{"b": "X"}, false)
+				},
+				Config:      updated,
+				ExpectError: regexp.MustCompile(`Field\s+manager\s+conflict`),
+			},
+			{
+				Config:             updated,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction(configMapV1DataResourceName, plancheck.ResourceActionUpdate)},
+				},
+			},
+		},
+	})
+}
+
 func TestAccKubernetesConfigMapV1Data_schemaValidation(t *testing.T) {
 	namespace := "default"
 	name := testAccConfigMapV1DataName()
@@ -1277,6 +1313,29 @@ func testAccConfigMapV1DataConfig_withoutLiveUpdated(name string) string {
   data = {
     "a" = "2"
   }
+}
+`, name)
+}
+
+func testAccConfigMapV1DataConfig_withoutLiveTwoKeys(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1_data" "test" {
+  metadata {
+    name = %q
+  }
+  data = {
+    "a" = "1"
+    "b" = "2"
+  }
+}
+`, name)
+}
+
+func testAccConfigMapV1DataConfig_emptyWithoutLive(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_config_map_v1_data" "test" {
+  metadata {
+    name = %q
+  }
+  data = {}
 }
 `, name)
 }

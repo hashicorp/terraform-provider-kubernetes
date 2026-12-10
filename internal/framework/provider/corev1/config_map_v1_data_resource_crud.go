@@ -187,9 +187,13 @@ func (r *ConfigMapV1Data) Delete(ctx context.Context, req resource.DeleteRequest
 
 	namespace, name := state.Metadata[0].Namespace.ValueString(), state.Metadata[0].Name.ValueString()
 	if _, err := conn.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{}); err != nil {
-		tflog.Warn(ctx, "ConfigMap could not be read, nothing to release", map[string]any{
-			"name": name, "namespace": namespace, "error": err.Error(),
-		})
+		if apierrors.IsNotFound(err) {
+			tflog.Warn(ctx, "ConfigMap no longer exists, nothing to release", map[string]any{
+				"name": name, "namespace": namespace,
+			})
+			return
+		}
+		resp.Diagnostics.AddError(fmt.Sprintf("Failed to read ConfigMap %q in namespace %q", name, namespace), err.Error())
 		return
 	}
 

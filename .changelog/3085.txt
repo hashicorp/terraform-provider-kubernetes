@@ -1,0 +1,3 @@
+```release-note:note
+`resource/kubernetes_config_map_v1_data`: Migrated to the Plugin Framework without requiring configuration changes. The first plan after upgrading may show a one-time update that records `data = {}` as `{}` instead of `null` (only with `-refresh=false`) or keeps previously omitted `null` entries in `data`. Neither update changes the ConfigMap. See the [Plugin Framework upgrade guide](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/guides/plugin-framework-upgrade-guide#resource-kubernetes_config_map_v1_data) for details.
+```

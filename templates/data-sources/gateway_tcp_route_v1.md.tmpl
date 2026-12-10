@@ -1,0 +1,40 @@
+---
+subcategory: "gateway/v1"
+page_title: "Kubernetes: kubernetes_gateway_tcp_route_v1"
+description: |-
+  Reads an existing namespaced Gateway API v1 TCPRoute.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/data-sources/gateway_tcp_route_v1/example_1.tf"}}
+
+`status.parents` has one entry for each parent and controller that reports on
+the route. Select yours by `controller_name`, which matches the
+`controller_name` of its GatewayClass. The output is `true` only when that
+controller reports `Accepted` as `True` for the current
+`metadata[0].generation`. A condition for an older generation does not describe
+the latest spec.
+
+## Behavior notes
+
+- **Prerequisites:** Install the Gateway API CRDs before using this data
+  source. TCPRoute v1 requires the Gateway API Standard channel v1.6.0 or
+  later (tested with v1.6.3). The provider does not install CRDs or a Gateway
+  controller. Credentials need permission to read TCPRoutes in the namespace
+  and API discovery, which the provider uses to distinguish a missing TCPRoute
+  from missing CRDs.
+- **Missing objects:** Reading a TCPRoute that does not exist is an error; the
+  data source never creates it.
+- **Lookup:** Set `metadata[0].name`. `metadata[0].namespace` defaults to
+  `default` when omitted and must not be empty. `labels` and `annotations`
+  report every key on the object, including controller-managed ones.
+- **No waiting:** The lookup does not wait for a controller. Conditions can be
+  pending or describe an older generation. `Accepted` does not prove that
+  traffic flows; `ResolvedRefs` reports problems with backend references.

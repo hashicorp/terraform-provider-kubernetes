@@ -466,7 +466,7 @@ This route attaches to the `example` Gateway from the `kubernetes_gateway_v1`
 example. It sends calls to the `SayHello` method of the `helloworld.Greeter`
 service on `grpc.example.com` to port 50051 of the `greeter` Service in the
 route's namespace. A rule without `matches` matches every gRPC request. Like
-`kubernetes_http_route_v1`, this resource takes `spec` and its nested fields as
+`kubernetes_gateway_http_route_v1`, this resource takes `spec` and its nested fields as
 attributes: write `spec = { ... }` and `rules = [{ ... }]`. `metadata` and
 `timeouts` remain blocks.
 

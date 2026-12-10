@@ -1,5 +1,5 @@
 ---
-subcategory: "gateway.networking.k8s.io/v1"
+subcategory: "gateway/v1"
 page_title: "Kubernetes: kubernetes_gateway_tls_route_v1"
 description: |-
   Manages a namespaced Gateway API v1 TLSRoute.

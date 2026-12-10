@@ -43,8 +43,8 @@ const httpRouteUnattachedGateway = "tf-acc-unattached"
 func TestAccHTTPRouteV1_lifecycle(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-http-route")
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
-	dataSourceName := "data.kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
+	dataSourceName := "data.kubernetes_gateway_http_route_v1.test"
 	testCase, client := testAccHTTPRouteResourceTestCase(t)
 	baseConfig := httpRouteConfig(name, namespace, httpRouteMinimalSpec())
 	updatedSpec := fmt.Sprintf(`
@@ -211,7 +211,7 @@ rules = [{
 func TestAccHTTPRouteV1_advancedFields(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-http-route-advanced")
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	testCase, client := testAccHTTPRouteResourceTestCase(t)
 	percentConfig := httpRouteConfig(name, namespace, httpRouteAdvancedSpec(`percent = 25`))
 	fractionConfig := httpRouteConfig(name, namespace, httpRouteAdvancedSpec(`fraction = { numerator = 1, denominator = 4 }`))
@@ -284,7 +284,7 @@ func TestAccHTTPRouteV1_advancedFields(t *testing.T) {
 func TestAccHTTPRouteV1_defaults(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-http-route-defaults")
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	testCase, _ := testAccHTTPRouteResourceTestCase(t)
 	parent := fmt.Sprintf(`{ name = %q }`, httpRouteUnattachedGateway)
 	implicitSpec := fmt.Sprintf(`
@@ -361,7 +361,7 @@ rules = [
 func TestAccHTTPRouteV1_disappears(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-http-route-disappears")
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	testCase, client := testAccHTTPRouteResourceTestCase(t)
 	config := httpRouteResourceConfig(name, namespace, httpRouteMinimalSpec())
 	var oldUID string
@@ -406,14 +406,14 @@ func TestAccHTTPRouteV1_disappears(t *testing.T) {
 func TestAccHTTPRouteV1_generatedName(t *testing.T) {
 	prefix := acctest.RandomWithPrefix("tf-acc-http-route-generated") + "-"
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	testCase, _ := testAccHTTPRouteResourceTestCase(t)
 	config := httpRouteResourceConfigWithMetadata(fmt.Sprintf("generate_name = %q\nnamespace = %q", prefix, namespace), httpRouteMinimalSpec()) + httpRouteDataSourceConfig()
 	testCase.Steps = []resource.TestStep{
 		{Config: config, Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestMatchResourceAttr(resourceName, "metadata.0.name", regexp.MustCompile("^"+regexp.QuoteMeta(prefix)+".+")),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.name", "data.kubernetes_http_route_v1.test", "metadata.0.name"),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_http_route_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.name", "data.kubernetes_gateway_http_route_v1.test", "metadata.0.name"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_gateway_http_route_v1.test", "metadata.0.uid"),
 		)},
 		{ResourceName: resourceName, ImportState: true, ImportStateVerify: true},
 		{Config: config, PlanOnly: true},
@@ -427,7 +427,7 @@ func TestAccHTTPRouteV1_nameReplacement(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-http-route-old")
 	newName := acctest.RandomWithPrefix("tf-acc-http-route-new")
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	testCase, client := testAccHTTPRouteResourceTestCase(t)
 	config := httpRouteConfig(name, namespace, httpRouteMinimalSpec())
 	updated := httpRouteConfig(newName, namespace, httpRouteMinimalSpec())
@@ -440,7 +440,7 @@ func TestAccHTTPRouteV1_nameReplacement(t *testing.T) {
 			PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 		}, Check: resource.ComposeAggregateTestCheckFunc(
 			resource.TestCheckResourceAttr(resourceName, "id", namespace+"/"+newName),
-			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_http_route_v1.test", "metadata.0.uid"),
+			resource.TestCheckResourceAttrPair(resourceName, "metadata.0.uid", "data.kubernetes_gateway_http_route_v1.test", "metadata.0.uid"),
 			func(*terraform.State) error {
 				conn, err := client()
 				if err != nil {
@@ -465,7 +465,7 @@ func TestAccHTTPRouteV1_nameReplacement(t *testing.T) {
 func TestAccHTTPRouteV1_identity(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-http-route-identity")
 	namespace := "default"
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	testCase, _ := testAccHTTPRouteResourceTestCase(t)
 	testCase.TerraformVersionChecks = []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)}
 	config := httpRouteResourceConfig(name, namespace, httpRouteMinimalSpec())
@@ -625,7 +625,7 @@ func TestAccHTTPRouteV1_dataSourceNotFound(t *testing.T) {
 	testCase, _ := testAccHTTPRouteResourceTestCase(t)
 	testCase.Steps = []resource.TestStep{{
 		Config: fmt.Sprintf(`
-data "kubernetes_http_route_v1" "test" {
+data "kubernetes_gateway_http_route_v1" "test" {
   metadata {
     name      = %q
     namespace = %q
@@ -662,7 +662,7 @@ func httpRouteCheckDestroy(checkShared func(*terraform.State) error, client func
 			}
 		}
 		for address, resourceState := range state.RootModule().Resources {
-			if strings.HasPrefix(address, "data.") || resourceState.Type != "kubernetes_http_route_v1" {
+			if strings.HasPrefix(address, "data.") || resourceState.Type != "kubernetes_gateway_http_route_v1" {
 				continue
 			}
 			if resourceState.Primary == nil {
@@ -699,7 +699,7 @@ func httpRouteConfig(name, namespace, specHCL string) string {
 // metadata and spec HCL for named and generated-name cases.
 func httpRouteResourceConfigWithMetadata(metadataHCL, specHCL string) string {
 	return fmt.Sprintf(`
-resource "kubernetes_http_route_v1" "test" {
+resource "kubernetes_gateway_http_route_v1" "test" {
   metadata {
     %s
   }
@@ -719,10 +719,10 @@ func httpRouteResourceConfig(name, namespace, specHCL string) string {
 // resolved from the managed resource.
 func httpRouteDataSourceConfig() string {
 	return `
-data "kubernetes_http_route_v1" "test" {
+data "kubernetes_gateway_http_route_v1" "test" {
   metadata {
-    name      = kubernetes_http_route_v1.test.metadata[0].name
-    namespace = kubernetes_http_route_v1.test.metadata[0].namespace
+    name      = kubernetes_gateway_http_route_v1.test.metadata[0].name
+    namespace = kubernetes_gateway_http_route_v1.test.metadata[0].namespace
   }
 }
 `
@@ -832,7 +832,7 @@ func TestAccHTTPRouteV1_trafficFlow(t *testing.T) {
 	namespace := acctest.RandomWithPrefix("tf-acc-hr-flow")
 	gatewayName := acctest.RandomWithPrefix("tf-acc-hr-gateway")
 	routeName := acctest.RandomWithPrefix("tf-acc-hr-route")
-	resourceName := "kubernetes_http_route_v1.test"
+	resourceName := "kubernetes_gateway_http_route_v1.test"
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	uidPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
 
@@ -1162,7 +1162,7 @@ resource "kubernetes_gateway_v1" "test" {
   }
 }
 
-resource "kubernetes_http_route_v1" "test" {
+resource "kubernetes_gateway_http_route_v1" "test" {
   metadata {
     name      = "%s"
     namespace = kubernetes_namespace_v1.test.metadata[0].name
@@ -1265,7 +1265,7 @@ func httpRouteGatewayAddress(client gatewayclient.Interface, namespace, gatewayN
 // assertHTTPRouteDataSourceAccepted finds the parent status for the selected
 // controller and requires its Accepted condition to be True.
 func assertHTTPRouteDataSourceAccepted(state *terraform.State, controllerName string) error {
-	dataSource := state.RootModule().Resources["data.kubernetes_http_route_v1.test"]
+	dataSource := state.RootModule().Resources["data.kubernetes_gateway_http_route_v1.test"]
 	if dataSource == nil || dataSource.Primary == nil {
 		return fmt.Errorf("HTTPRoute data source is missing from state")
 	}

@@ -34,7 +34,7 @@ func NewReferenceGrantDataSource() datasource.DataSource { return &ReferenceGran
 
 // Metadata uses the resource's type name in the separate data-source registry.
 func (d *ReferenceGrantDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
-	resp.TypeName = req.ProviderTypeName + "_reference_grant_v1"
+	resp.TypeName = req.ProviderTypeName + "_gateway_reference_grant_v1"
 }
 
 // Configure shares provider authentication without creating a separate client

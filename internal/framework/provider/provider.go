@@ -47,7 +47,7 @@ type KubernetesProvider struct {
 	// testing.
 	version string
 
-	// SDKv2Meta is a function which returns provider meta struct from the SDKv2 code
+	// Resolve shared clients lazily because the mux configures its servers independently.
 	SDKv2Meta func() any
 }
 
@@ -208,8 +208,10 @@ func (p *KubernetesProvider) Schema(ctx context.Context, req provider.SchemaRequ
 
 func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
+		admissionregistrationv1.NewMutatingWebhookConfigurationV1,
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
 		admissionregistrationv1.NewValidatingAdmissionPolicyBinding,
+		admissionregistrationv1.NewValidatingWebhookConfigurationV1,
 		autoscalingv2.NewHorizontalPodAutoscalerV2,
 		appsv1.NewDeploymentV1,
 		appsv1.NewDaemonSetV1,

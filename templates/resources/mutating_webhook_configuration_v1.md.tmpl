@@ -17,7 +17,30 @@ description: |-
 
 ## API version support
 
-The provider supports clusters running either `v1` or `v1beta1` of the Admission Registration API.
+This resource uses the `admissionregistration.k8s.io/v1` API.
+
+## Upgrading from provider 3.x
+
+In version 4 this resource uses the Terraform Plugin Framework. The configuration syntax, the resource type, the import ID and the object in Kubernetes do not change, and existing state is upgraded without re-importing. The state schema version increases from 0 to 1; once version 4 has written the state, provider 3.x cannot read it, so back up state before upgrading.
+
+An unchanged configuration normally plans no change. An explicitly empty `labels = {}` or `annotations = {}`, which earlier versions stored as null, can plan a one-time in-place update that changes only Terraform state.
+
+An empty `namespace_selector {}` or `object_selector {}` block is kept in state. Earlier versions planned to add it again after every apply; the first plan after the upgrade adds it one last time.
+
+Entries of `labels`, `annotations` and a selector's `match_labels` must be non-null strings. Remove entries such as `owner = null`, which earlier versions left out of the object.
+
+### Moving from `kubernetes_mutating_webhook_configuration`
+
+To adopt this resource from the deprecated `kubernetes_mutating_webhook_configuration`, rename the resource block, update references to the new address and add a `moved` block. Moving between resource types requires Terraform 1.8 or later.
+
+```terraform
+moved {
+  from = kubernetes_mutating_webhook_configuration.example
+  to   = kubernetes_mutating_webhook_configuration_v1.example
+}
+```
+
+The move keeps the object in Kubernetes. Review the plan and investigate any replacement before applying.
 
 ## Import
 
@@ -25,4 +48,17 @@ Mutating Webhook Configuration can be imported using the name, e.g.
 
 ```
 $ terraform import kubernetes_mutating_webhook_configuration_v1.example terraform-example
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_mutating_webhook_configuration_v1.example
+  identity = {
+    api_version = "admissionregistration.k8s.io/v1"
+    kind        = "MutatingWebhookConfiguration"
+    name        = "terraform-example"
+  }
+}
 ```

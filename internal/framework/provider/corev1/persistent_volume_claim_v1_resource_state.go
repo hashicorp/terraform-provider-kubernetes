@@ -5,7 +5,6 @@ package corev1
 
 import (
 	"context"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -13,7 +12,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
-	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
@@ -38,7 +36,7 @@ func (r *PersistentVolumeClaimV1) UpgradeState(context.Context) map[int64]resour
 func (r *PersistentVolumeClaimV1) MoveState(context.Context) []resource.StateMover {
 	return []resource.StateMover{{
 		StateMover: func(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
-			if !legacyMoveSource(ctx, req, persistentVolumeClaimUnversionedTypeName) {
+			if !common.LegacyMoveSource(ctx, req, persistentVolumeClaimUnversionedTypeName) {
 				return
 			}
 			state, diags := r.decodeLegacyState(ctx, req.SourceRawState, "Unable to move kubernetes_persistent_volume_claim state")
@@ -77,23 +75,6 @@ func (r *PersistentVolumeClaimV1) decodeLegacyState(ctx context.Context, raw *tf
 	}
 	state.Raw = value
 	return state, diags
-}
-
-// legacyMoveSource reports whether a move request comes from schema version 0
-// of the named SDKv2 resource of this provider. Other sources are skipped, so
-// that Terraform reports the move as unsupported.
-func legacyMoveSource(ctx context.Context, req resource.MoveStateRequest, typeName string) bool {
-	if req.SourceTypeName == typeName && req.SourceSchemaVersion == 0 &&
-		strings.HasSuffix(req.SourceProviderAddress, sdkv2ProviderAddressSuffix) {
-		return true
-	}
-	tflog.Debug(ctx, "MoveState: unsupported source, skipping", map[string]any{
-		"expected_type_name":      typeName,
-		"source_type_name":        req.SourceTypeName,
-		"source_schema_version":   req.SourceSchemaVersion,
-		"source_provider_address": req.SourceProviderAddress,
-	})
-	return false
 }
 
 // normalizeLegacyTimeouts turns a "" timeout, which SDKv2 accepted, into null.

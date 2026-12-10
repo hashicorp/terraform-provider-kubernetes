@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -96,5 +97,25 @@ func TestLegacyStateName(t *testing.T) {
 				t.Fatalf("metadata = %v, want namespace ns and name a", got)
 			}
 		})
+	}
+}
+
+func TestLegacyMoveSource(t *testing.T) {
+	const address = "registry.terraform.io/hashicorp/kubernetes"
+	for name, tc := range map[string]struct {
+		req  resource.MoveStateRequest
+		want bool
+	}{
+		"deprecated type":   {resource.MoveStateRequest{SourceTypeName: "kubernetes_thing", SourceProviderAddress: address}, true},
+		"private registry":  {resource.MoveStateRequest{SourceTypeName: "kubernetes_thing", SourceProviderAddress: "example.com/hashicorp/kubernetes"}, true},
+		"another type":      {resource.MoveStateRequest{SourceTypeName: "kubernetes_other", SourceProviderAddress: address}, false},
+		"later schema":      {resource.MoveStateRequest{SourceTypeName: "kubernetes_thing", SourceProviderAddress: address, SourceSchemaVersion: 1}, false},
+		"another provider":  {resource.MoveStateRequest{SourceTypeName: "kubernetes_thing", SourceProviderAddress: "registry.terraform.io/nothashicorp/kubernetes"}, false},
+		"provider not set":  {resource.MoveStateRequest{SourceTypeName: "kubernetes_thing"}, false},
+		"type name not set": {resource.MoveStateRequest{SourceProviderAddress: address}, false},
+	} {
+		if got := common.LegacyMoveSource(context.Background(), tc.req, "kubernetes_thing"); got != tc.want {
+			t.Errorf("%s: got %t, want %t", name, got, tc.want)
+		}
 	}
 }

@@ -37,7 +37,7 @@ func (r *PersistentVolumeV1) UpgradeState(context.Context) map[int64]resource.St
 func (r *PersistentVolumeV1) MoveState(context.Context) []resource.StateMover {
 	return []resource.StateMover{{
 		StateMover: func(ctx context.Context, req resource.MoveStateRequest, resp *resource.MoveStateResponse) {
-			if !legacyMoveSource(ctx, req, persistentVolumeUnversionedTypeName) {
+			if !common.LegacyMoveSource(ctx, req, persistentVolumeUnversionedTypeName) {
 				return
 			}
 			state, diags := r.decodeLegacyState(ctx, req.SourceRawState, "Unable to move kubernetes_persistent_volume state")

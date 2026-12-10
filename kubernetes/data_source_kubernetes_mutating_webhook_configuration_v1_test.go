@@ -21,12 +21,12 @@ func TestAccKubernetesDataSourceMutatingWebhookConfigurationV1_basic(t *testing.
 			// AKS sets up some namespaceSelectors and thus we have to skip these tests
 			skipIfRunningInAks(t)
 		},
-		ProviderFactories: testAccProviderFactories,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesDataSourceMutatingWebhookConfigurationV1_basic(name),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesMutatingWebhookConfigurationV1Exists(resourceName),
+					testAccCheckKubernetesMutatingWebhookConfigurationExists(resourceName),
 					resource.TestCheckResourceAttr(resourceName, "metadata.0.name", name),
 					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.generation"),
 					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.resource_version"),

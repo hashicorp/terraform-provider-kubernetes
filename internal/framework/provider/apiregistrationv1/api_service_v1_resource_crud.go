@@ -16,11 +16,13 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	pkgApi "k8s.io/apimachinery/pkg/types"
 	apiregv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	aggregator "k8s.io/kube-aggregator/pkg/client/clientset_generated/clientset"
+	"k8s.io/utils/ptr"
 )
 
 // client resolves the aggregator clientset from the SDKv2 provider meta at RPC time.
@@ -170,8 +172,9 @@ func (r *APIServiceV1) Update(ctx context.Context, req resource.UpdateRequest, r
 	// externally added and provider-ignored keys are absent from state.
 	ops := common.MetadataPatchOps("/metadata/", stateMetadata, planMetadata)
 
-	// SDKv2 replaced the whole spec when d.HasChange("spec").
-	if !apiServiceV1SpecEqual(state.Spec, plan.Spec) {
+	// SDKv2 replaced the whole spec when d.HasChange("spec"). Comparing the API objects
+	// keeps that: a plan that expands to the same spec sends no spec operation.
+	if !apiequality.Semantic.DeepEqual(expandAPIServiceV1Spec(state.Spec), expandAPIServiceV1Spec(plan.Spec)) {
 		ops = append(ops, &kubernetes.ReplaceOperation{
 			Path:  "/spec",
 			Value: expandAPIServiceV1Spec(plan.Spec),
@@ -264,4 +267,65 @@ func (r *APIServiceV1) ImportState(ctx context.Context, req resource.ImportState
 
 	// Read fetches the object and populates state and identity.
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), name)...)
+}
+
+// expandAPIServiceV1Spec mirrors SDKv2 expandAPIServiceV1Spec. Values are bounded by the
+// schema validators, so the int32 conversions cannot overflow.
+func expandAPIServiceV1Spec(in []APIServiceV1SpecModel) apiregv1.APIServiceSpec {
+	if len(in) == 0 {
+		return apiregv1.APIServiceSpec{}
+	}
+	spec := in[0]
+
+	out := apiregv1.APIServiceSpec{
+		CABundle:              []byte(spec.CABundle.ValueString()),
+		Group:                 spec.Group.ValueString(),
+		GroupPriorityMinimum:  int32(spec.GroupPriorityMinimum.ValueInt64()),
+		InsecureSkipTLSVerify: spec.InsecureSkipTLSVerify.ValueBool(),
+		Version:               spec.Version.ValueString(),
+		VersionPriority:       int32(spec.VersionPriority.ValueInt64()),
+	}
+
+	if len(spec.Service) > 0 {
+		svc := spec.Service[0]
+		out.Service = &apiregv1.ServiceReference{
+			Name:      svc.Name.ValueString(),
+			Namespace: svc.Namespace.ValueString(),
+		}
+		if port := svc.Port.ValueInt64(); port > 0 {
+			out.Service.Port = ptr.To(int32(port))
+		}
+	}
+
+	return out
+}
+
+// flattenAPIServiceV1Spec mirrors SDKv2 flattenAPIServiceV1Spec.
+func flattenAPIServiceV1Spec(in apiregv1.APIServiceSpec) []APIServiceV1SpecModel {
+	// Empty, not nil: a nil slice is stored as null, while SDKv2 state holds [] for an
+	// absent service. This keeps the stored shape identical to SDKv2.
+	services := []APIServiceV1ServiceModel{}
+	if in.Service != nil {
+		// The API server defaults port to 443 (SetDefaults_ServiceReference), so null only
+		// appears for a server that did not default it; SDKv2 also left it unset then.
+		port := types.Int64Null()
+		if in.Service.Port != nil {
+			port = types.Int64Value(int64(*in.Service.Port))
+		}
+		services = append(services, APIServiceV1ServiceModel{
+			Name:      types.StringValue(in.Service.Name),
+			Namespace: types.StringValue(in.Service.Namespace),
+			Port:      port,
+		})
+	}
+
+	return []APIServiceV1SpecModel{{
+		CABundle:              types.StringValue(string(in.CABundle)),
+		Group:                 types.StringValue(in.Group),
+		GroupPriorityMinimum:  types.Int64Value(int64(in.GroupPriorityMinimum)),
+		InsecureSkipTLSVerify: types.BoolValue(in.InsecureSkipTLSVerify),
+		Service:               services,
+		Version:               types.StringValue(in.Version),
+		VersionPriority:       types.Int64Value(int64(in.VersionPriority)),
+	}}
 }

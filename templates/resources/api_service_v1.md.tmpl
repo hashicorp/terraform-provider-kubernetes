@@ -9,7 +9,7 @@ description: |-
 
 {{ .Description }}
 
-Exactly one `metadata` block and exactly one `spec` block are required. Adding or removing
+Exactly one `metadata` block and exactly one `spec` block are required. Kubernetes requires `metadata.name` to be `<spec.version>.<spec.group>`, for example `v1beta1.metrics.example.com`. Adding or removing
 `spec.service` replaces the API service; changing its `name`, `namespace` or `port` updates
 it in place.
 
@@ -21,7 +21,8 @@ it in place.
 
 ## Metadata and upgrades
 
-Set either `name` or `generate_name` in `metadata`, not both. Label and annotation
+Set `metadata.name`. `generate_name` cannot be used with an API service, because the
+Kubernetes API server requires the name to be exactly `<spec.version>.<spec.group>`. Label and annotation
 values must be non-null strings; omit an entry to remove it.
 
 Upgrading SDKv2 state preserves the API service. If configuration explicitly sets

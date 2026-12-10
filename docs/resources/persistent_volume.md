@@ -57,6 +57,7 @@ Optional:
 - `node_affinity` (Block List, Max: 1) A description of the persistent volume's node affinity. More info: https://kubernetes.io/docs/concepts/storage/volumes/#local (see [below for nested schema](#nestedblock--spec--node_affinity))
 - `persistent_volume_reclaim_policy` (String) What happens to a persistent volume when released from its claim. Valid options are Retain (default) and Recycle. Recycling must be supported by the volume plugin underlying this persistent volume. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#reclaiming
 - `storage_class_name` (String) A description of the persistent volume's class. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes/#class
+- `volume_attributes_class_name` (String) A description of the persistent volume's volume attributes class. More info: https://kubernetes.io/docs/concepts/storage/volume-attributes-classes/
 - `volume_mode` (String) Defines if a volume is intended to be used with a formatted filesystem. or to remain in raw block state.
 
 <a id="nestedblock--spec--persistent_volume_source"></a>

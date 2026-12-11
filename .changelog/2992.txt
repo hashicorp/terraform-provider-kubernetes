@@ -1,0 +1,11 @@
+```release-note:enhancement
+`resource/kubernetes_service_v1`: Existing Services upgrade in place without re-import. To change from the deprecated `kubernetes_service` type, use a `moved` block with Terraform 1.8 or later.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_service_v1`: `session_affinity_config` and its nested `client_ip` now use object assignment syntax instead of blocks. Remove the two affinity `[0]` indexes from references and lifecycle paths. API-allocation markers (`node_port = 0` when allocation is enabled, empty/zero `target_port`, and empty `cluster_ips`/`ip_families` for non-ExternalName Services) are rejected; omit these arguments or use `null` instead.
+```
+
+```release-note:note
+`resource/kubernetes_service_v1`: Explicitly empty maps and sets may produce a one-time state update from `null` to an empty collection without changing the Service.
+```

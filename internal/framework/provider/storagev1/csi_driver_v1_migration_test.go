@@ -59,7 +59,7 @@ func testAccCSIDriverV1UpgradeFrom(t *testing.T, sdkv2Version, config string, sd
 	t.Helper()
 	var before, after storagev1api.CSIDriver
 	importStep := testAccCSIDriverV1ImportStep()
-	importStep.ProtoV6ProviderFactories = testAccProtoV6ProviderFactories
+	importStep.ProtoV6ProviderFactories = testAccMuxProtoV6ProviderFactories
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t) },
@@ -77,7 +77,7 @@ func testAccCSIDriverV1UpgradeFrom(t *testing.T, sdkv2Version, config string, sd
 				ExpectNonEmptyPlan: sdkv2Drifts,
 			},
 			{
-				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply:             []plancheck.PlanCheck{firstPlan},
@@ -152,7 +152,7 @@ func TestAccCSIDriverV1_UpgradeFromSDKV2_disappears(t *testing.T) {
 				ExpectNonEmptyPlan: true,
 			},
 			{
-				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{

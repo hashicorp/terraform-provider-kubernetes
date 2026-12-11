@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/ptr"
+	gatewayclient "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 
 	apimachineryschema "k8s.io/apimachinery/pkg/runtime/schema"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -252,7 +253,6 @@ func Provider() *schema.Provider {
 			// core
 			"kubernetes_namespace":                  resourceKubernetesNamespaceV1("Deprecated; use kubernetes_namespace_v1."),
 			"kubernetes_service":                    resourceKubernetesServiceV1("Deprecated; use kubernetes_service_v1."),
-			"kubernetes_service_v1":                 resourceKubernetesServiceV1(""),
 			"kubernetes_service_account":            resourceKubernetesServiceAccountV1("Deprecated; use kubernetes_service_account_v1."),
 			"kubernetes_service_account_v1":         resourceKubernetesServiceAccountV1(""),
 			"kubernetes_default_service_account":    resourceKubernetesDefaultServiceAccountV1("Deprecated; use kubernetes_default_service_account_v1."),
@@ -264,7 +264,6 @@ func Provider() *schema.Provider {
 			"kubernetes_secret_v1":                  resourceKubernetesSecretV1(""),
 			"kubernetes_secret_v1_data":             resourceKubernetesSecretV1Data(),
 			"kubernetes_pod":                        resourceKubernetesPodV1("Deprecated; use kubernetes_pod_v1."),
-			"kubernetes_pod_v1":                     resourceKubernetesPodV1(""),
 			"kubernetes_endpoints":                  resourceKubernetesEndpointsV1("Deprecated; use kubernetes_endpoints_v1."),
 			"kubernetes_endpoints_v1":               resourceKubernetesEndpointsV1(""),
 			"kubernetes_endpoint_slice_v1":          resourceKubernetesEndpointSliceV1(),
@@ -273,9 +272,7 @@ func Provider() *schema.Provider {
 			"kubernetes_limit_range_v1":             resourceKubernetesLimitRangeV1(""),
 			"kubernetes_node_taint":                 resourceKubernetesNodeTaint(),
 			"kubernetes_persistent_volume":          resourceKubernetesPersistentVolumeV1("Deprecated; use kubernetes_persistent_volume_v1."),
-			"kubernetes_persistent_volume_v1":       resourceKubernetesPersistentVolumeV1(""),
 			"kubernetes_persistent_volume_claim":    resourceKubernetesPersistentVolumeClaimV1("Deprecated; use kubernetes_persistent_volume_claim_v1."),
-			"kubernetes_persistent_volume_claim_v1": resourceKubernetesPersistentVolumeClaimV1(""),
 			"kubernetes_replication_controller":     resourceKubernetesReplicationControllerV1("Deprecated; use kubernetes_replication_controller_v1."),
 			"kubernetes_replication_controller_v1":  resourceKubernetesReplicationControllerV1(""),
 			"kubernetes_resource_quota":             resourceKubernetesResourceQuotaV1("Deprecated; use kubernetes_resource_quota_v1."),
@@ -286,24 +283,16 @@ func Provider() *schema.Provider {
 			"kubernetes_api_service_v1": resourceKubernetesAPIServiceV1(""),
 
 			// apps
-			"kubernetes_deployment":      resourceKubernetesDeploymentV1("Deprecated; use kubernetes_deployment_v1."),
-			"kubernetes_deployment_v1":   resourceKubernetesDeploymentV1(""),
-			"kubernetes_daemonset":       resourceKubernetesDaemonSetV1("Deprecated; use kubernetes_daemon_set_v1."),
-			"kubernetes_daemon_set_v1":   resourceKubernetesDaemonSetV1(""),
-			"kubernetes_stateful_set":    resourceKubernetesStatefulSetV1("Deprecated; use kubernetes_stateful_set_v1."),
-			"kubernetes_stateful_set_v1": resourceKubernetesStatefulSetV1(""),
+			"kubernetes_deployment":   resourceKubernetesDeploymentV1("Deprecated; use kubernetes_deployment_v1."),
+			"kubernetes_daemonset":    resourceKubernetesDaemonSetV1("Deprecated; use kubernetes_daemon_set_v1."),
+			"kubernetes_stateful_set": resourceKubernetesStatefulSetV1("Deprecated; use kubernetes_stateful_set_v1."),
 
 			// batch
-			"kubernetes_job":         resourceKubernetesJobV1("Deprecated; use kubernetes_job_v1."),
-			"kubernetes_job_v1":      resourceKubernetesJobV1(""),
-			"kubernetes_cron_job":    resourceKubernetesCronJobV1Beta1("Deprecated; use kubernetes_cron_job_v1."),
-			"kubernetes_cron_job_v1": resourceKubernetesCronJobV1(""),
+			"kubernetes_job":      resourceKubernetesJobV1("Deprecated; use kubernetes_job_v1."),
+			"kubernetes_cron_job": resourceKubernetesCronJobV1Beta1("Deprecated; use kubernetes_cron_job_v1."),
 
 			// autoscaling
-			"kubernetes_horizontal_pod_autoscaler":         resourceKubernetesHorizontalPodAutoscaler(),
-			"kubernetes_horizontal_pod_autoscaler_v1":      resourceKubernetesHorizontalPodAutoscalerV1(),
-			"kubernetes_horizontal_pod_autoscaler_v2beta2": resourceKubernetesHorizontalPodAutoscalerV2Beta2(),
-			"kubernetes_horizontal_pod_autoscaler_v2":      resourceKubernetesHorizontalPodAutoscalerV2(),
+			"kubernetes_horizontal_pod_autoscaler": resourceKubernetesHorizontalPodAutoscaler(),
 
 			// certificates
 			"kubernetes_certificate_signing_request":    resourceKubernetesCertificateSigningRequest(),
@@ -318,16 +307,12 @@ func Provider() *schema.Provider {
 			"kubernetes_cluster_role_binding": resourceKubernetesClusterRoleBindingV1("Deprecated; use kubernetes_cluster_role_binding_v1."),
 
 			// networking
-			"kubernetes_ingress":           resourceKubernetesIngressV1Beta1("Deprecated; use kubernetes_ingress_v1."),
-			"kubernetes_ingress_v1":        resourceKubernetesIngressV1(""),
-			"kubernetes_ingress_class":     resourceKubernetesIngressClassV1("Deprecated; use kubernetes_ingress_class_v1."),
-			"kubernetes_ingress_class_v1":  resourceKubernetesIngressClassV1(""),
-			"kubernetes_network_policy":    resourceKubernetesNetworkPolicyV1("Deprecated; use kubernetes_network_policy_v1."),
-			"kubernetes_network_policy_v1": resourceKubernetesNetworkPolicyV1(""),
+			"kubernetes_ingress":        resourceKubernetesIngressV1Beta1("Deprecated; use kubernetes_ingress_v1."),
+			"kubernetes_ingress_class":  resourceKubernetesIngressClassV1("Deprecated; use kubernetes_ingress_class_v1."),
+			"kubernetes_network_policy": resourceKubernetesNetworkPolicyV1("Deprecated; use kubernetes_network_policy_v1."),
 
 			// policy
-			"kubernetes_pod_disruption_budget":    resourceKubernetesPodDisruptionBudget(),
-			"kubernetes_pod_disruption_budget_v1": resourceKubernetesPodDisruptionBudgetV1(),
+			"kubernetes_pod_disruption_budget": resourceKubernetesPodDisruptionBudget(),
 
 			// scheduling (priority_class_v1 is now handled by the Plugin Framework resource)
 			"kubernetes_priority_class": resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
@@ -338,10 +323,9 @@ func Provider() *schema.Provider {
 			"kubernetes_mutating_webhook_configuration":      resourceKubernetesMutatingWebhookConfiguration(),
 			"kubernetes_mutating_webhook_configuration_v1":   resourceKubernetesMutatingWebhookConfigurationV1(),
 
-			// storage
-			"kubernetes_storage_class":    resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),
-			"kubernetes_storage_class_v1": resourceKubernetesStorageClassV1(""),
-			"kubernetes_csi_driver":       resourceKubernetesCSIDriverV1Beta1("Deprecated; use kubernetes_csi_driver_v1."),
+			// storage (kubernetes_storage_class_v1 and kubernetes_csi_driver_v1 are handled by the Plugin Framework resources)
+			"kubernetes_storage_class": resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),
+			"kubernetes_csi_driver":    resourceKubernetesCSIDriverV1Beta1("Deprecated; use kubernetes_csi_driver_v1."),
 
 			// provider helper resources
 			"kubernetes_labels":      resourceKubernetesLabels(),
@@ -374,6 +358,13 @@ type KubeClientsets interface {
 	DiscoveryClient() (discovery.DiscoveryInterface, error)
 }
 
+// GatewayClientsets keeps the optional Gateway client separate from existing clients.
+// The Gateway API is installed as CRDs rather than built into Kubernetes, so only
+// the Gateway API resources assert this interface.
+type GatewayClientsets interface {
+	GatewayClientset() (gatewayclient.Interface, error)
+}
+
 // MetadataFilters exposes the provider-level ignore lists that control which
 // Kubernetes metadata keys are reconciled into Terraform state. Kept separate from
 // KubeClientsets, which is about API clients rather than provider configuration.
@@ -393,6 +384,17 @@ type providerMetadata struct {
 
 	IgnoreAnnotations []string
 	IgnoreLabels      []string
+}
+
+// GatewayClientset builds a Gateway API clientset from the provider's REST config, so
+// Gateway API resources authenticate like every other client. Building it does not
+// contact the cluster. Unlike the other getters, a missing config is an error rather
+// than a nil client.
+func (k providerMetadata) GatewayClientset() (gatewayclient.Interface, error) {
+	if k.config == nil {
+		return nil, fmt.Errorf("Kubernetes provider configuration is unavailable")
+	}
+	return gatewayclient.NewForConfig(k.config)
 }
 
 func (k providerMetadata) GetIgnoreAnnotations() []string {

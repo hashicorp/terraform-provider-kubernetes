@@ -107,13 +107,8 @@ func csiDriverIdentity(name string) common.ResourceIdentity {
 }
 
 const (
-	deprecatedCSIDriverTypeName = "kubernetes_csi_driver"
-	moveStateErrSummary         = "Unable to move kubernetes_csi_driver state"
-
-	// The source provider address is HOSTNAME/NAMESPACE/TYPE. The hostname differs for
-	// mirrors and private registries, so it is not compared; the leading slash keeps a
-	// fork such as nothashicorp/kubernetes from matching.
-	sdkv2ProviderAddressSuffix = "/hashicorp/kubernetes"
+	deprecatedCSIDriverTypeName  = "kubernetes_csi_driver"
+	csiDriverMoveStateErrSummary = "Unable to move kubernetes_csi_driver state"
 )
 
 // MoveState implements [resource.ResourceWithMoveState] for
@@ -148,16 +143,16 @@ func moveFromDeprecatedCSIDriver(ctx context.Context, req resource.MoveStateRequ
 	}
 
 	if req.SourceRawState == nil || len(req.SourceRawState.JSON) == 0 {
-		resp.Diagnostics.AddError(moveStateErrSummary, "The source state has no JSON data. Flatmap state is not supported.")
+		resp.Diagnostics.AddError(csiDriverMoveStateErrSummary, "The source state has no JSON data. Flatmap state is not supported.")
 		return
 	}
 	var source sdkv2CSIDriverStateV0
 	if err := json.Unmarshal(req.SourceRawState.JSON, &source); err != nil {
-		resp.Diagnostics.AddError(moveStateErrSummary, fmt.Sprintf("Could not decode the source state: %s", err))
+		resp.Diagnostics.AddError(csiDriverMoveStateErrSummary, fmt.Sprintf("Could not decode the source state: %s", err))
 		return
 	}
 	if source.ID == "" || len(source.Metadata) != 1 {
-		resp.Diagnostics.AddError(moveStateErrSummary, fmt.Sprintf(
+		resp.Diagnostics.AddError(csiDriverMoveStateErrSummary, fmt.Sprintf(
 			"Expected a non-empty id and exactly 1 metadata element in the source state, got id %q and %d elements.",
 			source.ID, len(source.Metadata)))
 		return

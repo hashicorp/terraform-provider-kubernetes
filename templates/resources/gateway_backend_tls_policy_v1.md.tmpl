@@ -1,0 +1,122 @@
+---
+subcategory: "gateway/v1"
+page_title: "Kubernetes: kubernetes_gateway_backend_tls_policy_v1"
+description: |-
+  Manages a namespaced Gateway API v1 BackendTLSPolicy.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/gateway_backend_tls_policy_v1/example_1.tf"}}
+
+This policy configures the Gateway controller to connect to the `backend`
+Service over TLS on the `https` port. It trusts the CA bundle in the
+`backend-ca` ConfigMap and uses `backend.example.com` as the TLS hostname.
+Like other Gateway API v1 resources, `spec` and its nested fields are
+attributes; write `spec = { ... }`. `metadata` and `timeouts` remain blocks.
+
+### System trust and subject alternative names
+
+{{tffile "examples/resources/gateway_backend_tls_policy_v1/example_2.tf"}}
+
+This policy uses the system trust store and authenticates the backend
+certificate against a DNS hostname or SPIFFE URI subject alternative name.
+The policy hostname is still sent as TLS SNI.
+
+## Prerequisites
+
+Install the Gateway API CRDs before using this resource. The provider does not
+install CRDs or a Gateway controller. Credentials need permission to manage
+BackendTLSPolicies in the target namespace and to read API discovery, which the
+provider uses to tell a missing BackendTLSPolicy from missing CRDs. The schema
+targets the Gateway API v1.6.3 Standard channel. BackendTLSPolicy v1 has been
+in the Standard channel since Gateway API v1.4.0. A
+`well_known_ca_certificates` value other than `System` requires Gateway API
+v1.5.0 or later. BackendTLSPolicy has Extended support, so the Gateway
+controller must support it; check the controller conformance report.
+
+## Behavior notes
+
+- **Controller acceptance:** Creation succeeds once Kubernetes stores the
+  object. It does not wait for a controller to accept the policy. The
+  `status.ancestors` list has one entry for each ancestor and controller that
+  reports on the policy. An ancestor is usually the Gateway whose route uses
+  the targeted Service. The list stays empty when no controller reports. A
+  condition whose `observed_generation` is older than
+  `metadata[0].generation` does not describe the latest spec.
+- **API defaults:** The spec has no API defaults. State holds the values set in
+  configuration.
+- **Empty lists:** `target_refs` needs at least one entry.
+  `ca_certificate_refs = []`, `subject_alt_names = []` and `options = {}` are
+  accepted and kept in state, but Kubernetes stores nothing for them. An empty
+  `ca_certificate_refs` counts as unset, so it needs
+  `well_known_ca_certificates`.
+- **Plan-time validation:** The provider checks the API cross-field rules
+  before apply. Two or more `target_refs` entries for the same object must each
+  set a unique `section_name`. `validation` must set exactly one of
+  `ca_certificate_refs` and `well_known_ca_certificates`. Each subject
+  alternative name sets only the member matching its `type`: `hostname` for
+  `Hostname` or `uri` for `URI`. Kubernetes checks the formats of
+  `well_known_ca_certificates` and `uri` when Terraform applies the change.
+- **Targets:** A target names a Service, or one Service port when
+  `section_name` equals that port name. The API allows up to 16 targets, but
+  Gateway API guidance is that implementations SHOULD NOT support more than
+  one target per policy yet. When several policies select the same Service and
+  `section_name`, the controller applies the oldest policy, then the first by
+  namespace and name. The others are reported with `Accepted=False` and reason
+  `Conflicted`.
+- **Hostname:** The hostname is used as the TLS SNI and, when
+  `subject_alt_names` is empty, to verify the backend certificate. Kubernetes
+  accepts an IPv4 address, but SNI cannot carry one, so the result depends on
+  the controller.
+- **Trust anchors:** A ConfigMap with the CA certificate in the `ca.crt` key
+  is the portable choice. Other kinds, such as Secret, depend on the controller.
+  If a CA reference is missing or invalid, `ResolvedRefs` turns False and
+  requests to the backend fail with a 5xx response. When every reference is
+  invalid, `Accepted` turns False too.
+- **Options:** Keys and values are implementation-specific. The provider
+  checks only the number of entries (at most 16) and value length (at most
+  4096 characters).
+- **Replacement:** Changing `metadata[0].name`,
+  `metadata[0].generate_name`, or `metadata[0].namespace` replaces the
+  BackendTLSPolicy. Changes to `spec` are applied in place.
+- **Concurrent changes:** Updates include the last observed
+  `metadata[0].resource_version`, so Kubernetes rejects an update with a
+  conflict if the BackendTLSPolicy changed after Terraform last read it,
+  including a status update from a controller. Run `terraform apply` again to
+  refresh and retry.
+- **Metadata ownership:** The provider manages only the labels and annotations
+  set in configuration. Keys added by controllers or other clients stay on the
+  object and are not shown in state.
+
+## Timeouts
+
+`kubernetes_gateway_backend_tls_policy_v1` provides the following
+[Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `10 minutes`
+- `read` - Default `10 minutes`
+- `update` - Default `10 minutes`
+- `delete` - Default `10 minutes`
+
+Deletion waits until the BackendTLSPolicy is gone. The provider never removes
+finalizers and reports any that remain when the timeout expires.
+
+## Import
+
+BackendTLSPolicy can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_gateway_backend_tls_policy_v1.example default/example
+```
+
+Identity imports use `api_version = "gateway.networking.k8s.io/v1"`,
+`kind = "BackendTLSPolicy"`, `namespace`, and `name`. An identity without a
+`namespace` uses `default`. An identity with a different `kind` or
+`api_version` is rejected.

@@ -6,6 +6,7 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/ephemeral"
 	"github.com/hashicorp/terraform-plugin-framework/function"
@@ -14,10 +15,18 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/admissionregistrationv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/appsv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/authenticationv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/autoscalingv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/autoscalingv2"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/batchv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/certificatesv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
 	pfunctions "github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/functions"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/gatewaynetworkingv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/manifestv2"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/networkingv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/policyv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/storagev1"
@@ -28,6 +37,7 @@ var (
 	_ provider.Provider                       = &KubernetesProvider{}
 	_ provider.ProviderWithFunctions          = &KubernetesProvider{}
 	_ provider.ProviderWithEphemeralResources = &KubernetesProvider{}
+	_ provider.ProviderWithActions            = &KubernetesProvider{}
 )
 
 // KubernetesProvider defines the provider implementation.
@@ -199,10 +209,37 @@ func (p *KubernetesProvider) Schema(ctx context.Context, req provider.SchemaRequ
 func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
-		rbacv1.NewClusterRoleBindingV1,
+		autoscalingv1.NewHorizontalPodAutoscalerV1,
+		autoscalingv2.NewHorizontalPodAutoscalerV2,
+		appsv1.NewDeploymentV1,
+		appsv1.NewDaemonSetV1,
+		appsv1.NewStatefulSetV1,
+		batchv1.NewJobV1,
+		batchv1.NewCronJobV1,
 		corev1.NewNamespaceV1,
+		corev1.NewPersistentVolumeClaimV1,
+		corev1.NewPersistentVolumeV1,
+		corev1.NewPodV1,
+		corev1.NewServiceV1,
+		manifestv2.NewManifestPatch,
+		manifestv2.NewManifestV2,
+		networkingv1.NewIngressV1,
+		networkingv1.NewIngressClassV1,
+		networkingv1.NewNetworkPolicyV1,
+		policyv1.NewPodDisruptionBudgetV1,
+		rbacv1.NewClusterRoleBindingV1,
 		rbacv1.NewRoleBindingV1,
+		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,
+		gatewaynetworkingv1.NewGatewayClass,
+		gatewaynetworkingv1.NewReferenceGrant,
+		gatewaynetworkingv1.NewGateway,
+		gatewaynetworkingv1.NewListenerSet,
+		gatewaynetworkingv1.NewHTTPRoute,
+		gatewaynetworkingv1.NewTLSRoute,
+		gatewaynetworkingv1.NewBackendTLSPolicy,
+		gatewaynetworkingv1.NewTCPRoute,
+		gatewaynetworkingv1.NewUDPRoute,
 		schedulingv1.NewPriorityClassV1,
 		storagev1.NewCSIDriverV1,
 	}
@@ -212,6 +249,15 @@ func (p *KubernetesProvider) DataSources(ctx context.Context) []func() datasourc
 	return []func() datasource.DataSource{
 		corev1.NewAllNamespacesDataSource,
 		corev1.NewNamespaceV1DataSource,
+		gatewaynetworkingv1.NewGatewayClassDataSource,
+		gatewaynetworkingv1.NewReferenceGrantDataSource,
+		gatewaynetworkingv1.NewGatewayDataSource,
+		gatewaynetworkingv1.NewListenerSetDataSource,
+		gatewaynetworkingv1.NewHTTPRouteDataSource,
+		gatewaynetworkingv1.NewTLSRouteDataSource,
+		gatewaynetworkingv1.NewBackendTLSPolicyDataSource,
+		gatewaynetworkingv1.NewTCPRouteDataSource,
+		gatewaynetworkingv1.NewUDPRouteDataSource,
 	}
 }
 
@@ -219,12 +265,25 @@ func (p *KubernetesProvider) EphemeralResources(ctx context.Context) []func() ep
 	return []func() ephemeral.EphemeralResource{
 		authenticationv1.NewTokenRequestEphemeralResource,
 		certificatesv1.NewCertificateSigningRequestEphemeralResource,
+		corev1.NewSecretV1EphemeralResource,
+	}
+}
+
+func (p *KubernetesProvider) Actions(ctx context.Context) []func() action.Action {
+	return []func() action.Action{
+		appsv1.NewRolloutRestartAction,
+		batchv1.NewJobRunAction,
+		corev1.NewNodeCordonAction,
+		corev1.NewNodeDrainAction,
+		corev1.NewNodeUncordonAction,
+		manifestv2.NewManifestCreateAction,
 	}
 }
 
 func (p *KubernetesProvider) Functions(ctx context.Context) []func() function.Function {
 	return []func() function.Function{
 		pfunctions.NewManifestDecodeFunction,
+		pfunctions.NewManifestDecodeMapFunction,
 		pfunctions.NewManifestDecodeMultiFunction,
 		pfunctions.NewManifestEncodeFunction,
 	}

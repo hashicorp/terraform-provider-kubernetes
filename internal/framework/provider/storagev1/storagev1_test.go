@@ -6,51 +6,50 @@ package storagev1_test
 import (
 	"context"
 	"fmt"
-	"os"
-	"strings"
 	"testing"
 
 	gversion "github.com/hashicorp/go-version"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
-	sdkv2 "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	k8sclient "k8s.io/client-go/kubernetes"
 
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
+
+	sdkv2 "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
 
-// The muxed server is the provider exactly as users run it, so these tests also catch a
-// type registered on both the SDKv2 and the framework server.
+func sdkv2providerMeta() func() any {
+	p := kubernetes.Provider()
+	p.Configure(context.Background(), sdkv2.NewResourceConfigRaw(nil))
+	return p.Meta
+}
+
 var testAccProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
+	"kubernetes": providerserver.NewProtocol6WithError(provider.New("test", sdkv2providerMeta())),
+}
+
+// testAccMuxProtoV6ProviderFactories serves the full muxed provider, so a provider block in
+// the test config (ignore_annotations, ignore_labels) reaches the SDKv2 meta the framework
+// resource reads. The factory above configures that meta from the environment only.
+var testAccMuxProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
 	"kubernetes": func() (tfprotov6.ProviderServer, error) {
 		return mux.MuxServer(context.Background(), "test")
 	},
 }
 
-// testAccPreCheck fails fast when no cluster configuration is set, and checks the SDKv2
-// provider can be configured, as in the corev1 and rbacv1 packages.
-func testAccPreCheck(t *testing.T) {
-	hasFileCfg := (os.Getenv("KUBE_CTX_AUTH_INFO") != "" && os.Getenv("KUBE_CTX_CLUSTER") != "") ||
-		os.Getenv("KUBE_CTX") != "" ||
-		os.Getenv("KUBE_CONFIG_PATH") != ""
-	hasUserCredentials := os.Getenv("KUBE_USER") != "" && os.Getenv("KUBE_PASSWORD") != ""
-	hasClientCert := os.Getenv("KUBE_CLIENT_CERT_DATA") != "" && os.Getenv("KUBE_CLIENT_KEY_DATA") != ""
-	hasStaticCfg := (os.Getenv("KUBE_HOST") != "" &&
-		os.Getenv("KUBE_CLUSTER_CA_CERT_DATA") != "") &&
-		(hasUserCredentials || hasClientCert || os.Getenv("KUBE_TOKEN") != "")
+const storageClassV1Address = "kubernetes_storage_class_v1.test"
 
-	if !hasFileCfg && !hasStaticCfg && !hasUserCredentials {
-		t.Fatalf("File config (KUBE_CTX_AUTH_INFO and KUBE_CTX_CLUSTER) or static configuration"+
-			"(%s) or (%s) must be set for acceptance tests",
-			strings.Join([]string{"KUBE_HOST", "KUBE_USER", "KUBE_PASSWORD", "KUBE_CLUSTER_CA_CERT_DATA"}, ", "),
-			strings.Join([]string{"KUBE_HOST", "KUBE_CLIENT_CERT_DATA", "KUBE_CLIENT_KEY_DATA", "KUBE_CLUSTER_CA_CERT_DATA"}, ", "),
-		)
-	}
-
-	if _, err := testAccClientset(); err != nil {
-		t.Fatal(err)
-	}
-}
+// State paths compared across steps with statecheck.CompareValue: the same uid means the
+// object was not replaced, and the same resource_version means it was not modified. It does
+// not show that no request was sent: a PATCH that changes nothing leaves resource_version as
+// it was.
+var (
+	uidPath             = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
+	resourceVersionPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
+)
 
 // testAccClientset returns a client configured the same way as the provider under test,
 // for checking the live object independently of Terraform state.

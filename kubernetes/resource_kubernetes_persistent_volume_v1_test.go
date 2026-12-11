@@ -26,15 +26,15 @@ func TestAccKubernetesPersistentVolumeV1_minimal(t *testing.T) {
 
 	resourceName := "kubernetes_persistent_volume_v1.test"
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_hostPath_basic(name),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesPersistentVolumeV1Exists(resourceName, &conf),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.#", "0"),
+					resource.TestCheckNoResourceAttr(resourceName, "spec.0.claim_ref.name"),
 				),
 			},
 		},
@@ -51,10 +51,10 @@ func TestAccKubernetesPersistentVolumeV1_azure_basic(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_azure_managedDisk(name, location) +
@@ -81,10 +81,10 @@ func TestAccKubernetesPersistentVolumeV1_azure_ManagedDiskExpectErrors(t *testin
 	wantError := persistentVolumeAzureManagedError
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{ // Expect an error when using a Managed Disk with `kind` omitted.
 				Config: testAccKubernetesPersistentVolumeV1Config_azure_managedDisk(name, location) +
@@ -116,10 +116,10 @@ func TestAccKubernetesPersistentVolumeV1_azure_blobStorageDisk(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{ // Create a PV using the existing blob storage disk. Kind is omitted to test backwards compatibility.
 				Config: testAccKubernetesPersistentVolumeV1Config_azure_blobStorage(name, location) +
@@ -172,10 +172,10 @@ func TestAccKubernetesPersistentVolumeV1_azure_file(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t); skipIfNotRunningInAks(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{ // Create a PV using the existing Azure storage share (without secret_namespace).
 				Config: testAccKubernetesPersistentVolumeV1Config_azure_file(name, location) +
@@ -219,9 +219,9 @@ func TestAccKubernetesPersistentVolumeV1_googleCloud_basic(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_googleCloud_basic(name, diskName, zone, region),
@@ -300,9 +300,9 @@ func TestAccKubernetesPersistentVolumeV1_aws_basic(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInEks(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_aws_basic(name, region, zone),
@@ -376,9 +376,9 @@ func TestAccKubernetesPersistentVolumeV1_googleCloud_volumeSource(t *testing.T) 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_googleCloud_volumeSource(name, diskName, zone),
@@ -434,9 +434,9 @@ func TestAccKubernetesPersistentVolumeV1_hostPath_volumeSource(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_hostPath_volumeSource(name, "/first/path", "DirectoryOrCreate"),
@@ -490,9 +490,9 @@ func TestAccKubernetesPersistentVolumeV1_local_volumeSource(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_local_volumeSource(name, "1Gi", "/first/path", "test-node"),
@@ -539,9 +539,9 @@ func TestAccKubernetesPersistentVolumeV1_cephFsSecretRef(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_cephFsSecretRef(name),
@@ -583,9 +583,9 @@ func TestAccKubernetesPersistentVolumeV1_storageClass(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck: func() { testAccPreCheck(t); skipIfNotRunningInGke(t) },
 
-		ProviderFactories: testAccProviderFactories,
-		ExternalProviders: testAccExternalProviders,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		ExternalProviders:        testAccExternalProviders,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_storageClass(name, diskName, storageClassName, secondStorageClassName, zone, "test"),
@@ -633,9 +633,9 @@ func TestAccKubernetesPersistentVolumeV1_hostPath_nodeAffinity(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_hostPath_nodeAffinity_match(name, "selectorLabelTest", "selectorValueTest"),
@@ -699,9 +699,9 @@ func TestAccKubernetesPersistentVolumeV1_hostPath_mountOptions(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_hostPath_mountOptions(name),
@@ -727,8 +727,8 @@ func TestAccKubernetesPersistentVolumeV1_accessMode_ReadWriteOncePod(t *testing.
 			skipIfClusterVersionLessThan(t, "1.27.0")
 		},
 
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_accessMode_ReadWriteOncePod(name),
@@ -747,9 +747,9 @@ func TestAccKubernetesPersistentVolumeV1_csi_basic(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-test")
 	resourceName := "kubernetes_persistent_volume_v1.test"
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_csi_basic(name),
@@ -818,9 +818,9 @@ func TestAccKubernetesPersistentVolumeV1_csi_secrets(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-test")
 	resourceName := "kubernetes_persistent_volume_v1.test"
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_csi_secrets(name),
@@ -865,9 +865,9 @@ func TestAccKubernetesPersistentVolumeV1_volumeMode(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-test")
 	resourceName := "kubernetes_persistent_volume_v1.test"
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1VolumeModeConfig(name, "Block"),
@@ -903,25 +903,24 @@ func TestAccKubernetesPersistentVolumeV1_hostpath_claimRef(t *testing.T) {
 	resourceName := "kubernetes_persistent_volume_v1.test"
 
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:          func() { testAccPreCheck(t) },
-		ProviderFactories: testAccProviderFactories,
-		CheckDestroy:      testAccCheckKubernetesPersistentVolumeV1Destroy,
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: TestAccMuxProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesPersistentVolumeV1Destroy,
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_hostPath_claimRef_noNamespace(name),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesPersistentVolumeV1Exists(resourceName, &conf1),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.#", "1"),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.0.name", name),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.0.namespace", "default"),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.name", name),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.namespace", "default"),
 				),
 			},
 			{
 				Config: testAccKubernetesPersistentVolumeV1Config_hostPath_claimRef_withNamespace(name),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesPersistentVolumeV1Exists(resourceName, &conf2),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.0.namespace", name),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.namespace", name),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.name", name),
 					testAccCheckKubernetesPersistentVolumeV1ForceNew(&conf1, &conf2, false),
 				),
 			},
@@ -930,8 +929,8 @@ func TestAccKubernetesPersistentVolumeV1_hostpath_claimRef(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesPersistentVolumeV1Exists(resourceName, &conf2),
 					testAccCheckKubernetesPersistentVolumeClaimV1Exists("kubernetes_persistent_volume_claim_v1.test", &conf3),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.0.namespace", name),
-					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.0.name", name),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.namespace", name),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.claim_ref.name", name),
 					testAccCheckKubernetesPersistentVolumeV1ForceNew(&conf1, &conf2, false),
 				),
 			},
@@ -1929,7 +1928,7 @@ func testAccKubernetesPersistentVolumeV1Config_hostPath_claimRef_noNamespace(nam
     }
     access_modes  = ["ReadWriteMany"]
     mount_options = ["foo"]
-    claim_ref {
+    claim_ref = {
       name = "%s"
     }
 
@@ -1958,7 +1957,7 @@ resource "kubernetes_persistent_volume_v1" "test" {
     }
     access_modes  = ["ReadWriteMany"]
     mount_options = ["foo"]
-    claim_ref {
+    claim_ref = {
       name      = %[1]q
       namespace = kubernetes_namespace.test.metadata.0.name
     }
@@ -1989,7 +1988,7 @@ resource "kubernetes_persistent_volume_v1" "test" {
     }
     access_modes  = ["ReadWriteMany"]
     mount_options = ["foo"]
-    claim_ref {
+    claim_ref = {
       name      = %[1]q
       namespace = kubernetes_namespace.test.metadata.0.name
     }

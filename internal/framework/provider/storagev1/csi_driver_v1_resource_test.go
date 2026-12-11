@@ -35,7 +35,7 @@ func TestAccCSIDriverV1_basic(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -72,7 +72,7 @@ func TestAccCSIDriverV1_update(t *testing.T) {
 				t.Skip("spec.podInfoOnMount is immutable before Kubernetes 1.29")
 			}
 		},
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -115,7 +115,7 @@ func TestAccCSIDriverV1_generatedName(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -152,7 +152,7 @@ func TestAccCSIDriverV1_attachRequiredForcesReplacement(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -186,7 +186,7 @@ func TestAccCSIDriverV1_apiDefaults(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -216,7 +216,7 @@ func TestAccCSIDriverV1_fsGroupPolicy(t *testing.T) {
 				t.Skip("spec.fsGroupPolicy is immutable before Kubernetes 1.29")
 			}
 		},
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -261,7 +261,7 @@ func TestAccCSIDriverV1_emptyMaps(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -290,7 +290,7 @@ func TestAccCSIDriverV1_unsettledConfigsUpdateInPlace(t *testing.T) {
 			var driver storagev1api.CSIDriver
 			resource.ParallelTest(t, resource.TestCase{
 				PreCheck:                 func() { testAccPreCheck(t) },
-				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 				Steps: []resource.TestStep{
 					{
@@ -314,7 +314,7 @@ func TestAccCSIDriverV1_identity(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
 			tfversion.SkipBelow(tfversion.Version1_12_0),
 		},
@@ -363,7 +363,7 @@ func TestAccCSIDriverV1_importInvalidIdentity(t *testing.T) {
 
 			resource.ParallelTest(t, resource.TestCase{
 				PreCheck:                 func() { testAccPreCheck(t) },
-				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 				CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 				TerraformVersionChecks: []tfversion.TerraformVersionCheck{
 					tfversion.SkipBelow(tfversion.Version1_12_0),
@@ -393,7 +393,7 @@ func TestAccCSIDriverV1_disappears(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		CheckDestroy:             testAccCheckCSIDriverV1Destroy,
 		Steps: []resource.TestStep{
 			{
@@ -416,7 +416,7 @@ func TestAccCSIDriverV1_disappears(t *testing.T) {
 // Each step is rejected while planning, so no cluster object is created.
 func TestAccCSIDriverV1_validation(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
 				Config: `resource "kubernetes_csi_driver_v1" "test" {

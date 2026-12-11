@@ -1,0 +1,15 @@
+```release-note:feature
+New action: `kubernetes_rollout_restart`. Restarts the pods of a Deployment, StatefulSet or DaemonSet as `kubectl rollout restart` does and waits for the rollout, for example when a ConfigMap or Secret they read changes. Actions need Terraform 1.14 or later.
+```
+
+```release-note:feature
+New action: `kubernetes_job_run`. Runs a Job once, from the job template of a CronJob or from a manifest, and waits for it to complete.
+```
+
+```release-note:feature
+New actions: `kubernetes_node_cordon`, `kubernetes_node_drain` and `kubernetes_node_uncordon`, for one node or the nodes a label selector matches. Cordon makes the nodes unschedulable, drain also evicts their pods as `kubectl drain` does, and uncordon makes them schedulable again.
+```
+
+```release-note:feature
+New action: `kubernetes_manifest_create`. Creates one object of any kind from its manifest, such as the request object an operator acts on, and can wait for the outcome the object reports.
+```

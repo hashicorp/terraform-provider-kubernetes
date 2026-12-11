@@ -2366,7 +2366,7 @@ Optional:
 ## Example Usage
 
 ```terraform
-resource "kubernetes_stateful_set_v1" "prometheus" {
+resource "kubernetes_stateful_set" "prometheus" {
   metadata {
     annotations = {
       SomeAnnotation = "foobar"
@@ -2383,7 +2383,6 @@ resource "kubernetes_stateful_set_v1" "prometheus" {
   }
 
   spec {
-    min_ready_seconds      = 10
     pod_management_policy  = "Parallel"
     replicas               = 1
     revision_history_limit = 5
@@ -2418,11 +2417,6 @@ resource "kubernetes_stateful_set_v1" "prometheus" {
             name       = "prometheus-data"
             mount_path = "/data"
             sub_path   = ""
-          }
-
-          volume_device {
-            name        = "prometheus-device"
-            device_path = "/dev/xvda"
           }
         }
 
@@ -2495,11 +2489,6 @@ resource "kubernetes_stateful_set_v1" "prometheus" {
             sub_path   = ""
           }
 
-          volume_device {
-            name        = "prometheus-device"
-            device_path = "/dev/xvda"
-          }
-
           readiness_probe {
             http_get {
               path = "/-/ready"
@@ -2550,24 +2539,6 @@ resource "kubernetes_stateful_set_v1" "prometheus" {
       spec {
         access_modes       = ["ReadWriteOnce"]
         storage_class_name = "standard"
-
-        resources {
-          requests = {
-            storage = "16Gi"
-          }
-        }
-      }
-    }
-
-    volume_claim_template {
-      metadata {
-        name = "prometheus-device"
-      }
-
-      spec {
-        access_modes       = ["ReadWriteOnce"]
-        storage_class_name = "local-storage"
-        volume_mode        = "Block"
 
         resources {
           requests = {

@@ -1,0 +1,15 @@
+```release-note:note
+`resource/kubernetes_cluster_role_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state, including state written before resource identity was introduced, without re-import. `moved` blocks from the deprecated `kubernetes_cluster_role` resource are supported with Terraform 1.8 or later. Explicitly empty `labels` or `annotations` show a one-time in-place update after upgrading, never a replacement. A first plan with `-refresh=false` also shows an in-place update that sets an unset `generate_name` to `null` and omitted `non_resource_urls` and `resource_names` to empty lists, and, for a ClusterRole with an `aggregation_rule` and no `rule` blocks, drops the rules SDKv2 recorded from state; it changes nothing in the cluster. See the Plugin Framework upgrade guide for details.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_cluster_role_v1`: `rule` blocks are now authoritative. Earlier versions treated an omitted `rule` as "leave the existing rules alone", because `rule` was `Optional` and `Computed`. A Framework block cannot be `Computed`, so a configuration with no `rule` block now plans removing every rule from a ClusterRole that has some, for example one imported or edited outside Terraform. Add the `rule` blocks you want to keep before applying. A ClusterRole that uses `aggregation_rule` is not affected.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_cluster_role_v1`: For a ClusterRole with an `aggregation_rule` and no `rule` blocks, `rule` is no longer read from the API into state, because the Kubernetes controller manager owns the rules of an aggregated role. State written by earlier versions held the rules the controller copied in, and upgrading does not plan their removal. A `rule` block configured next to an `aggregation_rule` is still read back, as before; the first plan after upgrading, or after moving the role from `kubernetes_cluster_role`, shows a one-time in-place update for that shape.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_cluster_role_v1`: `null` is no longer accepted as an element of `rule` lists (`api_groups`, `non_resource_urls`, `resource_names`, `resources`, `verbs`), of `aggregation_rule` `match_labels` and `match_expressions.values`, or as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it without an error, and sent a `null` in a `rule` list as an empty string.
+```

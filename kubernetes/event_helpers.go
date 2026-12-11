@@ -66,6 +66,17 @@ func getLastWarningsForObject(ctx context.Context, conn *kubernetes.Clientset, m
 	return warnings, nil
 }
 
+// GetLastWarningsForObject exports getLastWarningsForObject for the Plugin Framework
+// resources, so a migrated resource reports the same events in its errors as SDKv2 did.
+func GetLastWarningsForObject(ctx context.Context, conn *kubernetes.Clientset, metadata metav1.ObjectMeta, kind string, limit int) ([]api.Event, error) {
+	return getLastWarningsForObject(ctx, conn, metadata, kind, limit)
+}
+
+// StringifyEvents exports stringifyEvents for the Plugin Framework resources.
+func StringifyEvents(events []api.Event) string {
+	return stringifyEvents(events)
+}
+
 func stringifyEvents(events []api.Event) string {
 	var output string
 	for _, e := range events {

@@ -259,8 +259,8 @@ func Provider() *schema.Provider {
 			"kubernetes_default_service_account_v1": resourceKubernetesDefaultServiceAccountV1(""),
 			"kubernetes_config_map":                 resourceKubernetesConfigMapV1("Deprecated; use kubernetes_config_map_v1."),
 			"kubernetes_config_map_v1_data":         resourceKubernetesConfigMapV1Data(),
+			// kubernetes_secret_v1 is now handled by the Plugin Framework resource
 			"kubernetes_secret":                     resourceKubernetesSecretV1("Deprecated; use kubernetes_secret_v1."),
-			"kubernetes_secret_v1":                  resourceKubernetesSecretV1(""),
 			"kubernetes_secret_v1_data":             resourceKubernetesSecretV1Data(),
 			"kubernetes_pod":                        resourceKubernetesPodV1("Deprecated; use kubernetes_pod_v1."),
 			"kubernetes_pod_v1":                     resourceKubernetesPodV1(""),

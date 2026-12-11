@@ -1816,7 +1816,7 @@ func testAccCheckKubernetesPersistentVolumeClaimCreated(name string, obj *api.Pe
 }
 
 func testAccKubernetesPodV1ConfigBasic(secretName, configMapName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -1826,7 +1826,7 @@ func testAccKubernetesPodV1ConfigBasic(secretName, configMapName, podName, image
   }
 }
 
-resource "kubernetes_secret_v1" "test_from" {
+resource "kubernetes_secret" "test_from" {
   metadata {
     name = "%s-from"
   }
@@ -1878,7 +1878,7 @@ resource "kubernetes_pod_v1" "test" {
 
         value_from {
           secret_key_ref {
-            name     = "${kubernetes_secret_v1.test.metadata.0.name}"
+            name     = "${kubernetes_secret.test.metadata.0.name}"
             key      = "one"
             optional = true
           }
@@ -1904,7 +1904,7 @@ resource "kubernetes_pod_v1" "test" {
       }
       env_from {
         secret_ref {
-          name     = "${kubernetes_secret_v1.test_from.metadata.0.name}"
+          name     = "${kubernetes_secret.test_from.metadata.0.name}"
           optional = false
         }
         prefix = "FROM_S_"
@@ -1915,7 +1915,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "db"
 
       secret {
-        secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+        secret_name = "${kubernetes_secret.test.metadata.0.name}"
       }
     }
   }
@@ -2319,7 +2319,7 @@ func testAccKubernetesPodV1ConfigWithContainerSecurityContext(podName, imageName
 }
 
 func testAccKubernetesPodV1ConfigWithVolumeMounts(secretName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -2356,7 +2356,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "db"
 
       secret {
-        secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+        secret_name = "${kubernetes_secret.test.metadata.0.name}"
       }
     }
   }
@@ -2365,7 +2365,7 @@ resource "kubernetes_pod_v1" "test" {
 }
 
 func testAccKubernetesPodV1ConfigWithSecretItemsVolume(secretName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -2401,7 +2401,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "db"
 
       secret {
-        secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+        secret_name = "${kubernetes_secret.test.metadata.0.name}"
 
         items {
           key  = "one"
@@ -2522,7 +2522,7 @@ resource "kubernetes_pod_v1" "test" {
 }
 
 func testAccKubernetesPodV1CSIVolume(imageName, podName, secretName, volumeName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test-secret" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test-secret" {
   metadata {
     name = %[3]q
   }
@@ -2598,7 +2598,7 @@ resource "kubernetes_config_map" "test2" {
   }
 }
 
-resource "kubernetes_secret_v1" "test" {
+resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -2665,7 +2665,7 @@ resource "kubernetes_pod_v1" "test" {
         }
         sources {
           secret {
-            name = "${kubernetes_secret_v1.test.metadata.0.name}"
+            name = "${kubernetes_secret.test.metadata.0.name}"
             items {
               key  = "one"
               path = "secret.txt"
@@ -3083,7 +3083,7 @@ func testAccKubernetesPodV1ConfigEnableServiceLinks(podName, imageName string) s
 }
 
 func testAccKubernetesPodV1ConfigReadinessGate(secretName, configMapName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -3093,7 +3093,7 @@ func testAccKubernetesPodV1ConfigReadinessGate(secretName, configMapName, podNam
   }
 }
 
-resource "kubernetes_secret_v1" "test_from" {
+resource "kubernetes_secret" "test_from" {
   metadata {
     name = "%s-from"
   }
@@ -3149,7 +3149,7 @@ resource "kubernetes_pod_v1" "test" {
 
         value_from {
           secret_key_ref {
-            name     = "${kubernetes_secret_v1.test.metadata.0.name}"
+            name     = "${kubernetes_secret.test.metadata.0.name}"
             key      = "one"
             optional = true
           }
@@ -3175,7 +3175,7 @@ resource "kubernetes_pod_v1" "test" {
       }
       env_from {
         secret_ref {
-          name     = "${kubernetes_secret_v1.test_from.metadata.0.name}"
+          name     = "${kubernetes_secret.test_from.metadata.0.name}"
           optional = false
         }
         prefix = "FROM_S_"
@@ -3186,7 +3186,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "db"
 
       secret {
-        secret_name = "${kubernetes_secret_v1.test.metadata.0.name}"
+        secret_name = "${kubernetes_secret.test.metadata.0.name}"
       }
     }
   }
@@ -3631,7 +3631,7 @@ func testAccKubernetesPodV1ConfigOS(name, imageName string) string {
 }
 
 func testAccKubernetesPodV1ConfigWithVolumeMountsSubPathExpr(secretName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_secret" "test" {
   metadata {
     name = "%s"
   }
@@ -3669,7 +3669,7 @@ resource "kubernetes_pod_v1" "test" {
     volume {
       name = "db"
       secret {
-        secret_name = kubernetes_secret_v1.test.metadata[0].name
+        secret_name = kubernetes_secret.test.metadata[0].name
       }
     }
   }

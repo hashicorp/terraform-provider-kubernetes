@@ -429,41 +429,41 @@ func testAccKubernetesServiceAccountV1Config_basic(name string) string {
   }
 
   secret {
-    name = "${kubernetes_secret_v1.one.metadata.0.name}"
+    name = "${kubernetes_secret.one.metadata.0.name}"
   }
 
   secret {
-    name = "${kubernetes_secret_v1.two.metadata.0.name}"
+    name = "${kubernetes_secret.two.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.three.metadata.0.name}"
+    name = "${kubernetes_secret.three.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.four.metadata.0.name}"
+    name = "${kubernetes_secret.four.metadata.0.name}"
   }
 }
 
-resource "kubernetes_secret_v1" "one" {
+resource "kubernetes_secret" "one" {
   metadata {
     name = "%s-one"
   }
 }
 
-resource "kubernetes_secret_v1" "two" {
+resource "kubernetes_secret" "two" {
   metadata {
     name = "%s-two"
   }
 }
 
-resource "kubernetes_secret_v1" "three" {
+resource "kubernetes_secret" "three" {
   metadata {
     name = "%s-three"
   }
 }
 
-resource "kubernetes_secret_v1" "four" {
+resource "kubernetes_secret" "four" {
   metadata {
     name = "%s-four"
   }
@@ -496,43 +496,43 @@ func testAccKubernetesServiceAccountV1Config_modified(name string) string {
   }
 
   secret {
-    name = "${kubernetes_secret_v1.one.metadata.0.name}"
+    name = "${kubernetes_secret.one.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.two.metadata.0.name}"
+    name = "${kubernetes_secret.two.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.three.metadata.0.name}"
+    name = "${kubernetes_secret.three.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.four.metadata.0.name}"
+    name = "${kubernetes_secret.four.metadata.0.name}"
   }
 
   automount_service_account_token = false
 }
 
-resource "kubernetes_secret_v1" "one" {
+resource "kubernetes_secret" "one" {
   metadata {
     name = "%s-one"
   }
 }
 
-resource "kubernetes_secret_v1" "two" {
+resource "kubernetes_secret" "two" {
   metadata {
     name = "%s-two"
   }
 }
 
-resource "kubernetes_secret_v1" "three" {
+resource "kubernetes_secret" "three" {
   metadata {
     name = "%s-three"
   }
 }
 
-resource "kubernetes_secret_v1" "four" {
+resource "kubernetes_secret" "four" {
   metadata {
     name = "%s-four"
   }
@@ -576,43 +576,43 @@ func testAccKubernetesServiceAccountV1Config_automount(name string) string {
   }
 
   secret {
-    name = "${kubernetes_secret_v1.one.metadata.0.name}"
+    name = "${kubernetes_secret.one.metadata.0.name}"
   }
 
   secret {
-    name = "${kubernetes_secret_v1.two.metadata.0.name}"
+    name = "${kubernetes_secret.two.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.three.metadata.0.name}"
+    name = "${kubernetes_secret.three.metadata.0.name}"
   }
 
   image_pull_secret {
-    name = "${kubernetes_secret_v1.four.metadata.0.name}"
+    name = "${kubernetes_secret.four.metadata.0.name}"
   }
 
   automount_service_account_token = false
 }
 
-resource "kubernetes_secret_v1" "one" {
+resource "kubernetes_secret" "one" {
   metadata {
     name = "%s-one"
   }
 }
 
-resource "kubernetes_secret_v1" "two" {
+resource "kubernetes_secret" "two" {
   metadata {
     name = "%s-two"
   }
 }
 
-resource "kubernetes_secret_v1" "three" {
+resource "kubernetes_secret" "three" {
   metadata {
     name = "%s-three"
   }
 }
 
-resource "kubernetes_secret_v1" "four" {
+resource "kubernetes_secret" "four" {
   metadata {
     name = "%s-four"
   }

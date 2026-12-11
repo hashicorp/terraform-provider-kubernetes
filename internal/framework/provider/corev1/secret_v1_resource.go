@@ -27,6 +27,7 @@ var (
 	_ resource.ResourceWithModifyPlan      = (*SecretV1)(nil)
 	_ resource.ResourceWithMoveState       = (*SecretV1)(nil)
 	_ resource.ResourceWithUpgradeIdentity = (*SecretV1)(nil)
+	_ resource.ResourceWithValidateConfig  = (*SecretV1)(nil)
 )
 
 const (

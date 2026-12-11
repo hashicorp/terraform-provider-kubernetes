@@ -126,17 +126,6 @@ func TestSecretV1DataPlanUnknownRevision(t *testing.T) {
 	two := tftypes.NewValue(tftypes.Number, 2)
 	null := tftypes.NewValue(tftypes.Number, nil)
 
-	t.Run("configured data", func(t *testing.T) {
-		configured := map[string]string{"a": "new"}
-		want := types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringValue("new")})
-		for name, revision := range map[string]tftypes.Value{"unknown": unknown, "revision 2": two, "revision null": null} {
-			got := secretPlanData(t, configured, revision)
-			if !got.Equal(want) {
-				t.Errorf("%s: planned data %s, want configured %s", name, got, want)
-			}
-		}
-	})
-
 	t.Run("omitted data", func(t *testing.T) {
 		first := secretPlanData(t, nil, unknown)
 		if !first.IsUnknown() {
@@ -278,10 +267,7 @@ func TestSecretV1PatchOps(t *testing.T) {
 				DataWORevision: types.Int64Value(1),
 			},
 		}
-		if secretNeedsExistingDataForPartialPatch(in) {
-			t.Fatal("expected no partial patch")
-		}
-		if ops := secretV1PatchOps(in, nil); len(ops) != 0 {
+		if ops := secretV1PatchOps(in); len(ops) != 0 {
 			t.Errorf("ops = %v, want empty", ops)
 		}
 	})
@@ -299,7 +285,7 @@ func TestSecretV1PatchOps(t *testing.T) {
 				DataWORevision: types.Int64Null(),
 			},
 		}
-		if ops := secretV1PatchOps(in, nil); len(ops) != 0 {
+		if ops := secretV1PatchOps(in); len(ops) != 0 {
 			t.Errorf("ops = %v, want empty", ops)
 		}
 	})
@@ -317,7 +303,7 @@ func TestSecretV1PatchOps(t *testing.T) {
 				DataWORevision: types.Int64Null(),
 			},
 		}
-		ops := secretV1PatchOps(in, nil)
+		ops := secretV1PatchOps(in)
 		want := kubernetes.PatchOperations{
 			&kubernetes.AddOperation{
 				Path:  "/data",
@@ -329,37 +315,205 @@ func TestSecretV1PatchOps(t *testing.T) {
 		}
 	})
 
-	t.Run("mixed mode data update preserves unchanged binary_data_wo keys", func(t *testing.T) {
+	t.Run("rotating one write-only map keeps the other's keys", func(t *testing.T) {
 		in := secretV1PatchInput{
 			State: SecretV1Model{
 				Metadata:             baseMeta,
-				Data:                 strMap(map[string]string{"endpoint": "local", "dropped": "old"}),
+				Data:                 types.MapNull(types.StringType),
+				DataWORevision:       types.Int64Value(1),
 				BinaryDataWORevision: types.Int64Value(1),
 			},
 			Plan: SecretV1Model{
 				Metadata:             baseMeta,
-				Data:                 strMap(map[string]string{"endpoint": "remote"}),
+				Data:                 types.MapNull(types.StringType),
+				DataWORevision:       types.Int64Value(2),
 				BinaryDataWORevision: types.Int64Value(1),
 			},
+			DataWO:       strMap(map[string]string{"text": "two"}),
+			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
 		}
-		if !secretNeedsExistingDataForPartialPatch(in) {
-			t.Fatal("expected partial patch")
-		}
-		existing := map[string][]byte{
-			"endpoint": []byte("local"),
-			"dropped":  []byte("old"),
-			"frame":    {0, 1, 2},
-		}
-		ops := secretV1PatchOps(in, existing)
+		ops := secretV1PatchOps(in)
 		want := kubernetes.PatchOperations{
-			&kubernetes.RemoveOperation{Path: "/data/dropped"},
 			&kubernetes.AddOperation{
-				Path:  "/data/endpoint",
-				Value: base64.StdEncoding.EncodeToString([]byte("remote")),
+				Path: "/data",
+				Value: map[string]any{
+					"text":  base64.StdEncoding.EncodeToString([]byte("two")),
+					"frame": "AAEC",
+				},
 			},
 		}
 		if !reflect.DeepEqual(ops, want) {
 			t.Errorf("ops = %#v, want %#v", ops, want)
 		}
 	})
+
+	t.Run("removing data_wo clears the text keys", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           types.MapNull(types.StringType),
+				DataWORevision: types.Int64Value(1),
+				BinaryData:     strMap(map[string]string{"frame": "AAEC"}),
+			},
+			Plan: SecretV1Model{
+				Metadata:   baseMeta,
+				Data:       types.MapUnknown(types.StringType),
+				BinaryData: strMap(map[string]string{"frame": "AAEC"}),
+			},
+		}
+		ops := secretV1PatchOps(in)
+		want := kubernetes.PatchOperations{
+			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{"frame": "AAEC"}},
+		}
+		if !reflect.DeepEqual(ops, want) {
+			t.Errorf("ops = %#v, want %#v", ops, want)
+		}
+	})
+}
+
+// secretPlanDataWith runs secretDataPlanModifier with state and configuration derived from
+// secretPlanTestState (data = {a = "old"}, data_wo_revision = 1), replacing the given top-level
+// attributes, and returns the planned data.
+func secretPlanDataWith(t *testing.T, stateSet, configSet map[string]tftypes.Value) types.Map {
+	t.Helper()
+	ctx := context.Background()
+	var schemaResp fwresource.SchemaResponse
+	(&SecretV1{}).Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	if schemaResp.Diagnostics.HasError() {
+		t.Fatal(schemaResp.Diagnostics)
+	}
+	s := schemaResp.Schema
+	typ := s.Type().TerraformType(ctx)
+
+	state := tfsdk.State{Schema: s, Raw: secretPlanTestValue(t, ctx, typ, secretPlanTestState, stateSet)}
+	configRaw := secretPlanTestValue(t, ctx, typ, secretPlanTestState, configSet)
+	config := tfsdk.Config{Schema: s, Raw: configRaw}
+
+	var stateData, configData types.Map
+	if diags := state.GetAttribute(ctx, path.Root("data"), &stateData); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if diags := config.GetAttribute(ctx, path.Root("data"), &configData); diags.HasError() {
+		t.Fatal(diags)
+	}
+	req := planmodifier.MapRequest{
+		Path: path.Root("data"), Config: config, ConfigValue: configData,
+		Plan: tfsdk.Plan{Schema: s, Raw: configRaw}, PlanValue: configData,
+		State: state, StateValue: stateData,
+	}
+	resp := planmodifier.MapResponse{PlanValue: req.PlanValue}
+	secretDataPlanModifier{}.PlanModifyMap(ctx, req, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	return resp.PlanValue
+}
+
+// TestSecretV1DataPlanOmitted covers the plan for an omitted data with no write-only revision
+// configured: the prior value, unless the apply changes the Secret's keys.
+func TestSecretV1DataPlanOmitted(t *testing.T) {
+	str := func(v string) tftypes.Value { return tftypes.NewValue(tftypes.String, v) }
+	binary := func(elems map[string]tftypes.Value) tftypes.Value {
+		return tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, elems)
+	}
+	nullData := tftypes.NewValue(tftypes.Map{ElementType: tftypes.String}, nil)
+	nullRev := tftypes.NewValue(tftypes.Number, nil)
+	noRevision := map[string]tftypes.Value{"data_wo_revision": nullRev}
+	config := func(set map[string]tftypes.Value) map[string]tftypes.Value {
+		out := map[string]tftypes.Value{"data": nullData, "data_wo_revision": nullRev, "data_wo": nullData}
+		for k, v := range set {
+			out[k] = v
+		}
+		return out
+	}
+
+	for name, tc := range map[string]struct {
+		state, config map[string]tftypes.Value
+		wantUnknown   bool
+	}{
+		"nothing changes the keys": {state: noRevision, config: config(nil)},
+		"stored revision removed":  {state: nil, config: config(nil), wantUnknown: true},
+		"key moves into binary_data": {
+			state: noRevision, config: config(map[string]tftypes.Value{"binary_data": binary(map[string]tftypes.Value{"a": str("AQID")})}),
+			wantUnknown: true,
+		},
+		"key moves with a value unknown at plan": {
+			state: noRevision, config: config(map[string]tftypes.Value{"binary_data": binary(map[string]tftypes.Value{
+				"a": tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+			})}),
+			wantUnknown: true,
+		},
+		"null element does not move the key": {
+			state: noRevision, config: config(map[string]tftypes.Value{"binary_data": binary(map[string]tftypes.Value{
+				"a": tftypes.NewValue(tftypes.String, nil),
+			})}),
+		},
+		"other binary_data key": {
+			state: noRevision, config: config(map[string]tftypes.Value{"binary_data": binary(map[string]tftypes.Value{"b": str("AQID")})}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := secretPlanDataWith(t, tc.state, tc.config)
+			if tc.wantUnknown {
+				if !got.IsUnknown() {
+					t.Errorf("planned data %s, want unknown", got)
+				}
+				return
+			}
+			want := types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringValue("old")})
+			if !got.Equal(want) {
+				t.Errorf("planned data %s, want the prior %s", got, want)
+			}
+		})
+	}
+}
+
+// TestSecretV1ValidateDataMaps covers the combinations of data, binary_data, data_wo and
+// binary_data_wo that the configuration may not use.
+func TestSecretV1ValidateDataMaps(t *testing.T) {
+	ctx := context.Background()
+	var schemaResp fwresource.SchemaResponse
+	(&SecretV1{}).Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	if schemaResp.Diagnostics.HasError() {
+		t.Fatal(schemaResp.Diagnostics)
+	}
+	s := schemaResp.Schema
+	typ := s.Type().TerraformType(ctx)
+
+	mapType := tftypes.Map{ElementType: tftypes.String}
+	m := func(elems map[string]tftypes.Value) tftypes.Value { return tftypes.NewValue(mapType, elems) }
+	str := func(v string) tftypes.Value { return tftypes.NewValue(tftypes.String, v) }
+	null := tftypes.NewValue(mapType, nil)
+	unknown := tftypes.NewValue(mapType, tftypes.UnknownValue)
+
+	for name, tc := range map[string]struct {
+		data, binaryData, dataWO, binaryDataWO tftypes.Value
+		wantSummary                            string
+	}{
+		"data and binary_data":        {data: m(map[string]tftypes.Value{"a": str("x")}), binaryData: m(map[string]tftypes.Value{"b": str("AQID")}), dataWO: null, binaryDataWO: null},
+		"data_wo and binary_data_wo":  {data: null, binaryData: null, dataWO: m(map[string]tftypes.Value{"a": str("x")}), binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")})},
+		"data with binary_data_wo":    {data: m(map[string]tftypes.Value{"a": str("x")}), binaryData: null, dataWO: null, binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")}), wantSummary: "Write-only and normal data cannot be mixed"},
+		"binary_data with data_wo":    {data: null, binaryData: m(map[string]tftypes.Value{"b": str("AQID")}), dataWO: m(map[string]tftypes.Value{"a": str("x")}), binaryDataWO: null, wantSummary: "Write-only and normal data cannot be mixed"},
+		"unknown map still mixes":     {data: unknown, binaryData: null, dataWO: null, binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")}), wantSummary: "Write-only and normal data cannot be mixed"},
+		"same key in data maps":       {data: m(map[string]tftypes.Value{"dup": str("x")}), binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null, wantSummary: "Duplicate Secret data key"},
+		"same key with null element":  {data: m(map[string]tftypes.Value{"dup": tftypes.NewValue(tftypes.String, nil)}), binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null, wantSummary: "Duplicate Secret data key"},
+		"same key in write-only maps": {data: null, binaryData: null, dataWO: m(map[string]tftypes.Value{"dup": str("x")}), binaryDataWO: m(map[string]tftypes.Value{"dup": str("AQID")}), wantSummary: "Duplicate Secret data key"},
+		"unknown map skips key check": {data: unknown, binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := secretPlanTestValue(t, ctx, typ, secretPlanTestState, map[string]tftypes.Value{
+				"data": tc.data, "binary_data": tc.binaryData, "data_wo": tc.dataWO, "binary_data_wo": tc.binaryDataWO,
+			})
+			diags := secretValidateDataMaps(ctx, tfsdk.Config{Schema: s, Raw: raw})
+			if tc.wantSummary == "" {
+				if diags.HasError() {
+					t.Fatalf("unexpected error: %v", diags)
+				}
+				return
+			}
+			if !diags.HasError() || diags.Errors()[0].Summary() != tc.wantSummary {
+				t.Fatalf("diagnostics %v, want %q", diags, tc.wantSummary)
+			}
+		})
+	}
 }

@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -251,29 +249,18 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		return
 	}
 
-	patchIn := secretV1PatchInput{
+	ops := secretV1PatchOps(secretV1PatchInput{
 		State:        state,
 		Plan:         plan,
 		DataWO:       config.DataWO,
 		BinaryDataWO: config.BinaryDataWO,
-	}
-
-	var existingData map[string][]byte
-	if secretNeedsExistingDataForPartialPatch(patchIn) {
-		existing, err := conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			resp.Diagnostics.AddError(err.Error(), "Failed to read the Secret.")
-			return
-		}
-		existingData = existing.Data
-	}
-
-	ops := secretV1PatchOps(patchIn, existingData)
+	})
 
 	var out *v1.Secret
 	if len(ops) == 0 && !secretWaitForTokenChanged(state, plan) {
 		// Nothing changes in the Secret (timeouts, null against {}, generate_name "" against
-		// null, or state-only scrub of stale data / 0 revision): read instead of patching.
+		// null, or data cleared from state while a write-only revision is set): read it
+		// instead of patching.
 		out, err = conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			resp.Diagnostics.AddError(err.Error(), "Failed to read the Secret.")
@@ -298,8 +285,8 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
 	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
 	if plan.Data.IsUnknown() {
-		// data omitted, and Update changed keys that Read refreshes from the Secret
-		// (secretOmittedDataRefreshedByApply): refresh from the PATCH response.
+		// data omitted and planned unknown (secretDataPlanModifier): read it back from the
+		// PATCH response.
 		read := plan
 		metaFilters := meta.(kubernetes.MetadataFilters)
 		resp.Diagnostics.Append(flattenSecretV1(ctx, out, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
@@ -414,9 +401,8 @@ func secretV1Identity(namespace, name string) common.NamespacedResourceIdentity 
 // maps in the configuration (dataWO, binaryDataWO).
 //
 //   - data_wo_revision >= 1 sends data_wo as stringData; otherwise data is sent.
-//   - binary_data_wo_revision >= 1 sends binary_data_wo, leaving out values that are not valid
-//     base64 (matching SDKv2); otherwise binary_data is sent, and an invalid base64 value fails
-//     the create before any request.
+//   - binary_data_wo_revision >= 1 sends binary_data_wo; otherwise binary_data is sent. Both are
+//     base64, checked by the schema validator.
 //   - type is sent only when not "" (the API then defaults it), immutable only when true.
 func expandSecretV1(ctx context.Context, plan SecretV1Model, dataWO, binaryDataWO types.Map) (*v1.Secret, diag.Diagnostics) {
 	objectMeta, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
@@ -433,14 +419,15 @@ func expandSecretV1(ctx context.Context, plan SecretV1Model, dataWO, binaryDataW
 		secret.StringData = values
 	}
 
+	binary := secretStringMap(plan.BinaryData)
 	if plan.BinaryDataWORevision.ValueInt64() >= 1 {
-		if values, ok := secretWriteOnlyMap(binaryDataWO); ok {
-			secret.Data = secretDecodeValidBase64(values)
-		}
-	} else if values := secretStringMap(plan.BinaryData); len(values) > 0 {
-		decoded, err := secretDecodeBase64(values)
+		binary, _ = secretWriteOnlyMap(binaryDataWO)
+	}
+	if len(binary) > 0 {
+		// The schema validator rejects values that are not base64 at plan time.
+		decoded, err := secretDecodeBase64(binary)
 		if err != nil {
-			diags.AddError(err.Error(), "A binary_data value is not valid base64.")
+			diags.AddError(err.Error(), "A binary_data or binary_data_wo value is not valid base64.")
 			return nil, diags
 		}
 		secret.Data = decoded
@@ -531,34 +518,25 @@ type secretV1PatchInput struct {
 	BinaryDataWO types.Map
 }
 
-// secretNeedsExistingDataForPartialPatch reports whether Update is modifying only a non-WO
-// side (data or binary_data) while the opposite write-only revision is active and unchanged.
-// In that mixed-mode case we patch individual /data/<key> entries instead of replacing /data
-// wholesale, so the untouched write-only keys on the Secret are preserved.
-func secretNeedsExistingDataForPartialPatch(in secretV1PatchInput) bool {
-	dataWOActive := in.Plan.DataWORevision.ValueInt64() >= 1
-	dataWORevChanged := secretRevisionChanged(in.State.DataWORevision, in.Plan.DataWORevision)
-	dataChanged := !dataWOActive && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(in.State.Data, in.Plan.Data)
-
-	binaryWOActive := in.Plan.BinaryDataWORevision.ValueInt64() >= 1
-	binaryWORevChanged := secretRevisionChanged(in.State.BinaryDataWORevision, in.Plan.BinaryDataWORevision)
-	binaryChanged := !binaryWOActive && !secretStringMapsEqual(in.State.BinaryData, in.Plan.BinaryData)
-
-	return (dataWOActive && !dataWORevChanged && binaryChanged) ||
-		(binaryWOActive && !binaryWORevChanged && dataChanged)
-}
-
 // secretV1PatchOps builds the JSON Patch operations for Update in order: metadata, /data,
 // /immutable.
 //
-//   - If one side has an active, unchanged write-only revision and only the other non-WO side
-//     changed, key-level /data/<key> operations are emitted using existingData so untouched
-//     write-only keys on Kubernetes are preserved without reading them into state.
-//   - Otherwise, whenever a write-only revision, data, or binary_data changes, /data is
-//     replaced as a whole from the active text and binary sources (binary merged over text).
-//   - Revisions compare null and 0 as equal, and maps compare null, {}, and null values as
-//     equal, so state-only updates emit no /data operations.
-func secretV1PatchOps(in secretV1PatchInput, existingData map[string][]byte) kubernetes.PatchOperations {
+// /data is replaced as a whole when a write-only revision changes or data / binary_data
+// changes. Validation keeps write-only and normal maps apart, so each side has one source:
+//
+//   - Text keys: data_wo from the configuration while data_wo_revision is set, otherwise the
+//     planned data (the prior data when data is planned unknown because a key moves into
+//     binary_data; none when data_wo is being removed).
+//   - Binary keys: binary_data_wo from the configuration while binary_data_wo_revision is set,
+//     otherwise the planned binary_data. They are merged over the text keys.
+//
+// A write-only map is sent as configured whenever /data is rebuilt, so rotating one of
+// data_wo and binary_data_wo keeps the other's keys in the Secret.
+//
+// Revisions compare null and 0 as equal, and maps compare null, {} and null elements as
+// equal, so a state-only update (for example data cleared from state while a write-only
+// revision is set) sends no /data operation.
+func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 	ops := common.MetadataPatchOps("/metadata/", in.State.Metadata[0].MetadataModel, in.Plan.Metadata[0].MetadataModel)
 
 	dataWOActive := in.Plan.DataWORevision.ValueInt64() >= 1
@@ -569,60 +547,36 @@ func secretV1PatchOps(in secretV1PatchInput, existingData map[string][]byte) kub
 	binaryWORevChanged := secretRevisionChanged(in.State.BinaryDataWORevision, in.Plan.BinaryDataWORevision)
 	binaryChanged := !binaryWOActive && !secretStringMapsEqual(in.State.BinaryData, in.Plan.BinaryData)
 
-	switch {
-	case dataWOActive && !dataWORevChanged && binaryChanged:
-		ops = append(ops, secretPartialDataPatchOps(
-			secretStringMap(in.State.BinaryData),
-			secretStringMap(in.Plan.BinaryData),
-			existingData,
-		)...)
-	case binaryWOActive && !binaryWORevChanged && dataChanged:
-		newEncoded := make(map[string]string)
-		for k, v := range secretStringMap(in.Plan.Data) {
-			newEncoded[k] = base64.StdEncoding.EncodeToString([]byte(v))
-		}
-		ops = append(ops, secretPartialDataPatchOps(
-			secretStringMap(in.State.Data),
-			newEncoded,
-			existingData,
-		)...)
-	case dataWORevChanged || dataChanged || binaryWORevChanged || binaryChanged:
+	if dataWORevChanged || dataChanged || binaryWORevChanged || binaryChanged {
 		newData := map[string]any{}
 
-		// Text side.
-		switch {
-		case dataWOActive && dataWORevChanged:
+		if dataWOActive {
 			if values, ok := secretWriteOnlyMap(in.DataWO); ok {
 				for k, v := range values {
 					newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 				}
 			}
-		case !dataWOActive:
-			textSrc := in.Plan.Data
-			if textSrc.IsUnknown() {
+		} else {
+			text := in.Plan.Data
+			if text.IsUnknown() {
+				text = in.State.Data
 				if dataWORevChanged {
-					textSrc = types.MapNull(types.StringType)
-				} else {
-					textSrc = in.State.Data
+					text = types.MapNull(types.StringType)
 				}
 			}
-			for k, v := range secretStringMap(textSrc) {
+			for k, v := range secretStringMap(text) {
 				newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 			}
 		}
 
-		// Binary side (merged over text side).
-		switch {
-		case binaryWOActive && binaryWORevChanged:
-			if values, ok := secretWriteOnlyMap(in.BinaryDataWO); ok {
-				for k, v := range secretDecodeValidBase64(values) {
-					newData[k] = base64.StdEncoding.EncodeToString(v)
-				}
-			}
-		case !binaryWOActive:
-			for k, v := range secretStringMap(in.Plan.BinaryData) {
-				newData[k] = v
-			}
+		// Binary values are sent as configured: the schema validator has checked they are
+		// base64.
+		binary := secretStringMap(in.Plan.BinaryData)
+		if binaryWOActive {
+			binary, _ = secretWriteOnlyMap(in.BinaryDataWO)
+		}
+		for k, v := range binary {
+			newData[k] = v
 		}
 
 		ops = append(ops, &kubernetes.AddOperation{
@@ -642,62 +596,6 @@ func secretV1PatchOps(in secretV1PatchInput, existingData map[string][]byte) kub
 	}
 
 	return ops
-}
-
-// secretPartialDataPatchOps builds key-level JSON Patch operations on /data for keys moving
-// from oldKeys to newValues (base64-encoded strings), preserving all other keys in existingData.
-func secretPartialDataPatchOps(oldKeys, newValues map[string]string, existingData map[string][]byte) kubernetes.PatchOperations {
-	if existingData == nil {
-		if len(newValues) == 0 {
-			return nil
-		}
-		m := make(map[string]any, len(newValues))
-		for k, v := range newValues {
-			m[k] = v
-		}
-		return kubernetes.PatchOperations{
-			&kubernetes.AddOperation{
-				Path:  "/data",
-				Value: m,
-			},
-		}
-	}
-
-	var ops kubernetes.PatchOperations
-
-	var removed []string
-	for k := range oldKeys {
-		if _, kept := newValues[k]; !kept {
-			if _, live := existingData[k]; live {
-				removed = append(removed, k)
-			}
-		}
-	}
-	sort.Strings(removed)
-	for _, k := range removed {
-		ops = append(ops, &kubernetes.RemoveOperation{
-			Path: "/data/" + secretEscapeJSONPointer(k),
-		})
-	}
-
-	var added []string
-	for k := range newValues {
-		added = append(added, k)
-	}
-	sort.Strings(added)
-	for _, k := range added {
-		ops = append(ops, &kubernetes.AddOperation{
-			Path:  "/data/" + secretEscapeJSONPointer(k),
-			Value: newValues[k],
-		})
-	}
-
-	return ops
-}
-
-func secretEscapeJSONPointer(key string) string {
-	key = strings.ReplaceAll(key, "~", "~0")
-	return strings.ReplaceAll(key, "/", "~1")
 }
 
 // secretStringMap returns the elements of m that SDKv2 saw: none for a null or unknown map,
@@ -774,16 +672,4 @@ func secretDecodeBase64(m map[string]string) (map[string][]byte, error) {
 		out[k] = decoded
 	}
 	return out, nil
-}
-
-// secretDecodeValidBase64 decodes the values that are valid base64 and leaves out the others
-// without an error (SDKv2's expandCtyBase64MapToByteMap, used for binary_data_wo).
-func secretDecodeValidBase64(m map[string]string) map[string][]byte {
-	out := make(map[string][]byte, len(m))
-	for k, v := range m {
-		if decoded, err := base64.StdEncoding.DecodeString(v); err == nil {
-			out[k] = decoded
-		}
-	}
-	return out
 }

@@ -5,6 +5,9 @@ package corev1
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -70,8 +73,9 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 				ElementType:         types.StringType,
 				Optional:            true,
 				Sensitive:           true,
-				// No base64 validator: SDKv2 reports invalid base64 at apply time, and a
-				// plan-time check would be a behaviour change.
+				Validators: []validator.Map{
+					configMapBase64Validator{},
+				},
 			},
 			"binary_data_wo": schema.MapAttribute{
 				MarkdownDescription: "A write-only map of the secret data in base64 encoding. Use this for binary data.",
@@ -81,6 +85,7 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 				Validators: []validator.Map{
 					mapvalidator.ConflictsWith(path.MatchRoot("binary_data")),
 					mapvalidator.AlsoRequires(path.MatchRoot("binary_data_wo_revision")),
+					configMapBase64Validator{},
 				},
 			},
 			"binary_data_wo_revision": schema.Int64Attribute{
@@ -126,14 +131,86 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 	}
 }
 
+// ValidateConfig implements [resource.ResourceWithValidateConfig] (see secretValidateDataMaps).
+func (r *SecretV1) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	resp.Diagnostics.Append(secretValidateDataMaps(ctx, req.Config)...)
+}
+
+// secretValidateDataMaps checks the combinations of the four data maps that Kubernetes cannot
+// hold consistently, because all of them end up in the one data field of the Secret:
+//
+//   - A write-only map next to a normal one (data with binary_data_wo, binary_data with
+//     data_wo). While a write-only revision is set, data and binary_data cannot be refreshed
+//     from the Secret (its keys cannot be told apart from the write-only ones), so the normal
+//     map would be neither read back nor kept apart from the write-only keys.
+//   - The same key in data and binary_data, or in data_wo and binary_data_wo: the Secret keeps
+//     one value per key. A null element counts, as it is part of the configuration.
+//
+// A map that is unknown is checked again in ModifyPlan, when Terraform plans with the values
+// known at apply.
+func secretValidateDataMaps(ctx context.Context, config tfsdk.Config) diag.Diagnostics {
+	var diags diag.Diagnostics
+	var data, binaryData, dataWO, binaryDataWO types.Map
+	diags.Append(config.GetAttribute(ctx, path.Root("data"), &data)...)
+	diags.Append(config.GetAttribute(ctx, path.Root("binary_data"), &binaryData)...)
+	diags.Append(config.GetAttribute(ctx, path.Root("data_wo"), &dataWO)...)
+	diags.Append(config.GetAttribute(ctx, path.Root("binary_data_wo"), &binaryDataWO)...)
+	if diags.HasError() {
+		return diags
+	}
+
+	if !data.IsNull() && !binaryDataWO.IsNull() {
+		diags.AddAttributeError(path.Root("binary_data_wo"), "Write-only and normal data cannot be mixed",
+			`"binary_data_wo" cannot be used together with "data". Use "data_wo" instead of "data", `+
+				`or "binary_data" instead of "binary_data_wo", or keep the values in two Secrets.`)
+	}
+	if !binaryData.IsNull() && !dataWO.IsNull() {
+		diags.AddAttributeError(path.Root("data_wo"), "Write-only and normal data cannot be mixed",
+			`"data_wo" cannot be used together with "binary_data". Use "binary_data_wo" instead of `+
+				`"binary_data", or "data" instead of "data_wo", or keep the values in two Secrets.`)
+	}
+	diags.Append(secretValidateDistinctKeys(data, binaryData, "data", "binary_data")...)
+	diags.Append(secretValidateDistinctKeys(dataWO, binaryDataWO, "data_wo", "binary_data_wo")...)
+	return diags
+}
+
+// secretValidateDistinctKeys reports the keys that are in both maps. Nothing is reported while
+// either map is null or unknown.
+func secretValidateDistinctKeys(a, b types.Map, aName, bName string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if a.IsNull() || a.IsUnknown() || b.IsNull() || b.IsUnknown() {
+		return diags
+	}
+	bElements := b.Elements()
+	var shared []string
+	for k := range a.Elements() {
+		if _, ok := bElements[k]; ok {
+			shared = append(shared, k)
+		}
+	}
+	if len(shared) == 0 {
+		return diags
+	}
+	sort.Strings(shared)
+	diags.AddAttributeError(path.Root(bName), "Duplicate Secret data key",
+		fmt.Sprintf("These keys are set in both %q and %q: %s. A Secret holds one value per key; set each key in one map only.",
+			aName, bName, strings.Join(shared, ", ")))
+	return diags
+}
+
 // ModifyPlan implements [resource.ResourceWithModifyPlan].
 //
-// Kubernetes forbids mutating a Secret's data or clearing immutable once immutable is true,
-// so any change to immutable, configured data, binary_data, or write-only revisions while
-// immutable is true in state requires replacing the Secret. Metadata-only updates remain
-// in-place.
+// It repeats secretValidateDataMaps, for maps that were unknown when the configuration was
+// validated. Then, because Kubernetes forbids mutating a Secret's data or clearing immutable
+// once immutable is true, any change to immutable, configured data, binary_data, or write-only
+// revisions while immutable is true in state requires replacing the Secret. Metadata-only
+// updates remain in-place.
 func (r *SecretV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	resp.Diagnostics.Append(secretValidateDataMaps(ctx, req.Config)...)
+	if resp.Diagnostics.HasError() || req.State.Raw.IsNull() {
 		return
 	}
 
@@ -194,22 +271,29 @@ func secretMapChanged(stateVal, planVal types.Map) bool {
 	return !secretStringMapsEqual(stateVal, planVal)
 }
 
-// secretDataPlanModifier plans data when it is omitted from configuration.
+// secretDataPlanModifier plans data when it is omitted from the configuration; a configured
+// data is planned as configured.
 //
-// data is Optional+Computed (server-populated for kubernetes.io/service-account-token Secrets).
-// When the user configures data explicitly, the framework plans the configured value as-is.
-// When data is omitted:
-//   - If a write-only revision is unknown, data is planned unknown so the plan stays consistent
-//     whether the revision resolves to >= 1 (null) or null (refreshed from the Secret).
-//   - If a write-only revision is active (> 0), data is planned null — avoiding "(known after
-//     apply)" on create and clearing stale data from state when switching from data to data_wo.
-//   - Otherwise on create, data stays unknown so Create reads back server-populated keys or {}.
-//   - Otherwise on update, data keeps its prior state unless Update will refresh it from the
-//     Secret (a prior write-only revision is removed, or a prior data key moves to binary_data).
+// data is Optional+Computed: with data omitted, state holds the Secret's keys (for example the
+// token a kubernetes.io/service-account-token Secret gets from its controller). The framework
+// would plan such a value unknown in every update, which shows a data change on, say, a label
+// change and makes everything that reads data (a for_each over its keys) unknown too. So the
+// prior value is planned, except where the apply changes it:
+//
+//   - A write-only revision unknown at plan time: unknown, as the revision is either set at apply
+//     (data null) or not (data kept or read back).
+//   - A write-only revision above 0: null. While it is set, the Secret's data mixes in write-only
+//     values and is not read, so no data is kept in state (switching from data to data_wo clears
+//     the old values from state).
+//   - Create: left unknown; Create reads the Secret's keys back.
+//   - A stored write-only revision that the configuration removes: unknown. Update rewrites
+//     /data without the write-only keys and reads data back from the Secret.
+//   - A key of data that moves into binary_data (secretKeyMovesToBinaryData): unknown, as the
+//     key leaves data once it is read back.
 type secretDataPlanModifier struct{}
 
 func (m secretDataPlanModifier) Description(_ context.Context) string {
-	return "Plans data as null when a write-only revision is active, or preserves prior state when data is omitted."
+	return "Keeps the prior data when data is not configured, unless the apply changes the Secret's keys; null while a write-only revision is set."
 }
 
 func (m secretDataPlanModifier) MarkdownDescription(ctx context.Context) string {
@@ -223,32 +307,33 @@ func (m secretDataPlanModifier) PlanModifyMap(ctx context.Context, req planmodif
 
 	var diags diag.Diagnostics
 	dataWORev := secretGetRevision(ctx, req.Config, "data_wo_revision", &diags)
-	binDataWORev := secretGetRevision(ctx, req.Config, "binary_data_wo_revision", &diags)
+	binaryDataWORev := secretGetRevision(ctx, req.Config, "binary_data_wo_revision", &diags)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	if dataWORev.IsUnknown() || binDataWORev.IsUnknown() {
+	switch {
+	case dataWORev.IsUnknown() || binaryDataWORev.IsUnknown():
 		resp.PlanValue = types.MapUnknown(types.StringType)
 		return
-	}
-
-	if dataWORev.ValueInt64() > 0 || binDataWORev.ValueInt64() > 0 {
+	case dataWORev.ValueInt64() > 0 || binaryDataWORev.ValueInt64() > 0:
 		resp.PlanValue = types.MapNull(types.StringType)
 		return
-	}
-
-	if req.State.Raw.IsNull() {
+	case req.State.Raw.IsNull():
 		return
 	}
 
-	refreshed, diags := secretOmittedDataRefreshedByApply(ctx, req.Config, req.State, req.StateValue)
+	// No revision is configured: one stored above 0 is being removed.
+	storedDataWORev := secretGetRevision(ctx, req.State, "data_wo_revision", &diags)
+	storedBinaryDataWORev := secretGetRevision(ctx, req.State, "binary_data_wo_revision", &diags)
+	moves, moveDiags := secretKeyMovesToBinaryData(ctx, req.Config, req.StateValue)
+	diags.Append(moveDiags...)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if refreshed {
+	if storedDataWORev.ValueInt64() > 0 || storedBinaryDataWORev.ValueInt64() > 0 || moves {
 		resp.PlanValue = types.MapUnknown(types.StringType)
 		return
 	}
@@ -266,49 +351,25 @@ func secretGetRevision(ctx context.Context, from secretAttributeGetter, attribut
 	return revision
 }
 
-// secretOmittedDataRefreshedByApply reports whether, with data omitted and no write-only
-// revision active in configuration, Update will refresh data from the Secret to a value that
-// can differ from priorData:
-//
-//   - A prior write-only revision (> 0 in state) is being removed, so Update writes /data and
-//     refreshes data from the Secret.
-//   - binary_data changes and a binary_data key is in priorData (moving a key from data to
-//     binary_data), or binary_data is unknown while priorData is non-empty.
-func secretOmittedDataRefreshedByApply(ctx context.Context, config tfsdk.Config, state tfsdk.State, priorData types.Map) (bool, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	for _, attribute := range []string{"data_wo_revision", "binary_data_wo_revision"} {
-		stored := secretGetRevision(ctx, state, attribute, &diags)
-		if diags.HasError() {
-			return false, diags
-		}
-		if stored.ValueInt64() > 0 {
-			return true, diags
-		}
-	}
-
+// secretKeyMovesToBinaryData reports whether a key of priorData is configured in binary_data,
+// or binary_data is unknown while priorData has keys. Read files binary_data's keys under
+// binary_data only, so such a key leaves data after the apply. A null element in binary_data
+// is not sent to the Secret and does not move the key; an unknown one does.
+func secretKeyMovesToBinaryData(ctx context.Context, config tfsdk.Config, priorData types.Map) (bool, diag.Diagnostics) {
 	prior := secretStringMap(priorData)
 	if len(prior) == 0 {
-		return false, diags
+		return false, nil
 	}
-	var configuredBinary, storedBinary types.Map
-	diags.Append(config.GetAttribute(ctx, path.Root("binary_data"), &configuredBinary)...)
-	diags.Append(state.GetAttribute(ctx, path.Root("binary_data"), &storedBinary)...)
+	var binaryData types.Map
+	diags := config.GetAttribute(ctx, path.Root("binary_data"), &binaryData)
 	if diags.HasError() {
 		return false, diags
 	}
-	if configuredBinary.IsUnknown() {
+	if binaryData.IsUnknown() {
 		return true, diags
 	}
-	for k, v := range configuredBinary.Elements() {
-		if _, ok := prior[k]; ok && v.IsUnknown() {
-			return true, diags
-		}
-	}
-	if secretStringMapsEqual(storedBinary, configuredBinary) {
-		return false, diags
-	}
-	for k, v := range configuredBinary.Elements() {
-		if _, ok := prior[k]; ok && !secretNullElement(v) {
+	for k, v := range binaryData.Elements() {
+		if _, inData := prior[k]; inData && !v.IsNull() {
 			return true, diags
 		}
 	}

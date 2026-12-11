@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -625,12 +626,18 @@ func TestSecretV1ValidateDataMaps(t *testing.T) {
 			if !diags.HasError() || diags.Errors()[0].Summary() != tc.wantSummary {
 				t.Fatalf("diagnostics %v, want %q", diags, tc.wantSummary)
 			}
+			// Key names of a Secret can be sensitive: no diagnostic names one.
+			for _, d := range diags {
+				if strings.Contains(d.Detail(), "dup") {
+					t.Fatalf("diagnostic names a key: %q", d.Detail())
+				}
+			}
 		})
 	}
 }
 
 // TestSecretV1ModifyPlanRevalidates checks that ModifyPlan repeats the data map checks for
-// values that were unknown when the configuration was validated.
+// maps that were unknown when the configuration was validated.
 func TestSecretV1ModifyPlanRevalidates(t *testing.T) {
 	ctx := context.Background()
 	r := &SecretV1{}
@@ -663,10 +670,6 @@ func TestSecretV1ModifyPlanRevalidates(t *testing.T) {
 			"data": m(map[string]tftypes.Value{"dup": str("x")}), "data_wo": null, "data_wo_revision": nullRev,
 			"binary_data": m(map[string]tftypes.Value{"dup": str("AQID")}),
 		}, wantSummary: "Duplicate Secret data key"},
-		"invalid base64 once known": {set: map[string]tftypes.Value{
-			"data": null, "data_wo": null, "data_wo_revision": nullRev,
-			"binary_data": m(map[string]tftypes.Value{"b": str("not base64!")}),
-		}, wantSummary: "Invalid Attribute Value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := secretPlanTestValue(t, ctx, typ, secretPlanTestState, tc.set)

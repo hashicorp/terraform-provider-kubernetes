@@ -2847,11 +2847,11 @@ func TestAccKubernetesSecretV1_invalidBlocks(t *testing.T) {
 	})
 }
 
-// TestAccKubernetesSecretV1_invalidValues: a binary_data value that is not base64 fails at plan
-// time. The API refuses a data key with a space, a binary_data key with a slash, and a
-// kubernetes.io/basic-auth Secret with neither username nor password; for those, a PlanOnly
-// step first shows the plan succeeds and is a create (no plan-time validation of these
-// values), and the next step applies it and fails. None leaves a Secret behind: each following step first checks the cluster by
+// TestAccKubernetesSecretV1_invalidValues: errors surfaced at apply time. A binary_data value
+// that is not base64 fails before any API call. The API refuses a data key with a space, a
+// binary_data key with a slash, and a kubernetes.io/basic-auth Secret with neither username nor
+// password. Each input first gets a PlanOnly step: the plan succeeds and is a create (no
+// plan-time validation of these values). The next step applies it and fails. None leaves a Secret behind: each following step first checks the cluster by
 // name, since a failed create leaves nothing in state for CheckDestroy to look at.
 func TestAccKubernetesSecretV1_invalidValues(t *testing.T) {
 	base64Name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -2872,9 +2872,19 @@ func TestAccKubernetesSecretV1_invalidValues(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesSecretV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				PreConfig:   func() { testAccKubernetesSecretV1CleanupOutOfBand(t, "default", base64Name) },
+				PreConfig:          func() { testAccKubernetesSecretV1CleanupOutOfBand(t, "default", base64Name) },
+				Config:             testAccKubernetesSecretV1Config_binaryDataValue(base64Name, "not base64!"),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionCreate),
+					},
+				},
+			},
+			{
 				Config:      testAccKubernetesSecretV1Config_binaryDataValue(base64Name, "not base64!"),
-				ExpectError: regexp.MustCompile(`(?is)Invalid\s+Attribute\s+Value.*must\s+be\s+a\s+base64-encoded\s+string`),
+				ExpectError: regexp.MustCompile(`(?is)illegal\s+base64\s+data\s+at\s+input\s+byte`),
 			},
 			{
 				PreConfig: func() {
@@ -3436,7 +3446,7 @@ func TestAccKubernetesSecretV1_data_woUnknownRevisionRemoved(t *testing.T) {
 func TestAccKubernetesSecretV1_invalidDataMapCombinations(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	mixed := regexp.MustCompile(`(?is)Write-only\s+and\s+normal\s+data\s+cannot\s+be\s+mixed`)
-	duplicate := regexp.MustCompile(`(?is)Duplicate\s+Secret\s+data\s+key.*dup`)
+	duplicate := regexp.MustCompile(`(?is)Duplicate\s+Secret\s+data\s+key`)
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -4117,8 +4127,8 @@ func TestAccKubernetesSecretV1_namespaced(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate: a binary_data value that is not base64,
-// set on update, fails at plan time, so nothing is sent. The live bytes stay as they were, and
-// the valid value plans nothing.
+// set on update, is sent to the API, which refuses the patch. The live bytes stay as they were,
+// and going back to the valid value plans nothing.
 func TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -4136,9 +4146,17 @@ func TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate(t *testing.T) {
 				},
 				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
 			},
+			// The plan updates the binary key only; the API refuses the value in the PATCH, which
+			// names the patch as invalid.
 			{
-				Config:      testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "not base64!"),
-				ExpectError: regexp.MustCompile(`(?is)Invalid\s+Attribute\s+Value.*must\s+be\s+a\s+base64-encoded\s+string`),
+				Config: testAccKubernetesSecretV1Config_binaryDataValueWithData(name, "not base64!"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data.blob.bin"),
+					},
+				},
+				ExpectError: regexp.MustCompile(`(?is)Failed\s+to\s+update\s+secret.*is\s+invalid:\s+patch:\s+Invalid\s+value`),
 			},
 			{
 				PreConfig: func() {
@@ -4162,13 +4180,12 @@ func TestAccKubernetesSecretV1_binaryDataInvalidOnUpdate(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_binaryDataWoInvalidBase64: a binary_data_wo value that is not
-// base64 fails at plan time, on create and on rotation, so nothing is written and the live
-// bytes stay as they were. SDKv2 skipped such a value without an error, and a rotation then
-// removed the key from the Secret.
+// base64 fails at apply time, on create (before any request) and on rotation (the API refuses
+// the patch), so nothing is written and the live bytes stay as they were. SDKv2 skipped such a
+// value without an error, and a rotation then removed the key from the Secret.
 func TestAccKubernetesSecretV1_binaryDataWoInvalidBase64(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
-	invalid := regexp.MustCompile(`(?is)Invalid\s+Attribute\s+Value.*must\s+be\s+a\s+base64-encoded\s+string`)
 	live := map[string]string{"good.bin": "good-v1", "frame.bin": "frame-v1"}
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -4181,7 +4198,7 @@ func TestAccKubernetesSecretV1_binaryDataWoInvalidBase64(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      testAccKubernetesSecretV1Config_binaryDataWoMap(name, 1, `"good.bin" = "Z29vZC12MQ==", "bad.bin" = "not base64!"`),
-				ExpectError: invalid,
+				ExpectError: regexp.MustCompile(`(?is)illegal\s+base64\s+data\s+at\s+input\s+byte`),
 			},
 			{
 				Config: testAccKubernetesSecretV1Config_binaryDataWoMap(name, 1, `"good.bin" = "Z29vZC12MQ==", "frame.bin" = "ZnJhbWUtdjE="`),
@@ -4192,7 +4209,7 @@ func TestAccKubernetesSecretV1_binaryDataWoInvalidBase64(t *testing.T) {
 			},
 			{
 				Config:      testAccKubernetesSecretV1Config_binaryDataWoMap(name, 2, `"good.bin" = "Z29vZC12Mg==", "frame.bin" = "not base64!"`),
-				ExpectError: invalid,
+				ExpectError: regexp.MustCompile(`(?is)Failed\s+to\s+update\s+secret.*is\s+invalid`),
 			},
 			{
 				PreConfig: func() {

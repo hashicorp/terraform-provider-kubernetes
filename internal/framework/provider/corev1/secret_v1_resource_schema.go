@@ -6,8 +6,6 @@ package corev1
 import (
 	"context"
 	"fmt"
-	"sort"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
@@ -74,9 +72,9 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 				ElementType:         types.StringType,
 				Optional:            true,
 				Sensitive:           true,
-				Validators: []validator.Map{
-					configMapBase64Validator{},
-				},
+				// No base64 validator: the values are not read for a plan-time message. A value
+				// that is not base64 fails at apply time (Create decodes it before any request;
+				// the API refuses it in an update), as in SDKv2.
 			},
 			"binary_data_wo": schema.MapAttribute{
 				MarkdownDescription: "A write-only map of the secret data in base64 encoding. Use this for binary data.",
@@ -86,7 +84,6 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 				Validators: []validator.Map{
 					mapvalidator.ConflictsWith(path.MatchRoot("binary_data")),
 					mapvalidator.AlsoRequires(path.MatchRoot("binary_data_wo_revision")),
-					configMapBase64Validator{},
 				},
 			},
 			"binary_data_wo_revision": schema.Int64Attribute{
@@ -164,55 +161,50 @@ func secretValidateDataMaps(ctx context.Context, config tfsdk.Config) diag.Diagn
 		return diags
 	}
 
-	if secretMapSet(data) && secretMapSet(binaryDataWO) {
+	if isMapSet(data) && isMapSet(binaryDataWO) {
 		diags.AddAttributeError(path.Root("binary_data_wo"), "Write-only and normal data cannot be mixed",
 			`"binary_data_wo" cannot be used together with "data". Use "data_wo" instead of "data", `+
 				`or "binary_data" instead of "binary_data_wo", or keep the values in two Secrets.`)
 	}
-	if secretMapSet(binaryData) && secretMapSet(dataWO) {
+	if isMapSet(binaryData) && isMapSet(dataWO) {
 		diags.AddAttributeError(path.Root("data_wo"), "Write-only and normal data cannot be mixed",
 			`"data_wo" cannot be used together with "binary_data". Use "binary_data_wo" instead of `+
 				`"binary_data", or "data" instead of "data_wo", or keep the values in two Secrets.`)
 	}
-	diags.Append(secretValidateDistinctKeys(data, binaryData, "data", "binary_data")...)
-	diags.Append(secretValidateDistinctKeys(dataWO, binaryDataWO, "data_wo", "binary_data_wo")...)
+	diags.Append(validateIfKeysOverlapInMaps(data, binaryData, "data", "binary_data")...)
+	diags.Append(validateIfKeysOverlapInMaps(dataWO, binaryDataWO, "data_wo", "binary_data_wo")...)
 	return diags
 }
 
-// secretMapSet reports whether m is configured and known. An unknown map is checked again in
+// isMapSet reports whether m is configured and known. An unknown map is checked again in
 // ModifyPlan once Terraform plans with the value known at apply (it may turn out null).
-func secretMapSet(m types.Map) bool {
+func isMapSet(m types.Map) bool {
 	return !m.IsNull() && !m.IsUnknown()
 }
 
-// secretValidateDistinctKeys reports the keys that are in both maps. Nothing is reported while
-// either map is null or unknown.
-func secretValidateDistinctKeys(a, b types.Map, aName, bName string) diag.Diagnostics {
+// validateIfKeysOverlapInMaps reports when a key is in both maps. Nothing is reported while
+// either map is null or unknown. The keys are not named: they are sensitive information.
+func validateIfKeysOverlapInMaps(a, b types.Map, aName, bName string) diag.Diagnostics {
 	var diags diag.Diagnostics
 	if a.IsNull() || a.IsUnknown() || b.IsNull() || b.IsUnknown() {
 		return diags
 	}
 	bElements := b.Elements()
-	var shared []string
 	for k := range a.Elements() {
 		if _, ok := bElements[k]; ok {
-			shared = append(shared, k)
+			diags.AddAttributeError(path.Root(bName), "Duplicate Secret data key",
+				fmt.Sprintf("A key is set in both %q and %q. A Secret holds one value per key; set each key in one map only.",
+					aName, bName))
+			return diags
 		}
 	}
-	if len(shared) == 0 {
-		return diags
-	}
-	sort.Strings(shared)
-	diags.AddAttributeError(path.Root(bName), "Duplicate Secret data key",
-		fmt.Sprintf("These keys are set in both %q and %q: %s. A Secret holds one value per key; set each key in one map only.",
-			aName, bName, strings.Join(shared, ", ")))
 	return diags
 }
 
 // ModifyPlan implements [resource.ResourceWithModifyPlan].
 //
-// It repeats secretValidateDataMaps and the base64 check, for values that were unknown when the
-// configuration was validated. Then, because Kubernetes forbids mutating a Secret's data or
+// It repeats secretValidateDataMaps, for maps that were unknown when the configuration was
+// validated. Then, because Kubernetes forbids mutating a Secret's data or
 // clearing immutable once immutable is true, any change to immutable, configured data,
 // binary_data, or write-only revisions while immutable is true in state requires replacing the
 // Secret. Metadata-only updates remain in-place.
@@ -221,15 +213,6 @@ func (r *SecretV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReques
 		return
 	}
 	resp.Diagnostics.Append(secretValidateDataMaps(ctx, req.Config)...)
-	// The base64 validator skipped values that were unknown when the configuration was
-	// validated.
-	var binaryData, binaryDataWO types.Map
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("binary_data"), &binaryData)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("binary_data_wo"), &binaryDataWO)...)
-	if !resp.Diagnostics.HasError() {
-		resp.Diagnostics.Append(secretValidateBase64(binaryData, "binary_data")...)
-		resp.Diagnostics.Append(secretValidateBase64(binaryDataWO, "binary_data_wo")...)
-	}
 	if resp.Diagnostics.HasError() || req.State.Raw.IsNull() {
 		return
 	}
@@ -297,8 +280,14 @@ func secretMapChanged(stateVal, planVal types.Map) bool {
 // data is Optional+Computed: with data omitted, state holds the Secret's keys (for example the
 // token a kubernetes.io/service-account-token Secret gets from its controller). The framework
 // would plan such a value unknown in every update, which shows a data change on, say, a label
-// change and makes everything that reads data (a for_each over its keys) unknown too. So the
-// prior value is planned, except where the apply changes it:
+// change and makes everything that reads data (a for_each over its keys) unknown too.
+//
+// mapplanmodifier.UseStateForUnknown cannot be used here because it unconditionally copies
+// prior state whenever data is omitted. For example, switching from data to data_wo (omitting
+// data) would copy the old plaintext secret from prior state into the plan; Update must store
+// the planned value, and Terraform neither calls Read after Update nor persists refresh-only
+// drift on a later no-op apply, so the old secret would remain in state. Instead, the prior
+// value is planned except where the apply changes it:
 //
 //   - A write-only revision unknown at plan time: unknown, as the revision is either set at apply
 //     (data null) or not (data kept or read back).

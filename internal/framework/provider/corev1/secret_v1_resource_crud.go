@@ -45,17 +45,13 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if len(plan.Metadata) != 1 {
-		resp.Diagnostics.AddError("invalid metadata", fmt.Sprintf("Expected exactly 1 metadata block, got %d.", len(plan.Metadata)))
-		return
-	}
 
 	createTimeout, diags := plan.Timeouts.Create(ctx, secretDefaultCreateTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// SDKv2 runs the whole Create, the POST included, under the create timeout.
+
 	ctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
 
@@ -73,7 +69,7 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 	}
 
 	tflog.Info(ctx, "Creating new secret", map[string]any{"namespace": secret.Namespace, "name": secret.Name, "generate_name": secret.GenerateName})
-	out, err := conn.CoreV1().Secrets(secret.Namespace).Create(ctx, secret, metav1.CreateOptions{})
+	createdSecret, err := conn.CoreV1().Secrets(secret.Namespace).Create(ctx, secret, metav1.CreateOptions{})
 	if err != nil {
 		// The API's message is the summary, as in SDKv2 (diag.FromErr): Terraform prints a
 		// summary as it is and word-wraps the detail, so messages stay searchable.
@@ -81,30 +77,31 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 		return
 	}
 
-	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
+	plan.ID = types.StringValue(kubernetes.BuildId(createdSecret.ObjectMeta))
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], createdSecret.ObjectMeta)
 
-	latest := out
-	if out.Type == v1.SecretTypeServiceAccountToken && plan.WaitForServiceAccountToken.ValueBool() {
+	// latestSecret is the newest copy of the Secret: the create response, or the one the token
+	// wait read once the token was there.
+	latestSecret := createdSecret
+	if createdSecret.Type == v1.SecretTypeServiceAccountToken && plan.WaitForServiceAccountToken.ValueBool() {
 		tflog.Debug(ctx, "Waiting for secret service account token to be created")
 
-		// The SDKv2 retry helper is reused on purpose, so the token wait polls, backs off and
-		// times out exactly as SDKv2's Create did.
 		err = retry.RetryContext(ctx, createTimeout, func() *retry.RetryError {
-			got, err := conn.CoreV1().Secrets(out.Namespace).Get(ctx, out.Name, metav1.GetOptions{})
+			got, err := conn.CoreV1().Secrets(createdSecret.Namespace).Get(ctx, createdSecret.Name, metav1.GetOptions{})
 			if err != nil {
 				return retry.NonRetryableError(err)
 			}
 			if _, ok := got.Data["token"]; ok {
 				tflog.Info(ctx, "Secret service account token created")
-				latest = got
+				latestSecret = got
 				return nil
 			}
 			return retry.RetryableError(fmt.Errorf("Waiting for secret %q to create service account token", plan.ID.ValueString()))
 		})
 		if err != nil {
-			// The Secret exists: keep it in state (Terraform marks it tainted), so it is not
-			// orphaned. It was not read back, so an omitted data stays null.
+			// The wait failed, for example it timed out after timeouts.create.
+			// The Secret exists: keep it in state (Terraform marks it tainted), so
+			// it is not orphaned. It was not read back, so an omitted data stays null.
 			if plan.Data.IsUnknown() {
 				plan.Data = types.MapNull(types.StringType)
 			}
@@ -113,7 +110,7 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 			// with a short context of their own, and report the wait error either way.
 			eventsCtx, cancelEvents := context.WithTimeout(context.WithoutCancel(ctx), secretEventsLookupTimeout)
 			defer cancelEvents()
-			lastWarnings, wErr := kubernetes.GetLastWarningsForObject(eventsCtx, conn, out.ObjectMeta, secretKind, 3)
+			lastWarnings, wErr := kubernetes.GetLastWarningsForObject(eventsCtx, conn, createdSecret.ObjectMeta, secretKind, 3)
 			if wErr != nil {
 				tflog.Warn(ctx, "Could not read the Secret's warning events", map[string]any{"error": wErr.Error()})
 			}
@@ -128,7 +125,7 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 		// binary_data, or null while a write-only revision is set).
 		read := plan
 		metaFilters := meta.(kubernetes.MetadataFilters)
-		resp.Diagnostics.Append(flattenSecretV1(ctx, latest, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
+		resp.Diagnostics.Append(flattenSecretV1(ctx, latestSecret, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
 		plan.Data = read.Data
 		if resp.Diagnostics.HasError() {
 			// Keep the Secret in state; data cannot stay unknown there.
@@ -137,7 +134,7 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 	}
 	// After the token wait the token controller has written the Secret, so its metadata is
 	// newer than the POST response's.
-	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], latest.ObjectMeta)
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], latestSecret.ObjectMeta)
 
 	r.setCreateState(ctx, resp, plan)
 }
@@ -222,11 +219,6 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if len(plan.Metadata) != 1 || len(state.Metadata) != 1 {
-		resp.Diagnostics.AddError("invalid metadata",
-			fmt.Sprintf("Expected exactly 1 metadata block in the plan and in state, got %d and %d.", len(plan.Metadata), len(state.Metadata)))
-		return
-	}
 
 	namespace, name, diags := parseSecretID(state.ID.ValueString())
 	resp.Diagnostics.Append(diags...)
@@ -241,13 +233,6 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		return
 	}
 
-	// The schema validator skips values that were unknown at plan time.
-	resp.Diagnostics.Append(secretValidateBase64(plan.BinaryData, "binary_data")...)
-	resp.Diagnostics.Append(secretValidateBase64(config.BinaryDataWO, "binary_data_wo")...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
 	ops := secretV1PatchOps(secretV1PatchInput{
 		State:        state,
 		Plan:         plan,
@@ -255,12 +240,12 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		BinaryDataWO: config.BinaryDataWO,
 	})
 
-	var out *v1.Secret
+	var updatedSecret *v1.Secret
 	if len(ops) == 0 {
 		// Nothing changes in the Secret (timeouts, wait_for_service_account_token, null against
 		// {}, generate_name "" against null, or data cleared from state while a write-only
 		// revision is set): read it instead of patching.
-		out, err = conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+		updatedSecret, err = conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			resp.Diagnostics.AddError(err.Error(), "Failed to read the Secret.")
 			return
@@ -272,21 +257,21 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 			return
 		}
 		tflog.Info(ctx, "Updating secret", map[string]any{"namespace": namespace, "name": name})
-		out, err = conn.CoreV1().Secrets(namespace).Patch(ctx, name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
+		updatedSecret, err = conn.CoreV1().Secrets(namespace).Patch(ctx, name, k8stypes.JSONPatchType, patch, metav1.PatchOptions{})
 		if err != nil {
 			resp.Diagnostics.AddError(fmt.Sprintf("Failed to update secret: %s", err), "Failed to update the Secret.")
 			return
 		}
 	}
 
-	plan.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
-	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], out.ObjectMeta)
+	plan.ID = types.StringValue(kubernetes.BuildId(updatedSecret.ObjectMeta))
+	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], updatedSecret.ObjectMeta)
 	if plan.Data.IsUnknown() {
 		// data omitted and planned unknown (secretDataPlanModifier): read it back from the
 		// PATCH response.
 		read := plan
 		metaFilters := meta.(kubernetes.MetadataFilters)
-		resp.Diagnostics.Append(flattenSecretV1(ctx, out, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
+		resp.Diagnostics.Append(flattenSecretV1(ctx, updatedSecret, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
 		if resp.Diagnostics.HasError() {
 			return
 		}
@@ -294,7 +279,7 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(out.Namespace, out.Name))...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, secretV1Identity(updatedSecret.Namespace, updatedSecret.Name))...)
 }
 
 // Delete implements [resource.Resource]. SDKv2 does not wait for the Secret to be gone.
@@ -381,19 +366,6 @@ func parseSecretID(id string) (string, string, diag.Diagnostics) {
 	return namespace, name, diags
 }
 
-// secretValidateBase64 reports the keys of m whose value is not base64. Values are not echoed:
-// they can be sensitive.
-func secretValidateBase64(m types.Map, attribute string) diag.Diagnostics {
-	var diags diag.Diagnostics
-	for k, v := range secretStringMap(m) {
-		if _, err := base64.StdEncoding.DecodeString(v); err != nil {
-			diags.AddAttributeError(path.Root(attribute).AtMapKey(k), "Invalid Attribute Value",
-				fmt.Sprintf("Attribute %s[%q] must be a base64-encoded string.", attribute, k))
-		}
-	}
-	return diags
-}
-
 // secretRevisionChanged reports whether a write-only revision changed, treating null and 0
 // as equal so leftover SDKv2 0 revisions do not trigger a data patch or immutable replacement.
 func secretRevisionChanged(state, plan types.Int64) bool {
@@ -416,8 +388,8 @@ func secretV1Identity(namespace, name string) common.NamespacedResourceIdentity 
 // maps in the configuration (dataWO, binaryDataWO).
 //
 //   - data_wo_revision >= 1 sends data_wo as stringData; otherwise data is sent.
-//   - binary_data_wo_revision >= 1 sends binary_data_wo; otherwise binary_data is sent. Both are
-//     base64, checked by the schema validator.
+//   - binary_data_wo_revision >= 1 sends binary_data_wo; otherwise binary_data is sent. A value
+//     that is not base64 fails the create before any request.
 //   - type is sent only when not "" (the API then defaults it), immutable only when true.
 func expandSecretV1(ctx context.Context, plan SecretV1Model, dataWO, binaryDataWO types.Map) (*v1.Secret, diag.Diagnostics) {
 	objectMeta, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
@@ -439,7 +411,6 @@ func expandSecretV1(ctx context.Context, plan SecretV1Model, dataWO, binaryDataW
 		binary, _ = secretWriteOnlyMap(binaryDataWO)
 	}
 	if len(binary) > 0 {
-		// The schema validator rejects values that are not base64 at plan time.
 		decoded, err := secretDecodeBase64(binary)
 		if err != nil {
 			diags.AddError(err.Error(), "A binary_data or binary_data_wo value is not valid base64.")
@@ -592,8 +563,7 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 			}
 		}
 
-		// Binary values are sent as configured: the schema validator has checked they are
-		// base64.
+		// Binary values are sent as configured; the API refuses a value that is not base64.
 		binary := secretStringMap(in.Plan.BinaryData)
 		if binaryWOActive {
 			binary, _ = secretWriteOnlyMap(in.BinaryDataWO)

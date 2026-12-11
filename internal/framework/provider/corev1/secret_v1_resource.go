@@ -202,10 +202,9 @@ func (r *SecretV1) MoveState(ctx context.Context) []resource.StateMover {
 					return
 				}
 
-				// SDKv2's Read never sets wait_for_service_account_token, so state that came from
-				// an SDKv2 import holds null. Read stores false for that null (see Read), and the
-				// moved state does the same, so a plan with -refresh=false matches a refreshed one.
-				waitForToken := types.BoolValue(false)
+				// State from an SDKv2 import holds null: store the schema default, as Read does,
+				// so a plan with -refresh=false matches a refreshed one.
+				waitForToken := types.BoolValue(true)
 				if prior.WaitForServiceAccountToken != nil {
 					waitForToken = types.BoolValue(*prior.WaitForServiceAccountToken)
 				}

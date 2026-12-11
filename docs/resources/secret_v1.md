@@ -19,11 +19,11 @@ The resource provides mechanisms to inject containers with sensitive information
 ### Optional
 
 - `binary_data` (Map of String, Sensitive) A map of the secret data in base64 encoding. Use this for binary data.
+- `binary_data_wo` (Map of String, Write-Only) A write-only map of the secret data in base64 encoding. Use this for binary data.
+- `binary_data_wo_revision` (Number) The current revision of the write-only "binary_data_wo" attribute. Incrementing this integer value will cause Terraform to update the write-only value.
 - `data` (Map of String, Sensitive) A map of the secret data.
-- `binary_data_wo` (Map of String, Write-Only) BinaryData contains the binary data. Each key must consist of alphanumeric characters, '-', '_' or '.'. BinaryData can contain byte sequences that are not in the UTF-8 range. The keys stored in BinaryData must not overlap with the ones in the Data field, this is enforced during validation process. Using this field will require 1.10+ apiserver and kubelet. This field only accepts base64-encoded payloads that will be decoded/encoded before being sent/received to/from the apiserver.
-- `binary_data_wo_revision` (Number) The current revision of the write-only "binary_data_wo" attribute. Incrementing this integer value will cause Terraform to update the write-only value.`  
-- `data_wo` (Map of String, Write-Only) Data contains the configuration data. Each key must consist of alphanumeric characters, '-', '_' or '.'. Values with non-UTF-8 byte sequences must use the BinaryData field. The keys stored in Data must not overlap with the keys in the BinaryData field, this is enforced during validation process.
-- `data_wo_revision` (Number) The current revision of the write-only "data_wo" attribute. Incrementing this integer value will cause Terraform to update the write-only value.`  
+- `data_wo` (Map of String, Write-Only) A write-only map of the secret data.
+- `data_wo_revision` (Number) The current revision of the write-only "data_wo" attribute. Incrementing this integer value will cause Terraform to update the write-only value.
 - `immutable` (Boolean) Ensures that data stored in the Secret cannot be updated (only object metadata can be modified).
 - `metadata` (Block List) Standard secret's metadata. Exactly one metadata block is required. More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#metadata (see [below for nested schema](#nestedblock--metadata))
 - `timeouts` (Block, Optional) (see [below for nested schema](#nestedblock--timeouts))
@@ -153,7 +153,8 @@ All four data arguments end up in the Secret's one `data` field, so:
   `binary_data_wo`, or `data` and `binary_data`. `data` with `binary_data_wo`, or
   `binary_data` with `data_wo`, fails during planning.
 - Set each key in one map only. The same key in `data` and `binary_data`, or in
-  `data_wo` and `binary_data_wo`, fails during planning.
+  `data_wo` and `binary_data_wo`, fails during planning, also when one of the values
+  is `null`.
 - Set `data_wo_revision` with `data_wo`, and `binary_data_wo_revision` with
   `binary_data_wo`. Incrementing the revision writes the write-only values again.
 - Values in `binary_data` and `binary_data_wo` must be base64-encoded.

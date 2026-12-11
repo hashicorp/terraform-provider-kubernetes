@@ -369,6 +369,117 @@ func TestSecretV1PatchOps(t *testing.T) {
 			t.Errorf("ops = %#v, want %#v", ops, want)
 		}
 	})
+	t.Run("stale data cleared next to binary_data_wo sends no patch", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 strMap(map[string]string{"old": "val"}),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 types.MapNull(types.StringType),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
+		}
+		if ops := secretV1PatchOps(in); len(ops) != 0 {
+			t.Errorf("ops = %v, want empty", ops)
+		}
+	})
+
+	t.Run("removing binary_data_wo does not write stale data back", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 strMap(map[string]string{"old": "secret"}),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:   baseMeta,
+				Data:       types.MapUnknown(types.StringType),
+				BinaryData: strMap(map[string]string{"frame": "AQID"}),
+			},
+		}
+		want := kubernetes.PatchOperations{
+			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{"frame": "AQID"}},
+		}
+		if ops := secretV1PatchOps(in); !reflect.DeepEqual(ops, want) {
+			t.Errorf("ops = %#v, want %#v", ops, want)
+		}
+	})
+
+	t.Run("removing data_wo keeps binary_data_wo", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 types.MapNull(types.StringType),
+				DataWORevision:       types.Int64Value(1),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 types.MapNull(types.StringType),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
+		}
+		want := kubernetes.PatchOperations{
+			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{"frame": "AAEC"}},
+		}
+		if ops := secretV1PatchOps(in); !reflect.DeepEqual(ops, want) {
+			t.Errorf("ops = %#v, want %#v", ops, want)
+		}
+	})
+
+	t.Run("label change with both write-only maps sends no data", func(t *testing.T) {
+		labelled := []common.NamespacedMetadataModel{baseMeta[0]}
+		labelled[0].Labels = strMap(map[string]string{"tier": "api"})
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 types.MapNull(types.StringType),
+				DataWORevision:       types.Int64Value(1),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:             labelled,
+				Data:                 types.MapNull(types.StringType),
+				DataWORevision:       types.Int64Value(1),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			DataWO:       strMap(map[string]string{"text": "one"}),
+			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
+		}
+		for _, op := range secretV1PatchOps(in) {
+			if add, ok := op.(*kubernetes.AddOperation); ok && add.Path == "/data" {
+				t.Fatalf("unexpected /data operation: %#v", add)
+			}
+		}
+	})
+
+	t.Run("key moving into binary_data keeps the other keys", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata: baseMeta,
+				Data:     strMap(map[string]string{"cert": "pem", "user": "admin"}),
+			},
+			Plan: SecretV1Model{
+				Metadata:   baseMeta,
+				Data:       types.MapUnknown(types.StringType),
+				BinaryData: strMap(map[string]string{"cert": "AQID"}),
+			},
+		}
+		want := kubernetes.PatchOperations{
+			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{
+				"cert": "AQID",
+				"user": base64.StdEncoding.EncodeToString([]byte("admin")),
+			}},
+		}
+		if ops := secretV1PatchOps(in); !reflect.DeepEqual(ops, want) {
+			t.Errorf("ops = %#v, want %#v", ops, want)
+		}
+	})
 }
 
 // secretPlanDataWith runs secretDataPlanModifier with state and configuration derived from
@@ -490,15 +601,15 @@ func TestSecretV1ValidateDataMaps(t *testing.T) {
 		data, binaryData, dataWO, binaryDataWO tftypes.Value
 		wantSummary                            string
 	}{
-		"data and binary_data":        {data: m(map[string]tftypes.Value{"a": str("x")}), binaryData: m(map[string]tftypes.Value{"b": str("AQID")}), dataWO: null, binaryDataWO: null},
-		"data_wo and binary_data_wo":  {data: null, binaryData: null, dataWO: m(map[string]tftypes.Value{"a": str("x")}), binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")})},
-		"data with binary_data_wo":    {data: m(map[string]tftypes.Value{"a": str("x")}), binaryData: null, dataWO: null, binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")}), wantSummary: "Write-only and normal data cannot be mixed"},
-		"binary_data with data_wo":    {data: null, binaryData: m(map[string]tftypes.Value{"b": str("AQID")}), dataWO: m(map[string]tftypes.Value{"a": str("x")}), binaryDataWO: null, wantSummary: "Write-only and normal data cannot be mixed"},
-		"unknown map still mixes":     {data: unknown, binaryData: null, dataWO: null, binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")}), wantSummary: "Write-only and normal data cannot be mixed"},
-		"same key in data maps":       {data: m(map[string]tftypes.Value{"dup": str("x")}), binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null, wantSummary: "Duplicate Secret data key"},
-		"same key with null element":  {data: m(map[string]tftypes.Value{"dup": tftypes.NewValue(tftypes.String, nil)}), binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null, wantSummary: "Duplicate Secret data key"},
-		"same key in write-only maps": {data: null, binaryData: null, dataWO: m(map[string]tftypes.Value{"dup": str("x")}), binaryDataWO: m(map[string]tftypes.Value{"dup": str("AQID")}), wantSummary: "Duplicate Secret data key"},
-		"unknown map skips key check": {data: unknown, binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null},
+		"data and binary_data":               {data: m(map[string]tftypes.Value{"a": str("x")}), binaryData: m(map[string]tftypes.Value{"b": str("AQID")}), dataWO: null, binaryDataWO: null},
+		"data_wo and binary_data_wo":         {data: null, binaryData: null, dataWO: m(map[string]tftypes.Value{"a": str("x")}), binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")})},
+		"data with binary_data_wo":           {data: m(map[string]tftypes.Value{"a": str("x")}), binaryData: null, dataWO: null, binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")}), wantSummary: "Write-only and normal data cannot be mixed"},
+		"binary_data with data_wo":           {data: null, binaryData: m(map[string]tftypes.Value{"b": str("AQID")}), dataWO: m(map[string]tftypes.Value{"a": str("x")}), binaryDataWO: null, wantSummary: "Write-only and normal data cannot be mixed"},
+		"unknown map skips the mixing check": {data: unknown, binaryData: null, dataWO: null, binaryDataWO: m(map[string]tftypes.Value{"b": str("AQID")})},
+		"same key in data maps":              {data: m(map[string]tftypes.Value{"dup": str("x")}), binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null, wantSummary: "Duplicate Secret data key"},
+		"same key with null element":         {data: m(map[string]tftypes.Value{"dup": tftypes.NewValue(tftypes.String, nil)}), binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null, wantSummary: "Duplicate Secret data key"},
+		"same key in write-only maps":        {data: null, binaryData: null, dataWO: m(map[string]tftypes.Value{"dup": str("x")}), binaryDataWO: m(map[string]tftypes.Value{"dup": str("AQID")}), wantSummary: "Duplicate Secret data key"},
+		"unknown map skips key check":        {data: unknown, binaryData: m(map[string]tftypes.Value{"dup": str("AQID")}), dataWO: null, binaryDataWO: null},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := secretPlanTestValue(t, ctx, typ, secretPlanTestState, map[string]tftypes.Value{
@@ -515,5 +626,108 @@ func TestSecretV1ValidateDataMaps(t *testing.T) {
 				t.Fatalf("diagnostics %v, want %q", diags, tc.wantSummary)
 			}
 		})
+	}
+}
+
+// TestSecretV1ModifyPlanRevalidates checks that ModifyPlan repeats the data map checks for
+// values that were unknown when the configuration was validated.
+func TestSecretV1ModifyPlanRevalidates(t *testing.T) {
+	ctx := context.Background()
+	r := &SecretV1{}
+	var schemaResp fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	if schemaResp.Diagnostics.HasError() {
+		t.Fatal(schemaResp.Diagnostics)
+	}
+	s := schemaResp.Schema
+	typ := s.Type().TerraformType(ctx)
+	mapType := tftypes.Map{ElementType: tftypes.String}
+	m := func(elems map[string]tftypes.Value) tftypes.Value { return tftypes.NewValue(mapType, elems) }
+	str := func(v string) tftypes.Value { return tftypes.NewValue(tftypes.String, v) }
+	null := tftypes.NewValue(mapType, nil)
+	nullRev := tftypes.NewValue(tftypes.Number, nil)
+
+	for name, tc := range map[string]struct {
+		set         map[string]tftypes.Value
+		wantSummary string
+	}{
+		"mixed once known": {set: map[string]tftypes.Value{
+			"data": m(map[string]tftypes.Value{"a": str("x")}), "data_wo": null, "data_wo_revision": nullRev,
+			"binary_data_wo": m(map[string]tftypes.Value{"b": str("AQID")}), "binary_data_wo_revision": tftypes.NewValue(tftypes.Number, 1),
+		}, wantSummary: "Write-only and normal data cannot be mixed"},
+		"conditional resolved to null": {set: map[string]tftypes.Value{
+			"data": null, "data_wo": null, "data_wo_revision": nullRev,
+			"binary_data_wo": m(map[string]tftypes.Value{"b": str("AQID")}), "binary_data_wo_revision": tftypes.NewValue(tftypes.Number, 1),
+		}},
+		"duplicate key once known": {set: map[string]tftypes.Value{
+			"data": m(map[string]tftypes.Value{"dup": str("x")}), "data_wo": null, "data_wo_revision": nullRev,
+			"binary_data": m(map[string]tftypes.Value{"dup": str("AQID")}),
+		}, wantSummary: "Duplicate Secret data key"},
+		"invalid base64 once known": {set: map[string]tftypes.Value{
+			"data": null, "data_wo": null, "data_wo_revision": nullRev,
+			"binary_data": m(map[string]tftypes.Value{"b": str("not base64!")}),
+		}, wantSummary: "Invalid Attribute Value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := secretPlanTestValue(t, ctx, typ, secretPlanTestState, tc.set)
+			resp := fwresource.ModifyPlanResponse{Plan: tfsdk.Plan{Schema: s, Raw: raw.Copy()}}
+			r.ModifyPlan(ctx, fwresource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: s, Raw: raw},
+				Plan:   tfsdk.Plan{Schema: s, Raw: raw},
+				State:  tfsdk.State{Schema: s, Raw: tftypes.NewValue(typ, nil)},
+			}, &resp)
+			if tc.wantSummary == "" {
+				if resp.Diagnostics.HasError() {
+					t.Fatalf("unexpected error: %v", resp.Diagnostics)
+				}
+				return
+			}
+			if !resp.Diagnostics.HasError() || resp.Diagnostics.Errors()[0].Summary() != tc.wantSummary {
+				t.Fatalf("diagnostics %v, want %q", resp.Diagnostics, tc.wantSummary)
+			}
+		})
+	}
+}
+
+// TestSecretV1MoveStateRevisions checks that MoveState turns the 0 SDKv2 stores for a removed
+// write-only revision into null, keeps a set revision, and stores the default true for a
+// wait_for_service_account_token that an SDKv2 import left null.
+func TestSecretV1MoveStateRevisions(t *testing.T) {
+	ctx := context.Background()
+	r := &SecretV1{}
+	var schemaResp fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	if schemaResp.Diagnostics.HasError() {
+		t.Fatal(schemaResp.Diagnostics)
+	}
+	identitySchema := common.NamespacedIdentitySchema()
+	raw := `{"id":"team/creds","metadata":[{"name":"creds","namespace":"team","uid":"uid-1","resource_version":"10",` +
+		`"generation":0,"labels":null,"annotations":null,"generate_name":""}],"data":null,"binary_data":null,` +
+		`"data_wo_revision":0,"binary_data_wo_revision":2,"immutable":false,"type":"Opaque","wait_for_service_account_token":null}`
+	req := fwresource.MoveStateRequest{
+		SourceTypeName:        "kubernetes_secret",
+		SourceProviderAddress: "registry.terraform.io/hashicorp/kubernetes",
+		SourceRawState:        &tfprotov6.RawState{JSON: []byte(raw)},
+	}
+	resp := fwresource.MoveStateResponse{
+		TargetState:    tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(ctx), nil)},
+		TargetIdentity: &tfsdk.ResourceIdentity{Schema: identitySchema, Raw: tftypes.NewValue(identitySchema.Type().TerraformType(ctx), nil)},
+	}
+	r.MoveState(ctx)[0].StateMover(ctx, req, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	var state SecretV1Model
+	if diags := resp.TargetState.Get(ctx, &state); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if !state.DataWORevision.IsNull() {
+		t.Errorf("data_wo_revision = %s, want null", state.DataWORevision)
+	}
+	if state.BinaryDataWORevision.ValueInt64() != 2 {
+		t.Errorf("binary_data_wo_revision = %s, want 2", state.BinaryDataWORevision)
+	}
+	if !state.WaitForServiceAccountToken.ValueBool() {
+		t.Errorf("wait_for_service_account_token = %s, want true", state.WaitForServiceAccountToken)
 	}
 }

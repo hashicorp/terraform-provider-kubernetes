@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
@@ -338,6 +339,71 @@ func TestAccKubernetesSecretV1_MoveStateFromUnversioned_writeOnly(t *testing.T) 
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(3)),
 				},
 				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "s3cr3t", "frame.bin": "\x01\x02\x03"}),
+			},
+		},
+	})
+}
+
+// SDKv2 stores 0 for a write-only revision removed from the configuration. Removing data_wo
+// and data_wo_revision under SDKv2 leaves data_wo_revision = 0 in state; the move turns it into
+// null (as Read does), so the plan after the move changes nothing and writes nothing.
+func TestAccKubernetesSecretV1_MoveStateFromUnversioned_removedRevision(t *testing.T) {
+	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	targetConfig := testAccSecretV1MoveTarget(testAccKubernetesSecretV1Config_binaryWriteOnly(name))
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
+	expectNoop := []plancheck.PlanCheck{
+		plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
+		testAccExpectSecretV1ChangedPaths(secretV1Address),
+	}
+	sdkv2 := map[string]resource.ExternalProvider{
+		"kubernetes": {VersionConstraint: secretV1SDKv2ProviderVersion, Source: "hashicorp/kubernetes"},
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		CheckDestroy: testAccCheckKubernetesSecretV1Destroy,
+		TerraformVersionChecks: []tfversion.TerraformVersionCheck{
+			tfversion.SkipBelow(tfversion.Version1_11_0),
+		},
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: sdkv2,
+				Config:            testAccKubernetesSecretConfig_writeOnly(name),
+				Check:             testAccKubernetesSecretV1CleanupFromState(t, secretAliasAddress),
+			},
+			{
+				ExternalProviders: sdkv2,
+				Config:            testAccKubernetesSecretConfig_binaryWriteOnly(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretAliasAddress, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretAliasAddress, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretAliasAddress, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(0)),
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				PlanOnly:                 true,
+				ExpectNonEmptyPlan:       true,
+				ExpectError:              secretV1EmptyRefreshPlan,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh:  testAccSecretV1MoveMarksOnlyUpdate(),
+					PostApplyPostRefresh: expectNoop,
+				},
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   targetConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectNoop,
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					sameResourceVersion.AddStateValue(secretV1Address, secretV1ResourceVersionPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(3)),
+				},
 			},
 		},
 	})
@@ -1183,6 +1249,36 @@ func testAccKubernetesSecretConfig_writeOnly(name string) string {
   data_wo_revision = 1
   data_wo = {
     password = "s3cr3t"
+  }
+
+  binary_data_wo_revision = 3
+  binary_data_wo = {
+    "frame.bin" = "AQID"
+  }
+}
+`, name)
+}
+
+// testAccKubernetesSecretConfig_binaryWriteOnly is testAccKubernetesSecretConfig_writeOnly
+// without data_wo and data_wo_revision.
+func testAccKubernetesSecretConfig_binaryWriteOnly(name string) string {
+	return strings.Replace(testAccKubernetesSecretV1Config_binaryWriteOnly(name), `"kubernetes_secret_v1"`, `"kubernetes_secret"`, 1)
+}
+
+// testAccKubernetesSecretV1Config_binaryWriteOnly is testAccKubernetesSecretV1Config_writeOnly
+// without data_wo and data_wo_revision.
+func testAccKubernetesSecretV1Config_binaryWriteOnly(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "test" {
+  metadata {
+    name = %q
+
+    labels = {
+      test = "writeonly"
+    }
+
+    annotations = {
+      test = "writeonly"
+    }
   }
 
   binary_data_wo_revision = 3

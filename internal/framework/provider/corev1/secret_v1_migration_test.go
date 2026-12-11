@@ -7,8 +7,10 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -24,8 +26,17 @@ import (
 )
 
 // Upgrade tests: state written by a released SDKv2 provider, then planned by this build with
-// the same configuration. Until the switch the muxed server still serves kubernetes_secret_v1
-// from SDKv2, so these run before and after it.
+// the same configuration.
+
+// testAccSecretV1Factories is the framework provider alone, or the muxed server when config
+// declares a resource that the SDKv2 provider serves (kubernetes_service_account_v1) or a
+// provider block (ignore_annotations, ignore_labels), which only the muxed server applies.
+func testAccSecretV1Factories(config string) map[string]func() (tfprotov6.ProviderServer, error) {
+	if strings.Contains(config, "kubernetes_service_account_v1") || strings.Contains(config, `provider "kubernetes"`) {
+		return testAccMuxProtoV6ProviderFactories
+	}
+	return testAccProtoV6ProviderFactories
+}
 
 // secretV1SDKv2ProviderVersion is the last release that served kubernetes_secret_v1 from the
 // SDKv2 implementation. (namespace_v1 keeps its own sdkv2ProviderVersion in this package.)
@@ -68,7 +79,7 @@ func testAccSecretV1Migration(t *testing.T, sdkv2Version, config string, action 
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccSecretV1Factories(config),
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -124,7 +135,7 @@ func testAccSecretV1MigrationNoRefresh(t *testing.T, sdkv2Version, config string
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccSecretV1Factories(config),
 				Config:                   config,
 				PlanOnly:                 true,
 				ExpectNonEmptyPlan:       action == plancheck.ResourceActionUpdate,
@@ -134,7 +145,7 @@ func testAccSecretV1MigrationNoRefresh(t *testing.T, sdkv2Version, config string
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccSecretV1Factories(config),
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: expectAction,
@@ -221,7 +232,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_emptyDataMaps(t *testing.T) {
 			// This build plans the configured {}: an update of binary_data alone, stored as {},
 			// with no write and the same object.
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -293,7 +304,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_immutableBinaryDataRemoved(t *te
 			// annotations ({} written by SDKv2's Update, null configured), stored as null,
 			// with no write and no replacement of the immutable Secret.
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -378,7 +389,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_writeOnly(t *testing.T) {
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -399,7 +410,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_writeOnly(t *testing.T) {
 			},
 			// The first rotation after the upgrade writes both new payloads in place.
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   testAccKubernetesSecretV1Config_writeOnlyRotated(name),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -476,7 +487,7 @@ func testAccSecretV1MigrationUpdate(t *testing.T, sdkv2Version, config, updatedC
 				),
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccSecretV1Factories(config),
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -489,7 +500,7 @@ func testAccSecretV1MigrationUpdate(t *testing.T, sdkv2Version, config, updatedC
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccSecretV1Factories(updatedConfig),
 				Config:                   updatedConfig,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -634,7 +645,7 @@ func testAccSecretV1MigrationDisappears(t *testing.T, sdkv2Version string) {
 						t.Fatal(err)
 					}
 				},
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -649,11 +660,11 @@ func testAccSecretV1MigrationDisappears(t *testing.T, sdkv2Version string) {
 
 // A Secret created outside Terraform and imported under 3.5.0, with nothing else applied:
 // SDKv2 Read never sets wait_for_service_account_token, so state holds it unset, and it
-// stores labels = {} and annotations = {}, which the configuration omits. With
-// wait_for_service_account_token = false configured the upgrade plans only the one-time,
-// state-only update of labels and annotations ({} -> null, an accepted difference) and
-// nothing for wait_for_service_account_token, with no write. Removing the argument then
-// plans the in-place change to the default true, as SDKv2 does after an import.
+// stores labels = {} and annotations = {}, which the configuration omits. The framework's Read
+// stores the default true for the unset argument, so with wait_for_service_account_token =
+// false configured the upgrade plans a one-time, state-only update of labels, annotations
+// ({} -> null) and wait_for_service_account_token (true -> false), with no write. Removing the
+// argument then plans the in-place change back to the default true.
 func TestAccKubernetesSecretV1_UpgradeFromSDKV2_imported(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	importedConfig := testAccKubernetesSecretV1Config_importedNoWait(name)
@@ -685,12 +696,12 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_imported(t *testing.T) {
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   importedConfig,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-						testAccExpectSecretV1ChangedPaths(secretV1Address, "metadata.0.labels", "metadata.0.annotations"),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "metadata.0.labels", "metadata.0.annotations", "wait_for_service_account_token"),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -699,7 +710,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_imported(t *testing.T) {
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   updatedConfig,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -815,7 +826,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_emptyDataMaps(t *testin
 			// Both plans of this PlanOnly step compare the configuration with the upgraded
 			// state itself.
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				PlanOnly:                 true,
 				ExpectNonEmptyPlan:       true,
@@ -831,7 +842,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_emptyDataMaps(t *testin
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: expectUpdate,
@@ -902,7 +913,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_immutableBinaryDataRemo
 			// Both plans of this PlanOnly step compare the configuration with the upgraded
 			// state itself.
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				PlanOnly:                 true,
 				ExpectNonEmptyPlan:       true,
@@ -920,7 +931,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_immutableBinaryDataRemo
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: expectUpdate,
@@ -996,7 +1007,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_writeOnly(t *testing.T)
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				PlanOnly:                 true,
 				ExpectNonEmptyPlan:       true,
@@ -1012,7 +1023,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2NoRefresh_writeOnly(t *testing.T)
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: expectUpdate,
@@ -1227,7 +1238,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_namespacedUpdate(t *testing.T) {
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   testAccKubernetesSecretV1Config_namespaced(name, namespace),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -1240,7 +1251,7 @@ func TestAccKubernetesSecretV1_UpgradeFromSDKV2_namespacedUpdate(t *testing.T) {
 				},
 			},
 			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Config:                   testAccKubernetesSecretV1Config_namespacedWithLabel(name, namespace),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{

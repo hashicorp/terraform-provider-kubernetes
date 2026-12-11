@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -59,7 +60,7 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 				},
 			},
 			"data_wo": schema.MapAttribute{
-				MarkdownDescription: "A map write-only of the secret data.",
+				MarkdownDescription: "A write-only map of the secret data.",
 				ElementType:         types.StringType,
 				Optional:            true,
 				WriteOnly:           true,
@@ -114,6 +115,10 @@ func (r *SecretV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *r
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
+				// The API stores "" as Opaque, so "" would plan a replacement on every run.
+				Validators: []validator.String{
+					stringvalidator.LengthAtLeast(1),
+				},
 			},
 			"wait_for_service_account_token": schema.BoolAttribute{
 				MarkdownDescription: "Terraform will wait for the service account token to be created.",
@@ -146,8 +151,8 @@ func (r *SecretV1) ValidateConfig(ctx context.Context, req resource.ValidateConf
 //   - The same key in data and binary_data, or in data_wo and binary_data_wo: the Secret keeps
 //     one value per key. A null element counts, as it is part of the configuration.
 //
-// A map that is unknown is checked again in ModifyPlan, when Terraform plans with the values
-// known at apply.
+// A map that is unknown is not checked here; ModifyPlan checks it again, when Terraform plans
+// with the values known at apply.
 func secretValidateDataMaps(ctx context.Context, config tfsdk.Config) diag.Diagnostics {
 	var diags diag.Diagnostics
 	var data, binaryData, dataWO, binaryDataWO types.Map
@@ -159,12 +164,12 @@ func secretValidateDataMaps(ctx context.Context, config tfsdk.Config) diag.Diagn
 		return diags
 	}
 
-	if !data.IsNull() && !binaryDataWO.IsNull() {
+	if secretMapSet(data) && secretMapSet(binaryDataWO) {
 		diags.AddAttributeError(path.Root("binary_data_wo"), "Write-only and normal data cannot be mixed",
 			`"binary_data_wo" cannot be used together with "data". Use "data_wo" instead of "data", `+
 				`or "binary_data" instead of "binary_data_wo", or keep the values in two Secrets.`)
 	}
-	if !binaryData.IsNull() && !dataWO.IsNull() {
+	if secretMapSet(binaryData) && secretMapSet(dataWO) {
 		diags.AddAttributeError(path.Root("data_wo"), "Write-only and normal data cannot be mixed",
 			`"data_wo" cannot be used together with "binary_data". Use "binary_data_wo" instead of `+
 				`"binary_data", or "data" instead of "data_wo", or keep the values in two Secrets.`)
@@ -172,6 +177,12 @@ func secretValidateDataMaps(ctx context.Context, config tfsdk.Config) diag.Diagn
 	diags.Append(secretValidateDistinctKeys(data, binaryData, "data", "binary_data")...)
 	diags.Append(secretValidateDistinctKeys(dataWO, binaryDataWO, "data_wo", "binary_data_wo")...)
 	return diags
+}
+
+// secretMapSet reports whether m is configured and known. An unknown map is checked again in
+// ModifyPlan once Terraform plans with the value known at apply (it may turn out null).
+func secretMapSet(m types.Map) bool {
+	return !m.IsNull() && !m.IsUnknown()
 }
 
 // secretValidateDistinctKeys reports the keys that are in both maps. Nothing is reported while
@@ -200,16 +211,25 @@ func secretValidateDistinctKeys(a, b types.Map, aName, bName string) diag.Diagno
 
 // ModifyPlan implements [resource.ResourceWithModifyPlan].
 //
-// It repeats secretValidateDataMaps, for maps that were unknown when the configuration was
-// validated. Then, because Kubernetes forbids mutating a Secret's data or clearing immutable
-// once immutable is true, any change to immutable, configured data, binary_data, or write-only
-// revisions while immutable is true in state requires replacing the Secret. Metadata-only
-// updates remain in-place.
+// It repeats secretValidateDataMaps and the base64 check, for values that were unknown when the
+// configuration was validated. Then, because Kubernetes forbids mutating a Secret's data or
+// clearing immutable once immutable is true, any change to immutable, configured data,
+// binary_data, or write-only revisions while immutable is true in state requires replacing the
+// Secret. Metadata-only updates remain in-place.
 func (r *SecretV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() {
 		return
 	}
 	resp.Diagnostics.Append(secretValidateDataMaps(ctx, req.Config)...)
+	// The base64 validator skipped values that were unknown when the configuration was
+	// validated.
+	var binaryData, binaryDataWO types.Map
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("binary_data"), &binaryData)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("binary_data_wo"), &binaryDataWO)...)
+	if !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(secretValidateBase64(binaryData, "binary_data")...)
+		resp.Diagnostics.Append(secretValidateBase64(binaryDataWO, "binary_data_wo")...)
+	}
 	if resp.Diagnostics.HasError() || req.State.Raw.IsNull() {
 		return
 	}

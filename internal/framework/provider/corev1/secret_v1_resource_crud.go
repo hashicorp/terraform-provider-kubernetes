@@ -29,6 +29,9 @@ import (
 // secretDefaultCreateTimeout is SDKv2's `Create: schema.DefaultTimeout(1 * time.Minute)`.
 const secretDefaultCreateTimeout = time.Minute
 
+// secretEventsLookupTimeout bounds the lookup of warning events after a failed token wait.
+const secretEventsLookupTimeout = 10 * time.Second
+
 // Create implements [resource.Resource].
 //
 // State is the plan with the server-assigned values filled in (guide §2.3). The one
@@ -100,25 +103,21 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 			return retry.RetryableError(fmt.Errorf("Waiting for secret %q to create service account token", plan.ID.ValueString()))
 		})
 		if err != nil {
-			// The Secret exists: keep it in state, as SDKv2 did (Terraform marks it
-			// tainted), so it is not orphaned. SDKv2 never read it, so data stays null
-			// where it was not configured.
+			// The Secret exists: keep it in state (Terraform marks it tainted), so it is not
+			// orphaned. It was not read back, so an omitted data stays null.
 			if plan.Data.IsUnknown() {
 				plan.Data = types.MapNull(types.StringType)
 			}
-			// SDKv2 returned before its Read, so its state kept the server-assigned uid and
-			// resource_version empty, as they were planned (unknown).
-			plan.Metadata[0].UID = types.StringValue("")
-			plan.Metadata[0].ResourceVersion = types.StringValue("")
 			r.setCreateState(ctx, resp, plan)
-			// SDKv2 appends the Secret's last warning events. Its context has expired by
-			// now, so in practice the lookup fails and SDKv2 reported that error instead.
-			lastWarnings, wErr := kubernetes.GetLastWarningsForObject(ctx, conn, out.ObjectMeta, secretKind, 3)
-			// The messages are the summary, as in SDKv2 (see the POST error above).
+			// The create context has expired by now: look up the Secret's last warning events
+			// with a short context of their own, and report the wait error either way.
+			eventsCtx, cancelEvents := context.WithTimeout(context.WithoutCancel(ctx), secretEventsLookupTimeout)
+			defer cancelEvents()
+			lastWarnings, wErr := kubernetes.GetLastWarningsForObject(eventsCtx, conn, out.ObjectMeta, secretKind, 3)
 			if wErr != nil {
-				resp.Diagnostics.AddError(wErr.Error(), "Failed to wait for the service account token.")
-				return
+				tflog.Warn(ctx, "Could not read the Secret's warning events", map[string]any{"error": wErr.Error()})
 			}
+			// The messages are the summary, as for the POST error above.
 			resp.Diagnostics.AddError(fmt.Sprintf("%s%s", err, kubernetes.StringifyEvents(lastWarnings)), "Failed to wait for the service account token.")
 			return
 		}
@@ -158,11 +157,9 @@ func (r *SecretV1) Read(ctx context.Context, req resource.ReadRequest, resp *res
 		return
 	}
 
-	// IdParts checks separators, but permits an empty namespace or name.
-	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
-	if err != nil || namespace == "" || name == "" {
-		resp.Diagnostics.AddError("invalid resource ID",
-			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
+	namespace, name, diags := parseSecretID(state.ID.ValueString())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -201,16 +198,11 @@ func (r *SecretV1) Read(ctx context.Context, req resource.ReadRequest, resp *res
 	}
 	state.ID = types.StringValue(kubernetes.BuildId(secret.ObjectMeta))
 
-	// SDKv2's Read never sets wait_for_service_account_token, so an import (here, or SDKv2
-	// state from one) holds null. SDKv2's diff saw no change between that null and a
-	// configured false: an import whose only difference is wait_for_service_account_token =
-	// false planned nothing (TestAccKubernetesSecretV1_importBlock passes on SDKv2). A
-	// framework plan must equal a non-null configuration, so with null kept here that import
-	// would plan an update. Storing false keeps it a no-op; an omitted argument still plans
-	// the default true, as with SDKv2. Only when the import plan changes something else did
-	// SDKv2 also list null -> false (recorded); the framework does not (allowlist request).
+	// The Secret does not hold wait_for_service_account_token (it only applies to Create), so
+	// an import, or SDKv2 state from one, has null: store the schema default, as namespace_v1
+	// does for wait_for_default_service_account.
 	if state.WaitForServiceAccountToken.IsNull() {
-		state.WaitForServiceAccountToken = types.BoolValue(false)
+		state.WaitForServiceAccountToken = types.BoolValue(true)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -236,9 +228,9 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		return
 	}
 
-	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("invalid resource ID", err.Error())
+	namespace, name, diags := parseSecretID(state.ID.ValueString())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -246,6 +238,13 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	conn, err := meta.MainClientset()
 	if err != nil {
 		resp.Diagnostics.AddError("kubernetes client error", err.Error())
+		return
+	}
+
+	// The schema validator skips values that were unknown at plan time.
+	resp.Diagnostics.Append(secretValidateBase64(plan.BinaryData, "binary_data")...)
+	resp.Diagnostics.Append(secretValidateBase64(config.BinaryDataWO, "binary_data_wo")...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -257,18 +256,16 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	})
 
 	var out *v1.Secret
-	if len(ops) == 0 && !secretWaitForTokenChanged(state, plan) {
-		// Nothing changes in the Secret (timeouts, null against {}, generate_name "" against
-		// null, or data cleared from state while a write-only revision is set): read it
-		// instead of patching.
+	if len(ops) == 0 {
+		// Nothing changes in the Secret (timeouts, wait_for_service_account_token, null against
+		// {}, generate_name "" against null, or data cleared from state while a write-only
+		// revision is set): read it instead of patching.
 		out, err = conn.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			resp.Diagnostics.AddError(err.Error(), "Failed to read the Secret.")
 			return
 		}
 	} else {
-		// A change of wait_for_service_account_token alone sends an empty PATCH ("[]"),
-		// matching SDKv2.
 		patch, err := ops.MarshalJSON()
 		if err != nil {
 			resp.Diagnostics.AddError("failed to marshal patch", fmt.Sprintf("Failed to marshal update operations: %s", err))
@@ -308,9 +305,9 @@ func (r *SecretV1) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 		return
 	}
 
-	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
-	if err != nil {
-		resp.Diagnostics.AddError("invalid resource ID", err.Error())
+	namespace, name, diags := parseSecretID(state.ID.ValueString())
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
@@ -372,17 +369,35 @@ func secretV1RevisionSet(m SecretV1Model) bool {
 	return m.DataWORevision.ValueInt64() > 0 || m.BinaryDataWORevision.ValueInt64() > 0
 }
 
+// parseSecretID splits a resource ID namespace/name. kubernetes.IdParts checks the separator but
+// allows an empty namespace or name, which no Secret has.
+func parseSecretID(id string) (string, string, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	namespace, name, err := kubernetes.IdParts(id)
+	if err != nil || namespace == "" || name == "" {
+		diags.AddError("invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", id))
+	}
+	return namespace, name, diags
+}
+
+// secretValidateBase64 reports the keys of m whose value is not base64. Values are not echoed:
+// they can be sensitive.
+func secretValidateBase64(m types.Map, attribute string) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for k, v := range secretStringMap(m) {
+		if _, err := base64.StdEncoding.DecodeString(v); err != nil {
+			diags.AddAttributeError(path.Root(attribute).AtMapKey(k), "Invalid Attribute Value",
+				fmt.Sprintf("Attribute %s[%q] must be a base64-encoded string.", attribute, k))
+		}
+	}
+	return diags
+}
+
 // secretRevisionChanged reports whether a write-only revision changed, treating null and 0
 // as equal so leftover SDKv2 0 revisions do not trigger a data patch or immutable replacement.
 func secretRevisionChanged(state, plan types.Int64) bool {
 	return state.ValueInt64() != plan.ValueInt64()
-}
-
-// secretWaitForTokenChanged is SDKv2's d.HasChange("wait_for_service_account_token"): SDKv2
-// reads a null (an SDKv2 import never sets it) as false. SDKv2 planned an update for such a
-// change and its Update always sent a PATCH, even one with no operations.
-func secretWaitForTokenChanged(state, plan SecretV1Model) bool {
-	return state.WaitForServiceAccountToken.ValueBool() != plan.WaitForServiceAccountToken.ValueBool()
 }
 
 // secretV1Identity is the resource identity of the Secret namespace/name.
@@ -450,7 +465,8 @@ func expandSecretV1(ctx context.Context, plan SecretV1Model, dataWO, binaryDataW
 //   - While a revision is above 0, data and binary_data are not refreshed from secret.Data so
 //     write-only values never leak into state. An unknown data becomes null.
 //   - binary_data is refreshed only when m already holds binary_data keys: each key takes the
-//     Secret's value, base64 encoded ("" when missing), and is removed from data.
+//     Secret's value, base64 encoded, and is removed from data; a key the Secret no longer
+//     holds is left out.
 //   - data holds every remaining key of the Secret, {} when there is none.
 //   - Null values inside data or binary_data are preserved when absent from the Secret so
 //     configs with null map elements keep an empty plan.
@@ -492,8 +508,10 @@ func flattenSecretV1(ctx context.Context, secret *v1.Secret, m *SecretV1Model, i
 				binary[k] = v
 				continue
 			}
-			binary[k] = types.StringValue(base64.StdEncoding.EncodeToString(secret.Data[k]))
-			delete(data, k)
+			if raw, ok := secret.Data[k]; ok {
+				binary[k] = types.StringValue(base64.StdEncoding.EncodeToString(raw))
+				delete(data, k)
+			}
 		}
 		m.BinaryData = types.MapValueMust(types.StringType, binary)
 	}
@@ -526,7 +544,7 @@ type secretV1PatchInput struct {
 //
 //   - Text keys: data_wo from the configuration while data_wo_revision is set, otherwise the
 //     planned data (the prior data when data is planned unknown because a key moves into
-//     binary_data; none when data_wo is being removed).
+//     binary_data; none when a write-only revision is being removed).
 //   - Binary keys: binary_data_wo from the configuration while binary_data_wo_revision is set,
 //     otherwise the planned binary_data. They are merged over the text keys.
 //
@@ -541,9 +559,11 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 
 	dataWOActive := in.Plan.DataWORevision.ValueInt64() >= 1
 	dataWORevChanged := secretRevisionChanged(in.State.DataWORevision, in.Plan.DataWORevision)
-	dataChanged := !dataWOActive && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(in.State.Data, in.Plan.Data)
-
 	binaryWOActive := in.Plan.BinaryDataWORevision.ValueInt64() >= 1
+	// While either revision is set, data is planned null and kept out of state, so a change of
+	// data there only clears state and writes nothing.
+	dataChanged := !dataWOActive && !binaryWOActive && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(in.State.Data, in.Plan.Data)
+
 	binaryWORevChanged := secretRevisionChanged(in.State.BinaryDataWORevision, in.Plan.BinaryDataWORevision)
 	binaryChanged := !binaryWOActive && !secretStringMapsEqual(in.State.BinaryData, in.Plan.BinaryData)
 
@@ -559,8 +579,11 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 		} else {
 			text := in.Plan.Data
 			if text.IsUnknown() {
+				// data is planned unknown when a stored write-only revision is removed (the
+				// text keys are cleared; data in state is stale there) or when a key moves into
+				// binary_data (the other keys are kept).
 				text = in.State.Data
-				if dataWORevChanged {
+				if secretV1RevisionSet(in.State) {
 					text = types.MapNull(types.StringType)
 				}
 			}

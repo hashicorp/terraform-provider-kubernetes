@@ -28,6 +28,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/networkingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/policyv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/resourcev1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/storagev1"
 )
@@ -47,7 +48,7 @@ type KubernetesProvider struct {
 	// testing.
 	version string
 
-	// SDKv2Meta is a function which returns provider meta struct from the SDKv2 code
+	// Resolve shared clients lazily because the mux configures its servers independently.
 	SDKv2Meta func() any
 }
 
@@ -208,7 +209,10 @@ func (p *KubernetesProvider) Schema(ctx context.Context, req provider.SchemaRequ
 
 func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
+		admissionregistrationv1.NewMutatingWebhookConfigurationV1,
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
+		admissionregistrationv1.NewValidatingAdmissionPolicyBinding,
+		admissionregistrationv1.NewValidatingWebhookConfigurationV1,
 		autoscalingv1.NewHorizontalPodAutoscalerV1,
 		autoscalingv2.NewHorizontalPodAutoscalerV2,
 		appsv1.NewDeploymentV1,
@@ -231,15 +235,20 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		rbacv1.NewRoleBindingV1,
 		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,
+		resourcev1.NewDeviceClass,
+		resourcev1.NewResourceClaim,
+		resourcev1.NewResourceClaimTemplate,
 		gatewaynetworkingv1.NewGatewayClass,
 		gatewaynetworkingv1.NewReferenceGrant,
 		gatewaynetworkingv1.NewGateway,
+		gatewaynetworkingv1.NewGRPCRoute,
 		gatewaynetworkingv1.NewListenerSet,
 		gatewaynetworkingv1.NewHTTPRoute,
 		gatewaynetworkingv1.NewTLSRoute,
 		gatewaynetworkingv1.NewBackendTLSPolicy,
 		gatewaynetworkingv1.NewTCPRoute,
 		gatewaynetworkingv1.NewUDPRoute,
+		storagev1.NewVolumeAttributesClassV1,
 		schedulingv1.NewPriorityClassV1,
 	}
 }
@@ -251,6 +260,7 @@ func (p *KubernetesProvider) DataSources(ctx context.Context) []func() datasourc
 		gatewaynetworkingv1.NewGatewayClassDataSource,
 		gatewaynetworkingv1.NewReferenceGrantDataSource,
 		gatewaynetworkingv1.NewGatewayDataSource,
+		gatewaynetworkingv1.NewGRPCRouteDataSource,
 		gatewaynetworkingv1.NewListenerSetDataSource,
 		gatewaynetworkingv1.NewHTTPRouteDataSource,
 		gatewaynetworkingv1.NewTLSRouteDataSource,

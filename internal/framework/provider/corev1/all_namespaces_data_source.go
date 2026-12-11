@@ -18,9 +18,7 @@ var (
 // AllNamespacesDataSource is the framework implementation of the
 // kubernetes_all_namespaces data source.
 type AllNamespacesDataSource struct {
-	// SDKv2Meta is a function that returns the provider meta struct initialised
-	// by the SDKv2 codebase. All migrated resources and data sources in this
-	// provider use this pattern while the mux migration is in progress.
+	// Resolve the configured Kubernetes clients when the data source is read.
 	SDKv2Meta func() any
 }
 
@@ -29,8 +27,6 @@ func NewAllNamespacesDataSource() datasource.DataSource {
 	return &AllNamespacesDataSource{}
 }
 
-// Metadata sets the type name Terraform uses to route requests to this
-// data source. Must match the key in the SDKv2 DataSourcesMap exactly.
 func (d *AllNamespacesDataSource) Metadata(
 	_ context.Context,
 	req datasource.MetadataRequest,
@@ -39,8 +35,6 @@ func (d *AllNamespacesDataSource) Metadata(
 	resp.TypeName = req.ProviderTypeName + "_all_namespaces"
 }
 
-// Configure receives the provider-level Kubernetes client function.
-// req.ProviderData is the SDKv2Meta func set in provider_configure.go.
 func (d *AllNamespacesDataSource) Configure(
 	_ context.Context,
 	req datasource.ConfigureRequest,

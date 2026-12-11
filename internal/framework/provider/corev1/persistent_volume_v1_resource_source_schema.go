@@ -8,7 +8,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 )
 
-// persistentVolumeSourceBlock mirrors SDKv2 persistentVolumeSourceSchema.
 func persistentVolumeSourceBlock() schema.ListNestedBlock {
 	return pvBlock("The specification of a persistent volume.", true, 1, schema.NestedBlockObject{
 		Blocks: map[string]schema.Block{

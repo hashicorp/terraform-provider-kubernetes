@@ -6678,9 +6678,8 @@ func serviceCLIPlanContainsUnknown(value any) bool {
 	return false
 }
 
-// This exception is only for explicitly configured empty collections. SDKv2
-// reads them as null; Framework must honor the configured {} or []. It permits
-// no other known value change and the API's migration write guard remains on.
+// Only explicitly configured empty collections may change from stored null to {} or []. No
+// other known value may change, and the upgrade must not write to the API.
 type serviceCLIEmptyCollectionNormalization struct {
 	allowedPaths []string
 }
@@ -8378,4 +8377,39 @@ func TestServiceMetadataUpdateKeepsAllocations(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An empty load_balancer_ip means that no address is requested (#2791).
+func TestAccKubernetesServiceV1_emptyLoadBalancerIP(t *testing.T) {
+	var conf coreapi.Service
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	resourceName := "kubernetes_service_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: serviceAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesServiceV1Destroy,
+		Steps: []resource.TestStep{{
+			Config: fmt.Sprintf(`resource "kubernetes_service_v1" "test" {
+  metadata {
+    name = %q
+  }
+  wait_for_load_balancer = false
+  spec {
+    type             = "LoadBalancer"
+    load_balancer_ip = ""
+    selector         = { app = "test" }
+    port {
+      port = 80
+    }
+  }
+}
+`, name),
+			ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			Check: resource.ComposeAggregateTestCheckFunc(
+				testAccCheckKubernetesServiceV1Exists(resourceName, &conf),
+				resource.TestCheckResourceAttr(resourceName, "spec.0.load_balancer_ip", ""),
+			),
+		}},
+	})
 }

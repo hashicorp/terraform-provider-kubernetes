@@ -21,7 +21,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
-// sdkv2State is kubernetes_horizontal_pod_autoscaler_v2 state as written by provider 3.5.0.
+// This fixture represents state written by provider 3.5.0.
 const sdkv2State = `{
   "id": "default/test",
   "metadata": [{

@@ -318,10 +318,8 @@ func Provider() *schema.Provider {
 			"kubernetes_priority_class": resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
 
 			// admission control
-			"kubernetes_validating_webhook_configuration":    resourceKubernetesValidatingWebhookConfigurationV1Beta1("Deprecated; use kubernetes_validating_webhook_configuration_v1."),
-			"kubernetes_validating_webhook_configuration_v1": resourceKubernetesValidatingWebhookConfigurationV1(""),
-			"kubernetes_mutating_webhook_configuration":      resourceKubernetesMutatingWebhookConfiguration(),
-			"kubernetes_mutating_webhook_configuration_v1":   resourceKubernetesMutatingWebhookConfigurationV1(),
+			"kubernetes_validating_webhook_configuration": resourceKubernetesValidatingWebhookConfigurationV1Beta1("Deprecated; use kubernetes_validating_webhook_configuration_v1."),
+			"kubernetes_mutating_webhook_configuration":   resourceKubernetesMutatingWebhookConfiguration(),
 
 			// storage (kubernetes_storage_class_v1 is now handled by the Plugin Framework resource)
 			"kubernetes_storage_class": resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),

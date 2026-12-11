@@ -96,6 +96,7 @@ func (r *GatewayClassResource) Read(ctx context.Context, req resource.ReadReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, identity(state.ID.ValueString()))...)
 	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -138,7 +139,6 @@ func (r *GatewayClassResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, identity(object.Name))...)
 }
 
 // metadataChanges builds the labels or annotations object of a JSON merge

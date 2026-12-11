@@ -18,8 +18,8 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// expandSpec sends only what is known and set. Unlike SDKv2, an unset behavior, select
-// policy or stabilization window is omitted so that Kubernetes applies its defaults.
+// expandSpec omits unset behavior, selection policies and stabilization windows so Kubernetes
+// can apply its defaults.
 func expandSpec(ctx context.Context, in specModel) (autoscalingv2api.HorizontalPodAutoscalerSpec, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	spec := autoscalingv2api.HorizontalPodAutoscalerSpec{

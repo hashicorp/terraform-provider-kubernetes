@@ -7,11 +7,11 @@ description: |-
 
 # Upgrading to v4.0.0 of the Kubernetes provider
 
-Version 4.0.0 migrates 14 managed resources to the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) and removes `kubernetes_horizontal_pod_autoscaler_v2beta2`.
+Version 4.0.0 migrates 16 managed resources to the [Terraform Plugin Framework](https://developer.hashicorp.com/terraform/plugin/framework) and removes `kubernetes_horizontal_pod_autoscaler_v2beta2`.
 
 ## Who is affected
 
-**Back up every workspace whose state contains any resource in the table below**, even if its configuration needs no edits. All 14 keep their resource addresses and upgrade existing state in place: no `moved` block or re-import is needed if you already use the listed type.
+**Back up every workspace whose state contains any resource in the table below**, even if its configuration needs no edits. All 16 keep their resource addresses and upgrade existing state in place: no `moved` block or re-import is needed if you already use the listed type.
 
 | Migrated resources | What to check in your configuration |
 | --- | --- |
@@ -20,7 +20,8 @@ Version 4.0.0 migrates 14 managed resources to the [Terraform Plugin Framework](
 | [`kubernetes_horizontal_pod_autoscaler_v2`](../resources/horizontal_pod_autoscaler_v2.md#upgrading-from-version-3x) | `metric` becomes a list of objects and `behavior` becomes an object. |
 | [`kubernetes_ingress_v1`](../resources/ingress_v1.md#migration-to-plugin-framework), [`kubernetes_ingress_class_v1`](../resources/ingress_class_v1.md#migration-to-plugin-framework), [`kubernetes_network_policy_v1`](../resources/network_policy_v1.md#migration-to-plugin-framework) | Review the resource-specific changes to backends, paths, parameters, and selectors. |
 | [`kubernetes_pod_disruption_budget_v1`](../resources/pod_disruption_budget_v1.md#upgrading-the-provider) | Use `selector = { ... }` and a list of objects for `match_expressions`. |
-| [`kubernetes_persistent_volume_v1`](../resources/persistent_volume_v1.md#upgrading-from-provider-3x), [`kubernetes_persistent_volume_claim_v1`](../resources/persistent_volume_claim_v1.md#upgrading-from-provider-3x) | On a PV, `claim_ref` becomes an object. PVC block syntax stays the same, but the newer state format also applies to PVCs. |
+| [`kubernetes_persistent_volume_v1`](../resources/persistent_volume_v1.md#upgrading-from-provider-3x), [`kubernetes_persistent_volume_claim_v1`](../resources/persistent_volume_claim_v1.md#upgrading-from-provider-3x) | On a PV, `claim_ref` becomes an object. PVC block syntax stays the same, but the newer state format also applies to PVCs. A new PVC with `storage_class_name = ""` gets no storage class instead of the cluster default. |
+| [`kubernetes_mutating_webhook_configuration_v1`](../resources/mutating_webhook_configuration_v1.md#upgrading-from-provider-3x), [`kubernetes_validating_webhook_configuration_v1`](../resources/validating_webhook_configuration_v1.md#upgrading-from-provider-3x) | Configuration syntax stays the same. Null entries in `labels`, `annotations` and a selector's `match_labels` are rejected. An empty `namespace_selector {}` or `object_selector {}` block is kept in state instead of being planned again after every apply. The deprecated `kubernetes_mutating_webhook_configuration` and `kubernetes_validating_webhook_configuration` types can be moved with a `moved` block. |
 
 If your configuration or state uses the removed `kubernetes_horizontal_pod_autoscaler_v2beta2` type, also back up that workspace and follow [Moving from HPA v2beta2](#moving-from-hpa-v2beta2).
 
@@ -29,7 +30,7 @@ When upgrading from 2.x, also follow the [v3 upgrade guide](v3-upgrade-guide.md)
 ## Upgrade checklist
 
 1. **Start from an empty plan.** With your current 3.x provider, run `terraform plan` and confirm that it shows no changes. Resolve any drift or pending changes first.
-2. **Back up state before upgrading.** Once 4.0 writes an instance of any of the 14 migrated types to state, provider 3.x cannot read that instance's state. To roll back, restore the pre-upgrade backup as well as the previous configuration and provider version. Pinning 3.x alone is not enough.
+2. **Back up state before upgrading.** Once 4.0 writes an instance of any of the 16 migrated types to state, provider 3.x cannot read that instance's state. To roll back, restore the pre-upgrade backup as well as the previous configuration and provider version. Pinning 3.x alone is not enough.
 3. **Update the configuration.** Follow the guidance for your resource types [above](#who-is-affected), keeping the intended values unchanged, and update the provider version constraint:
 
     ```terraform

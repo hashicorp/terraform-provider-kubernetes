@@ -63,14 +63,9 @@ func (r *PriorityClassV1) IdentitySchema(_ context.Context, _ resource.IdentityS
 	resp.IdentitySchema = common.IdentitySchema()
 }
 
-// UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity].
-//
-// No SDKv2 release declared resource identity for this type, 3.5.0 included, so every state
-// SDKv2 wrote carries identity_schema_version 0 and no identity. Terraform asks for an
-// upgrade whenever the stored version differs from the declared one, even when nothing is
-// stored. SDKv2 answers that generically in its gRPC server; the framework requires each
-// resource to supply it. common.UpgradeIdentity returns an all-null identity, which Read
-// then fills in.
+// UpgradeIdentity implements [resource.ResourceWithUpgradeIdentity] for version-0 state.
+// PriorityClass state through 3.5.0 has no identity data; return an all-null identity for Read
+// to populate.
 func (r *PriorityClassV1) UpgradeIdentity(_ context.Context) map[int64]resource.IdentityUpgrader {
 	return common.UpgradeIdentity(priorityClassKind, priorityClassAPIVersion)
 }
@@ -90,12 +85,9 @@ const moveStateErrSummary = "Unable to move kubernetes_priority_class state"
 //	  to   = kubernetes_priority_class_v1.example
 //	}
 //
-// the supported route off the deprecated alias, which stays on SDKv2. Terraform allows a
-// cross-type move only when the destination provider implements this.
-//
-// The source is decoded from raw JSON into a frozen struct rather than through a
-// SourceSchema, so it does not follow this resource's schema as that changes. A future SDKv2
-// schema version needs its own struct and a SourceSchemaVersion branch, not edits to this one.
+// This moves the deprecated
+// kubernetes_priority_class type. Decode the frozen source format independently of the current
+// schema; a new source version needs its own decoder.
 func (r *PriorityClassV1) MoveState(_ context.Context) []resource.StateMover {
 	return []resource.StateMover{
 		{
@@ -153,15 +145,15 @@ func (r *PriorityClassV1) MoveState(_ context.Context) []resource.StateMover {
 					return
 				}
 
-				// SDKv2 writes "" for an unset generate_name, where the framework needs null.
-				// Left as "", a plan with -refresh=false compares "" against null and
-				// RequiresReplace recreates the priority class.
+				// Normalize an unset generate_name to null so a no-refresh plan does not
+				// replace the PriorityClass.
 				meta.GenerateName = types.StringNull()
 				if m.GenerateName != "" {
 					meta.GenerateName = types.StringValue(m.GenerateName)
 				}
 
-				// SDKv2 stores its default, so "" only appears in hand-edited state.
+				// An empty preemption policy is unexpected in source state; use the default if
+				// the state was edited by hand.
 				preemptionPolicy := prior.PreemptionPolicy
 				if preemptionPolicy == "" {
 					preemptionPolicy = string(v1.PreemptLowerPriority)
@@ -181,9 +173,8 @@ func (r *PriorityClassV1) MoveState(_ context.Context) []resource.StateMover {
 					return
 				}
 
-				// Build the identity rather than decoding req.SourceIdentity: the SDKv2 alias
-				// never had one, api_version and kind are constants, and the name is in the
-				// state just moved.
+				// The deprecated alias has no identity. Use the moved name with the fixed kind
+				// and API version.
 				resp.Diagnostics.Append(resp.TargetIdentity.Set(ctx, priorityClassIdentity(m.Name))...)
 			},
 		},

@@ -90,6 +90,7 @@ func (r *GatewayResource) Read(ctx context.Context, req resource.ReadRequest, re
 		resp.Diagnostics.AddError("Invalid Gateway state", err.Error())
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, gatewayIdentity(namespace, name))...)
 	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -133,7 +134,6 @@ func (r *GatewayResource) Read(ctx context.Context, req resource.ReadRequest, re
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, gatewayIdentity(namespace, name))...)
 }
 
 // gatewaySpecPatch is shared by Gateway and HTTPRoute so removed nested fields

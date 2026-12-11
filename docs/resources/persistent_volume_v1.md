@@ -54,6 +54,7 @@ Optional:
 - `persistent_volume_reclaim_policy` (String) What happens to a persistent volume when released from its claim. Valid options are Retain (default) and Recycle. Recycling must be supported by the volume plugin underlying this persistent volume. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#reclaiming
 - `persistent_volume_source` (Block List) The specification of a persistent volume. Exactly 1 item(s) are allowed. (see [below for nested schema](#nestedblock--spec--persistent_volume_source))
 - `storage_class_name` (String) A description of the persistent volume's class. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes/#class
+- `volume_attributes_class_name` (String) Name of the VolumeAttributesClass this volume belongs to. Requires Kubernetes 1.34 or later, or the VolumeAttributesClass feature gate on Kubernetes 1.29 to 1.33.
 - `volume_mode` (String) Defines if a volume is intended to be used with a formatted filesystem. or to remain in raw block state.
 
 <a id="nestedatt--spec--claim_ref"></a>
@@ -616,3 +617,5 @@ Persistent Volume can be imported using its name, e.g.
 ```
 $ terraform import kubernetes_persistent_volume_v1.example terraform-example
 ```
+
+Identity import requires Terraform 1.12 or later. Use `api_version = "v1"`, `kind = "PersistentVolume"`, and the volume's `name`.

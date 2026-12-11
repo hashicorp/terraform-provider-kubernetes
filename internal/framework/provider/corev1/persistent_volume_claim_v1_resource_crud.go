@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -21,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	k8sclient "k8s.io/client-go/kubernetes"
+	"k8s.io/utils/ptr"
 )
 
 const (
@@ -43,9 +45,9 @@ func (r *PersistentVolumeClaimV1) Create(ctx context.Context, req resource.Creat
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	spec, err := kubernetes.ExpandPersistentVolumeClaimSpec(persistentVolumeClaimSpecAdapter().ToSDKv2(plan.Spec))
-	if err != nil {
-		resp.Diagnostics.AddError("Invalid persistent volume claim", err.Error())
+	spec, diags := expandNewClaimSpec(ctx, req.Config, plan.Spec)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	claims := conn.CoreV1().PersistentVolumeClaims(metadata.Namespace)
@@ -54,8 +56,12 @@ func (r *PersistentVolumeClaimV1) Create(ctx context.Context, req resource.Creat
 		resp.Diagnostics.AddError("Error creating persistent volume claim", err.Error())
 		return
 	}
+	if err := claimSpecDropped(spec, &claim.Spec); err != nil {
+		resp.Diagnostics.AddError("Error creating persistent volume claim", err.Error())
+	}
 	// Record the claim before waiting, so a failed wait leaves it in state.
 	resp.Diagnostics.Append(persistentVolumeClaimWriteResult(ctx, &resp.State, req.Plan, plan, claim)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeClaimIdentity(claim.Namespace, claim.Name))...)
 	if resp.Diagnostics.HasError() || !plan.WaitUntilBound.ValueBool() {
 		return
 	}
@@ -79,6 +85,24 @@ func (r *PersistentVolumeClaimV1) Create(ctx context.Context, req resource.Creat
 		return
 	}
 	resp.Diagnostics.Append(persistentVolumeClaimWriteResult(ctx, &resp.State, req.Plan, plan, bound.(*corev1.PersistentVolumeClaim))...)
+}
+
+// expandNewClaimSpec expands the spec of a claim being created. A configured
+// storage_class_name = "" is sent, so that the claim gets no class, as with
+// kubectl; on an existing claim "" keeps the stored class, as in 3.x.
+func expandNewClaimSpec(ctx context.Context, config tfsdk.Config, value types.List) (*corev1.PersistentVolumeClaimSpec, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	spec, err := kubernetes.ExpandPersistentVolumeClaimSpec(persistentVolumeClaimSpecAdapter().ToSDKv2(value))
+	if err != nil {
+		diags.AddAttributeError(path.Root("spec"), "Invalid persistent volume claim", err.Error())
+		return nil, diags
+	}
+	var storageClass types.String
+	diags.Append(config.GetAttribute(ctx, path.Root("spec").AtListIndex(0).AtName("storage_class_name"), &storageClass)...)
+	if !storageClass.IsNull() && !storageClass.IsUnknown() && storageClass.ValueString() == "" {
+		spec.StorageClassName = ptr.To("")
+	}
+	return spec, diags
 }
 
 // persistentVolumeClaimWarnings returns the latest warning events of the
@@ -114,6 +138,7 @@ func (r *PersistentVolumeClaimV1) Read(ctx context.Context, req resource.ReadReq
 	}
 	claim, err := conn.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		resp.Diagnostics.Append(setMissingIdentity(ctx, resp.Identity, persistentVolumeClaimIdentity(namespace, name))...)
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -131,6 +156,7 @@ func (r *PersistentVolumeClaimV1) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeClaimIdentity(claim.Namespace, claim.Name))...)
 }
 
 func (r *PersistentVolumeClaimV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -159,11 +185,12 @@ func (r *PersistentVolumeClaimV1) Update(ctx context.Context, req resource.Updat
 		resp.Diagnostics.AddError("Error updating persistent volume claim", err.Error())
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeClaimIdentity(namespace, name))...)
 	resp.Diagnostics.Append(persistentVolumeClaimWriteResult(ctx, &resp.State, req.Plan, plan, claim)...)
 }
 
-// updatePersistentVolumeClaim patches the metadata and the requests, the only
-// part of the spec Kubernetes lets change.
+// updatePersistentVolumeClaim patches the metadata, the requests and the
+// volume attributes class, the only parts of the spec Kubernetes lets change.
 func updatePersistentVolumeClaim(ctx context.Context, conn *k8sclient.Clientset, namespace, name string, state, plan PersistentVolumeClaimV1Model) (*corev1.PersistentVolumeClaim, error) {
 	adapter := persistentVolumeClaimSpecAdapter()
 	prior, err := kubernetes.ExpandPersistentVolumeClaimSpec(adapter.ToSDKv2(state.Spec))
@@ -183,6 +210,9 @@ func updatePersistentVolumeClaim(ctx context.Context, conn *k8sclient.Clientset,
 	if !apiequality.Semantic.DeepEqual(prior.Resources.Requests, planned.Resources.Requests) {
 		ops = append(ops, &kubernetes.ReplaceOperation{Path: "/spec/resources/requests", Value: planned.Resources.Requests})
 	}
+	if planned.VolumeAttributesClassName != nil && !apiequality.Semantic.DeepEqual(prior.VolumeAttributesClassName, planned.VolumeAttributesClassName) {
+		ops = append(ops, &kubernetes.AddOperation{Path: "/spec/volumeAttributesClassName", Value: *planned.VolumeAttributesClassName})
+	}
 	if len(ops) == 0 {
 		return claim, nil
 	}
@@ -190,7 +220,11 @@ func updatePersistentVolumeClaim(ctx context.Context, conn *k8sclient.Clientset,
 	if err != nil {
 		return nil, err
 	}
-	return claims.Patch(ctx, name, k8stypes.JSONPatchType, data, metav1.PatchOptions{})
+	claim, err = claims.Patch(ctx, name, k8stypes.JSONPatchType, data, metav1.PatchOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return claim, attributesClassDropped(planned.VolumeAttributesClassName, claim.Spec.VolumeAttributesClassName, claimObject)
 }
 
 func (r *PersistentVolumeClaimV1) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {

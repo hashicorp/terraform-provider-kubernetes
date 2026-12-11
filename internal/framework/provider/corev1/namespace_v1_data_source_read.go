@@ -45,16 +45,13 @@ func (d *NamespaceV1DataSource) Read(
 
 	name := model.Metadata[0].Name.ValueString()
 
-	//  Set the synthetic ID now — before the API call — so that if the namespace
-	//  is not found (404) we still persist the requested name as the ID.
-	//  This matches the SDKv2 behaviour.
+	// Set the ID before the lookup so a 404 retains the requested name.
 	model.ID = types.StringValue(name)
 
 	ns, err := conn.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			// Namespace does not exist. Return without an error and record the same state
-			// as SDKv2: configured values kept, unset metadata as zero values ({}, "", 0),
+			// On a 404 keep configured metadata, use zero values for unset fields and leave
 			// spec null. Existence checks such as metadata[0].uid != "" depend on this.
 			model.Metadata[0] = common.NormalizeNotFoundMetadata(model.Metadata[0])
 			resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
@@ -74,8 +71,6 @@ func (d *NamespaceV1DataSource) Read(
 	}
 	model.Metadata = []common.MetadataBase{metadata}
 
-	// Populate the spec attribute — equivalent to flattenNamespaceV1Spec in SDKv2.
-	// spec is a ListNestedAttribute so we build a types.List of object values.
 	if len(ns.Spec.Finalizers) > 0 {
 		finVals := make([]attr.Value, len(ns.Spec.Finalizers))
 		for i, f := range ns.Spec.Finalizers {

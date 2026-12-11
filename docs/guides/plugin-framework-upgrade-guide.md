@@ -52,6 +52,8 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_cron_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_persistent_volume_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
 | Resource | `kubernetes_persistent_volume_claim_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
+| Resource | `kubernetes_mutating_webhook_configuration_v1` | v4.0.0 | [Resource page](../resources/mutating_webhook_configuration_v1.md#upgrading-from-provider-3x) |
+| Resource | `kubernetes_validating_webhook_configuration_v1` | v4.0.0 | [Resource page](../resources/validating_webhook_configuration_v1.md#upgrading-from-provider-3x) |
 | Resource | `kubernetes_horizontal_pod_autoscaler_v1` | v4.0.0 | [HorizontalPodAutoscaler v1 resource](#resource-kubernetes_horizontal_pod_autoscaler_v1) |
 
 ## Resource: kubernetes_namespace_v1

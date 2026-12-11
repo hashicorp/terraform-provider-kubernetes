@@ -13,20 +13,9 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
-// Schema translates the SDKv2 schema defined in
-// dataSourceKubernetesNamespaceV1 (data_source_kubernetes_namespace_v1.go)
-// into the plugin framework equivalent.
-//
-// Key translation decisions:
-//   - metadata uses ListNestedBlock (not SingleNestedAttribute) to preserve the
-//     SDKv2 state path metadata[0].* — required for state compatibility.
-//   - metadata.name is Required; all other metadata fields are Computed so the
-//     API fills them in, but annotations and labels are also Optional to preserve
-//     the SDKv2 contract (users were allowed to set them in config).
-//   - spec uses ListNestedAttribute (not ListNestedBlock) with Computed:true so
-//     that Terraform can plan the collection as unknown on a deferred read and
-//     avoid a "Provider produced inconsistent final plan" error when name is
-//     unknown at plan time.
+// Schema keeps metadata addressable as metadata[0]. Labels and annotations are configurable as
+// well as computed. The spec list is a computed attribute so its value can remain unknown when
+// the lookup is deferred.
 func (d *NamespaceV1DataSource) Schema(
 	_ context.Context,
 	_ datasource.SchemaRequest,
@@ -38,11 +27,8 @@ func (d *NamespaceV1DataSource) Schema(
 			"id": schema.StringAttribute{
 				Computed: true,
 			},
-			// spec is a ListNestedAttribute (not a Block) so that Terraform can plan it
-			// as unknown when the data source has unknown inputs and the read is deferred
-			// to apply time. A ListNestedBlock would be planned as a known empty list,
-			// causing an "inconsistent final plan" error when Read populates finalizers.
-			// This mirrors the SDKv2 schema where spec is a Computed TypeList.
+			// A deferred data source read must leave spec unknown. A nested block would plan a
+			// known empty list and conflict with finalizers returned at apply.
 			"spec": schema.ListNestedAttribute{
 				Description: "Spec defines the behavior of the Namespace.",
 				Computed:    true,
@@ -58,10 +44,7 @@ func (d *NamespaceV1DataSource) Schema(
 			},
 		},
 		Blocks: map[string]schema.Block{
-			// Namespace is cluster-scoped. common reproduces SDKv2's
-			// metadataSchema("namespace", false) attribute for attribute, including the
-			// Optional/Computed flags and descriptions, so state paths and generated docs
-			// are unchanged.
+			// Namespace is cluster-scoped; there is no namespace attribute in its metadata.
 			"metadata": common.DataSourceMetadataSchema("namespace"),
 		},
 	}

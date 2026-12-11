@@ -11,14 +11,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// Schema translates the SDKv2 schema defined in
-// dataSourceKubernetesAllNamespaces (data_source_kubernetes_all_namespaces.go)
-// into the plugin framework equivalent.
-//
-// SDKv2 → framework attribute mapping:
-//
-//	"namespaces" TypeList/Computed/Elem TypeString → schema.ListAttribute{ElementType: types.StringType, Computed: true}
-//	implicit id (d.SetId)               → schema.StringAttribute{Computed: true} — must be declared explicitly in framework
+// Schema exposes the namespace names and their computed fingerprint.
 func (d *AllNamespacesDataSource) Schema(
 	_ context.Context,
 	_ datasource.SchemaRequest,

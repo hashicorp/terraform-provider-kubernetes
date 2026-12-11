@@ -296,7 +296,7 @@ func specPatchOps(ctx context.Context, state, plan specModel) (kubernetes.PatchO
 	return ops, diags
 }
 
-// scaleTargetRefEqual treats a null and an empty api_version alike, as SDKv2 did.
+// scaleTargetRefEqual treats null and an empty api_version as equivalent.
 func scaleTargetRefEqual(a, b scaleTargetRef) bool {
 	return a.APIVersion.ValueString() == b.APIVersion.ValueString() &&
 		a.Kind.Equal(b.Kind) && a.Name.Equal(b.Name)

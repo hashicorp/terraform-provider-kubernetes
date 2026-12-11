@@ -35,9 +35,9 @@ func jobPodSpec(job bool) *podspec.Built {
 	return podspec.For(podspec.CronJob())
 }
 
-// jobSpecBlock is the JobSpec of a Job or of a CronJob's job template. Omitted
-// scalars plan SDKv2's zero values, so state written by SDKv2 plans no change.
-// The Job-level fields SDKv2 declared ForceNew replace a CronJob too.
+// jobSpecBlock describes a Job or a CronJob's job template. Omitted scalars with zero defaults
+// retain those values in state. Fields marked for replacement on a Job also replace its CronJob
+// owner.
 func jobSpecBlock(job bool) schema.ListNestedBlock {
 	policy := podFailurePolicyBlock()
 	if job {
@@ -65,9 +65,10 @@ func jobSpecBlock(job bool) schema.ListNestedBlock {
 					Validators: []validator.Int64{int64validator.AtLeast(1)},
 				},
 				"backoff_limit": schema.Int64Attribute{
-					Description: "Number of retries before the job is marked failed. Defaults to 6.",
+					Description: "Number of retries before the job is marked failed. Defaults to 6, or to 2147483647 when an Indexed job sets backoff_limit_per_index above zero, as in Kubernetes.",
 					Optional:    true, Computed: true, Default: int64default.StaticInt64(6),
-					Validators: []validator.Int64{int64validator.AtLeast(0)},
+					Validators:    []validator.Int64{int64validator.AtLeast(0)},
+					PlanModifiers: []planmodifier.Int64{backoffLimitPerIndexDefault{}},
 				},
 				"backoff_limit_per_index": schema.Int64Attribute{
 					Description: "Maximum retries per index in an Indexed job. Applies only when completion_mode is Indexed, where omission sends zero. Changes require replacement.",
@@ -198,9 +199,9 @@ func podFailurePolicyBlock() schema.ListNestedBlock {
 	}
 }
 
-// templateMetadataBlock adapts object metadata to a pod or job template, as
-// for the apps/v1 workloads. SDKv2 declared its name, generate_name and
-// namespace ForceNew; the server never sets its other fields.
+// templateMetadataBlock adapts object metadata to a pod or job template. Changes to name,
+// generate_name or namespace require replacement; the server does not populate the template's
+// revision or UID.
 func templateMetadataBlock(block schema.ListNestedBlock) schema.ListNestedBlock {
 	block = common.WithEmptyMetadataCompatibility(block)
 	attributes := block.NestedObject.Attributes

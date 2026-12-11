@@ -17,9 +17,8 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
-// The Framework schemas keep the arguments of the SDKv2 schemas, which the
-// deprecated resources still serve: names, required arguments, defaults and
-// descriptions. claim_ref is an object instead of a block.
+// Compare names, required arguments, defaults and descriptions with the deprecated resource
+// schemas. The versioned PV uses an object rather than a block for claim_ref.
 func TestPersistentVolumeSchemasMatchSDKv2(t *testing.T) {
 	sdk := kubernetes.Provider().ResourcesMap
 	for deprecated, migrated := range map[string]fwresource.Resource{
@@ -44,10 +43,18 @@ func TestPersistentVolumeSchemasMatchSDKv2(t *testing.T) {
 	}
 }
 
+// frameworkOnlyFields are newer Kubernetes fields that only the Framework schemas have.
+var frameworkOnlyFields = map[string]bool{
+	"kubernetes_persistent_volume.spec.volume_attributes_class_name":       true,
+	"kubernetes_persistent_volume_claim.spec.volume_attributes_class_name": true,
+	"kubernetes_persistent_volume_claim.spec.data_source":                  true,
+	"kubernetes_persistent_volume_claim.spec.data_source_ref":              true,
+}
+
 func compareWithSDKv2(t *testing.T, at string, fields map[string]*sdkschema.Schema, attributes map[string]schema.Attribute, blocks map[string]schema.Block) {
 	t.Helper()
 	for name := range attributes {
-		if fields[name] == nil {
+		if fields[name] == nil && !frameworkOnlyFields[at+"."+name] {
 			t.Errorf("%s.%s is not in the SDKv2 schema", at, name)
 		}
 	}
@@ -83,8 +90,8 @@ func compareWithSDKv2(t *testing.T, at string, fields map[string]*sdkschema.Sche
 		if attribute.GetDescription() != field.Description {
 			t.Errorf("%s: description differs from SDKv2", at)
 		}
-		// An optional scalar holds its SDKv2 default, or the zero value SDKv2
-		// stored; one that Kubernetes fills in has none.
+		// Omitted optional scalars have a default or a zero value unless Kubernetes supplies
+		// the value.
 		want := ""
 		switch {
 		case field.Required || field.Computed:

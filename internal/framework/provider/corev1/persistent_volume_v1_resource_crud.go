@@ -53,8 +53,12 @@ func (r *PersistentVolumeV1) Create(ctx context.Context, req resource.CreateRequ
 		resp.Diagnostics.AddError("Error creating persistent volume", err.Error())
 		return
 	}
+	if err := attributesClassDropped(spec.VolumeAttributesClassName, volume.Spec.VolumeAttributesClassName, "persistent volume"); err != nil {
+		resp.Diagnostics.AddError("Error creating persistent volume", err.Error())
+	}
 	// Record the volume before waiting, so a failed wait leaves it in state.
 	resp.Diagnostics.Append(persistentVolumeWriteResult(ctx, &resp.State, req.Plan, plan, volume)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeIdentity(volume.Name))...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -89,6 +93,7 @@ func (r *PersistentVolumeV1) Read(ctx context.Context, req resource.ReadRequest,
 	}
 	volume, err := conn.CoreV1().PersistentVolumes().Get(ctx, state.ID.ValueString(), metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		resp.Diagnostics.Append(setMissingIdentity(ctx, resp.Identity, persistentVolumeIdentity(state.ID.ValueString()))...)
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -115,6 +120,7 @@ func (r *PersistentVolumeV1) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeIdentity(volume.Name))...)
 }
 
 func (r *PersistentVolumeV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -139,6 +145,7 @@ func (r *PersistentVolumeV1) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	resp.Diagnostics.Append(persistentVolumeWriteResult(ctx, &resp.State, req.Plan, plan, volume)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, persistentVolumeIdentity(volume.Name))...)
 }
 
 func updatePersistentVolume(ctx context.Context, conn *k8sclient.Clientset, state, plan PersistentVolumeV1Model) (*corev1.PersistentVolume, error) {
@@ -167,7 +174,11 @@ func updatePersistentVolume(ctx context.Context, conn *k8sclient.Clientset, stat
 	if err != nil {
 		return nil, err
 	}
-	return volumes.Patch(ctx, name, k8stypes.JSONPatchType, data, metav1.PatchOptions{})
+	volume, err = volumes.Patch(ctx, name, k8stypes.JSONPatchType, data, metav1.PatchOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return volume, attributesClassDropped(planned.VolumeAttributesClassName, volume.Spec.VolumeAttributesClassName, "persistent volume")
 }
 
 // persistentVolumeSpecPatch changes the fields the plan changes. The volume
@@ -186,6 +197,7 @@ func persistentVolumeSpecPatch(prior, planned, live *corev1.PersistentVolumeSpec
 	set(prior.PersistentVolumeReclaimPolicy != planned.PersistentVolumeReclaimPolicy, "persistentVolumeReclaimPolicy", planned.PersistentVolumeReclaimPolicy)
 	set(prior.StorageClassName != planned.StorageClassName, "storageClassName", planned.StorageClassName)
 	set(different(prior.MountOptions, planned.MountOptions), "mountOptions", planned.MountOptions)
+	set(planned.VolumeAttributesClassName != nil && different(prior.VolumeAttributesClassName, planned.VolumeAttributesClassName), "volumeAttributesClassName", planned.VolumeAttributesClassName)
 	// Kubernetes cannot remove node affinity, and an omitted claim reference
 	// keeps the one in place: both are only ever set. A node affinity the
 	// volume already has is not sent again, since Kubernetes rejects any

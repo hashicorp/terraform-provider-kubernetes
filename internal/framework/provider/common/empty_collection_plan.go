@@ -12,9 +12,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-// WithEmptyMetadataCompatibility makes omitted annotations and labels keep a
-// prior empty map, as SDKv2 state did; nonempty values are still removed.
-// Resources using it also run NoOpPlan.
+// WithEmptyMetadataCompatibility retains a stored empty map when labels or annotations are
+// omitted. Omitting a previously nonempty map still removes it. Use with NoOpPlan.
 func WithEmptyMetadataCompatibility(block schema.ListNestedBlock) schema.ListNestedBlock {
 	for _, name := range []string{"annotations", "labels"} {
 		attribute := block.NestedObject.Attributes[name].(schema.MapAttribute)
@@ -85,8 +84,8 @@ func (EmptySetCompatibility) PlanModifySet(_ context.Context, req planmodifier.S
 	}
 }
 
-// EmptyStringKeepsState treats "" on an API-defaulted string as unset, as
-// SDKv2 did: it keeps the value in state instead of planning a change to "".
+// EmptyStringKeepsState treats "" on an API-defaulted string as unset, retaining the value in
+// state.
 type EmptyStringKeepsState struct{}
 
 func (EmptyStringKeepsState) Description(context.Context) string {

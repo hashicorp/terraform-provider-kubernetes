@@ -77,6 +77,53 @@ func TestAccValidatingAdmissionPolicy_update(t *testing.T) {
 	})
 }
 
+func TestAccValidatingAdmissionPolicy_withoutAuditAnnotations(t *testing.T) {
+	name := "test-policy-no-audit"
+
+	resource.ParallelTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "kubernetes_validating_admission_policy_v1" "test" {
+  metadata = {
+    name = %q
+  }
+
+  spec = {
+    failure_policy = "Fail"
+
+    match_constraints = {
+      resource_rules = [{
+        api_groups   = ["apps"]
+        api_versions = ["v1"]
+        operations   = ["CREATE", "UPDATE"]
+        resources    = ["deployments"]
+      }]
+    }
+
+    validations = [{
+      expression         = "object.spec.replicas <= 5"
+      message_expression = "'replicas: ' + string(object.spec.replicas)"
+    }]
+  }
+}
+`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr("kubernetes_validating_admission_policy_v1.test", "spec.audit_annotations.#"),
+					resource.TestCheckNoResourceAttr("kubernetes_validating_admission_policy_v1.test", "spec.validations.0.message"),
+				),
+			},
+			{
+				ResourceName:            "kubernetes_validating_admission_policy_v1.test",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"timeouts", "metadata.resource_version", "spec.match_constraints.match_policy"},
+			},
+		},
+	})
+}
+
 func testValidatingAdmissionPolicyConfig_basic(name string) string {
 	return fmt.Sprintf(`
 resource "kubernetes_validating_admission_policy_v1" "test" {

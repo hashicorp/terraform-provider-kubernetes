@@ -58,7 +58,7 @@ Required:
 Optional:
 
 - `active_deadline_seconds` (Number) Maximum time in seconds the job may be active. Zero means no deadline.
-- `backoff_limit` (Number) Number of retries before the job is marked failed. Defaults to 6.
+- `backoff_limit` (Number) Number of retries before the job is marked failed. Defaults to 6, or to 2147483647 when backoff_limit_per_index is greater than zero, as in Kubernetes.
 - `backoff_limit_per_index` (Number) Maximum retries per index in an Indexed job. Applies only when completion_mode is Indexed, where omission sends zero. Changes require replacement.
 - `completion_mode` (String) Whether pod completions are tracked as `NonIndexed` (the Kubernetes default) or `Indexed`. Changes require replacement.
 - `completions` (Number) Desired number of successfully finished pods. Defaults to 1. Changes require replacement.
@@ -120,18 +120,19 @@ Optional:
 - `host_users` (Boolean) Use the host's user namespace. Kubernetes treats omission as true. Setting false requires Linux, a compatible container runtime and the UserNamespacesSupport feature gate.
 - `hostname` (String) Specifies the hostname of the Pod If not specified, the pod's hostname will be set to a system-defined value.
 - `hostname_override` (String) Hostname the Pod sees, taking precedence over hostname and subdomain without changing the Pod's DNS records. Must be a DNS subdomain of at most 64 characters. Cannot be set with host_network = true or set_hostname_as_fqdn = true. Requires Kubernetes 1.35 or later, or the HostnameOverride feature gate on Kubernetes 1.34.
-- `image_pull_secrets` (Attributes List) ImagePullSecrets is an optional list of references to secrets in the same namespace to use for pulling any of the images used by this PodSpec. If specified, these secrets will be passed to individual puller implementations for them to use. For example, in the case of docker, only DockerConfig type secrets are honored. More info: https://kubernetes.io/docs/concepts/containers/images/#specifying-imagepullsecrets-on-a-pod List of reference objects. Omit or use null to retain API-populated references. When configured, supply at least one reference; an empty list is not omission. (see [below for nested schema](#nestedatt--spec--template--spec--image_pull_secrets))
+- `image_pull_secrets` (Attributes List) ImagePullSecrets is an optional list of references to secrets in the same namespace to use for pulling any of the images used by this PodSpec. If specified, these secrets will be passed to individual puller implementations for them to use. For example, in the case of docker, only DockerConfig type secrets are honored. More info: https://kubernetes.io/docs/concepts/containers/images/#specifying-imagepullsecrets-on-a-pod List of reference objects. Omit or use null to retain API-populated references. Use [] to remove them. (see [below for nested schema](#nestedatt--spec--template--spec--image_pull_secrets))
 - `init_container` (Block List) List of init containers belonging to the pod. Init containers always run to completion and each must complete successfully before the next is started. More info: https://kubernetes.io/docs/concepts/workloads/pods/init-containers/ (see [below for nested schema](#nestedblock--spec--template--spec--init_container))
 - `node_name` (String) NodeName is a request to schedule this pod onto a specific node. If it is non-empty, the scheduler simply schedules this pod onto that node, assuming that it fits resource requirements.
 - `node_selector` (Map of String) NodeSelector is a selector which must be true for the pod to fit on a node. Selector which must match a node's labels for the pod to be scheduled on that node. More info: https://kubernetes.io/docs/concepts/configuration/assign-pod-node/.
 - `os` (Block List, Max: 1) Specifies the OS of the containers in the pod. At most 1 item(s) are allowed. (see [below for nested schema](#nestedblock--spec--template--spec--os))
 - `priority_class_name` (String) If specified, indicates the pod's priority. "system-node-critical" and "system-cluster-critical" are two special keywords which indicate the highest priorities with the former being the highest priority. Any other name must be defined by creating a PriorityClass object with that name. If not specified, the pod priority will be default or zero if there is no default.
-- `readiness_gate` (Attributes List) If specified, all readiness gates will be evaluated for pod readiness. A pod is ready when all its containers are ready AND all conditions specified in the readiness gates have status equal to "True" More info: https://git.k8s.io/enhancements/keps/sig-network/0007-pod-ready%2B%2B.md List of reference objects. Omit or use null to retain API-populated references. When configured, supply at least one reference; an empty list is not omission. (see [below for nested schema](#nestedatt--spec--template--spec--readiness_gate))
+- `readiness_gate` (Attributes List) If specified, all readiness gates will be evaluated for pod readiness. A pod is ready when all its containers are ready AND all conditions specified in the readiness gates have status equal to "True" More info: https://git.k8s.io/enhancements/keps/sig-network/0007-pod-ready%2B%2B.md List of reference objects. Omit or use null to retain API-populated references. Use [] to remove them. (see [below for nested schema](#nestedatt--spec--template--spec--readiness_gate))
 - `resource_claims` (Attributes List) ResourceClaims that must be allocated and reserved before the Pod may start. A container uses one by naming it in resources.claims. Requires Kubernetes 1.34 or later, or the DynamicResourceAllocation feature gate on Kubernetes 1.31 to 1.33. (see [below for nested schema](#nestedatt--spec--template--spec--resource_claims))
 - `resources` (Attributes) Compute resources for the Pod as a whole, shared by its containers. Kubernetes accepts only cpu, memory and hugepages-<size> here, and does not support Windows Pods. An omitted limits or requests keeps the values Kubernetes holds; use {} to clear them. Requires Kubernetes 1.34 or later, or the PodLevelResources feature gate on Kubernetes 1.32 and 1.33. (see [below for nested schema](#nestedatt--spec--template--spec--resources))
 - `restart_policy` (String) Restart policy for all containers within the pod. One of Always, OnFailure, Never. More info: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy.
 - `runtime_class_name` (String) RuntimeClassName is a feature for selecting the container runtime configuration. The container runtime configuration is used to run a Pod's containers. More info: https://kubernetes.io/docs/concepts/containers/runtime-class
 - `scheduler_name` (String) If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.
+- `scheduling_gates` (Attributes List) Gates that keep the Pod from being scheduled until something removes them. Kubernetes accepts gates only when a Pod is created and lets them be removed afterwards, so a change replaces a Pod, while gates that another client removes from it are not drift; on a workload template a change rolls out new Pods. A gated Pod stays Pending, so kubernetes_pod_v1 needs Pending in target_state. Omission leaves gates that admission adds untracked. (see [below for nested schema](#nestedatt--spec--template--spec--scheduling_gates))
 - `security_context` (Block List, Max: 1) SecurityContext holds pod-level security attributes and common container settings. Optional: Defaults to empty At most 1 item(s) are allowed. (see [below for nested schema](#nestedblock--spec--template--spec--security_context))
 - `service_account_name` (String) ServiceAccountName is the name of the ServiceAccount to use to run this pod. More info: http://releases.k8s.io/HEAD/docs/design/service_accounts.md.
 - `set_hostname_as_fqdn` (Boolean) Set the Pod hostname to its fully qualified domain name. Omission uses the short hostname. Requires Linux; the resulting hostname must fit the kernel's 64-byte limit.
@@ -1847,6 +1848,14 @@ Optional:
 
 - `limits` (Map of String) Maximum amount of each resource that the containers of the Pod may use together.
 - `requests` (Map of String) Amount of each resource reserved for the Pod. When omitted for a Pod that sets limits, Kubernetes derives the requests from the container requests or from the limits.
+
+
+<a id="nestedatt--spec--template--spec--scheduling_gates"></a>
+### Nested Schema for `spec.template.spec.scheduling_gates`
+
+Required:
+
+- `name` (String) Name of the scheduling gate, a qualified name such as example.com/gate.
 
 
 <a id="nestedblock--spec--template--spec--security_context"></a>

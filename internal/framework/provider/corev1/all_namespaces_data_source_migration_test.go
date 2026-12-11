@@ -19,7 +19,7 @@ func TestAccKubernetesDataSourceAllNamespaces_MigrateFromSDKv2(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		Steps: []resource.TestStep{
 			{
-				// Step 1: establish state with the last published SDKv2 provider.
+				// Establish state with the pinned release before upgrading.
 				ExternalProviders: map[string]resource.ExternalProvider{
 					"kubernetes": {
 						VersionConstraint: "3.2.1",

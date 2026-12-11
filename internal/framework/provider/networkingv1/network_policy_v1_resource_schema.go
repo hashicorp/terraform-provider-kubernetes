@@ -87,7 +87,7 @@ func networkPolicyOneBlock(required bool) []validator.List {
 	}
 }
 
-// SDKv2 writes zero values for omitted optional scalars, even without a Default.
+// Omitted optional scalars expose their zero values in state.
 func networkPolicyOptionalString(description string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Description: description,

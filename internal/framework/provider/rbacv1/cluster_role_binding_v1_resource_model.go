@@ -8,12 +8,8 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
-// ClusterRoleBindingModel maps the kubernetes_cluster_role_binding_v1 schema.
-//
-// metadata, role_ref and subject are modeled as slices because they are
-// represented as blocks (ListNestedBlock) in the schema, exactly mirroring the
-// SDKv2 TypeList representation. metadata and role_ref are constrained to a
-// single element by schema validators.
+// ClusterRoleBindingModel maps the metadata, role_ref and subject blocks to slices. Validation
+// requires exactly one metadata and role_ref element.
 type ClusterRoleBindingModel struct {
 	ID       types.String           `tfsdk:"id"`
 	Metadata []common.MetadataModel `tfsdk:"metadata"`
@@ -21,14 +17,9 @@ type ClusterRoleBindingModel struct {
 	Subject  []SubjectModel         `tfsdk:"subject"`
 }
 
-// sdkv2ClusterRoleBindingStateV0 is kubernetes_cluster_role_binding state as
-// SDKv2 stores it at schema version 0 (resourceKubernetesClusterRoleBindingV1).
-// It is frozen: it describes stored JSON, not this resource's schema, so
-// MoveState keeps working if the framework schema changes. A future SDKv2
-// schema version needs its own struct, not edits to this one.
-//
-// SDKv2 has no null for primitives, so an unset string is "". Maps stay Go maps
-// because SDKv2 does keep null and {} apart for them.
+// The version-0 binding state format is frozen so the mover can decode it independently of the
+// current schema. Unset strings are empty; maps distinguish null from {}. Use a separate
+// decoder for a new source version.
 type sdkv2ClusterRoleBindingStateV0 struct {
 	ID       string                              `json:"id"`
 	Metadata []sdkv2ClusterRoleBindingMetadataV0 `json:"metadata"`

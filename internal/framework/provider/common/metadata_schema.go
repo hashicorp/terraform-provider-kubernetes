@@ -20,8 +20,8 @@ import (
 
 const generateNameRequiresReplaceDescription = "Replaces the object when generate_name changes. An empty string and null both mean unset."
 
-// GenerateNameRequiresReplace treats "" and null as the same unset value, as
-// SDKv2 did, so normalising one to the other never replaces the object.
+// GenerateNameRequiresReplace treats null and "" as the same unset prefix; normalizing between
+// them must not replace the object.
 func GenerateNameRequiresReplace() planmodifier.String {
 	return stringplanmodifier.RequiresReplaceIf(
 		func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
@@ -32,20 +32,19 @@ func GenerateNameRequiresReplace() planmodifier.String {
 	)
 }
 
-// MetadataSchema mirrors SDKv2 metadataSchema for cluster-scoped objects.
-// generatableName adds generate_name and its conflict with name; match the SDKv2 flag.
-// Decode into MetadataModel when true, MetadataBase when false.
+// MetadataSchema builds cluster-scoped metadata. When generatableName is true, use
+// MetadataModel; otherwise use MetadataBase. The generated-name variant rejects configuring
+// both name and generate_name.
 func MetadataSchema(objectName string, generatableName bool) schema.ListNestedBlock {
 	return metadataBlock(objectName, metadataAttributes(objectName, generatableName, false))
 }
 
-// NamespacedMetadataSchema mirrors SDKv2 namespacedMetadataSchema, including the namespace default.
-// NamespacedMetadataModel matches the true variant; the false variant needs a model without GenerateName.
-// SDKv2 never enforced the name and generate_name conflict here, so setting both is only a warning.
+// NamespacedMetadataSchema defaults namespace to "default". Use NamespacedMetadataModel when
+// generatableName is true and a model without GenerateName otherwise. Supplying both names on a
+// namespaced object is a warning, not an error.
 func NamespacedMetadataSchema(objectName string, generatableName bool) schema.ListNestedBlock {
 	attributes := metadataAttributes(objectName, generatableName, true)
 
-	// Framework defaults require Computed. No namespace validator, matching SDKv2.
 	attributes["namespace"] = schema.StringAttribute{
 		Description: fmt.Sprintf("Namespace defines the space within which name of the %s must be unique.", objectName),
 		Optional:    true,
@@ -59,7 +58,7 @@ func NamespacedMetadataSchema(objectName string, generatableName bool) schema.Li
 	return metadataBlock(objectName, attributes)
 }
 
-// metadataAttributes shares SDKv2 metadataFields and the optional generate_name variant.
+// metadataAttributes defines the fields shared by the resource metadata schemas.
 func metadataAttributes(objectName string, generatableName, namespaced bool) map[string]schema.Attribute {
 	// ConflictsWith comes before the syntax validator so an error names the conflict
 	// rather than complaining about a value the user is about to remove.
@@ -163,33 +162,23 @@ func (generateNameIgnoredValidator) ValidateString(ctx context.Context, req vali
 			"and add %s to lifecycle ignore_changes so that the existing object is not replaced.", req.Path))
 }
 
-// metadataBlock wraps a set of metadata attributes in the list block shape SDKv2 produced.
+// metadataBlock keeps metadata addressable as metadata[0].
 func metadataBlock(objectName string, attributes map[string]schema.Attribute) schema.ListNestedBlock {
-	// Preserve SDKv2's one-element list wire shape, not a single object.
 	return schema.ListNestedBlock{
 		// tfplugindocs cannot infer required blocks from validators.
 		Description: fmt.Sprintf("Standard %s's metadata. Exactly one metadata block is required. More info: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md#metadata", objectName),
 		Validators: []validator.List{
 			listvalidator.SizeAtLeast(1),
-			listvalidator.IsRequired(),  // SDKv2 Required: true
-			listvalidator.SizeAtMost(1), // SDKv2 MaxItems: 1
+			listvalidator.IsRequired(),
+			listvalidator.SizeAtMost(1),
 		},
 		NestedObject: schema.NestedBlockObject{Attributes: attributes},
 	}
 }
 
-// MetadataSchemaRBAC returns the metadata block for an RBAC object. It reproduces
-// metadataSchemaRBAC(objectName, generatableName, namespaced) from kubernetes/schema_rbac.go,
-// which takes the ordinary metadata schema and replaces the name and generate_name
-// validators with the RBAC one.
-//
-// The override exists because RBAC names are path segments rather than DNS subdomains:
-// "system:controller:foo" is a valid ClusterRole name. Applying the DNS rule would reject
-// names Kubernetes and every released provider version accept.
-//
-// SDKv2 can override just ValidateFunc and leave ConflictsWith alone, because they are
-// separate fields. In the framework both live in Validators, so the lists are rebuilt here
-// rather than filtered — keeping the conflict pair while swapping the syntax check.
+// MetadataSchemaRBAC validates name and generate_name as Kubernetes path segments. A name such
+// as "system:controller:foo" is valid for RBAC but is not a DNS subdomain. Build the validator
+// lists together so changing the name syntax does not discard the conflict checks.
 func MetadataSchemaRBAC(objectName string, generatableName, namespaced bool) schema.ListNestedBlock {
 	block := MetadataSchema(objectName, generatableName)
 	if namespaced {

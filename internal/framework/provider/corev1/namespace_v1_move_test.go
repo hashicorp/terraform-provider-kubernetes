@@ -23,18 +23,12 @@ import (
 	k8sv1 "k8s.io/api/core/v1"
 )
 
-// MoveState tests: moving state from the deprecated kubernetes_namespace alias, which stays
-// on SDKv2, to this framework resource.
-//
-// Distinct from the migration tests next door, which upgrade state in place under the same
-// type name. There the framework decodes SDKv2 state itself; here MoveState translates it
-// field by field, so each stored shape is a separate branch to cover.
-//
-// Configs come from namespace_v1_migration_test.go so both families describe the same
-// shapes and cannot drift apart.
+// These tests move the deprecated kubernetes_namespace address to kubernetes_namespace_v1,
+// rather than upgrading an existing versioned address. Use the same configurations as the
+// upgrade tests to cover the same state shapes.
 
-// testAccNamespaceMoveStateSource rewrites a kubernetes_namespace_v1 config to the
-// deprecated alias, for the step that runs under the released SDKv2 provider.
+// testAccNamespaceMoveStateSource rewrites the versioned resource type to the deprecated alias
+// for the initial apply.
 func testAccNamespaceMoveStateSource(config string) string {
 	return strings.ReplaceAll(config, `"kubernetes_namespace_v1"`, `"kubernetes_namespace"`)
 }
@@ -51,24 +45,16 @@ moved {
 `
 }
 
-// testAccNamespaceMoveState applies a config as kubernetes_namespace under the given SDKv2
-// release, then re-plans it as kubernetes_namespace_v1 under the local build with a moved
-// block, and asserts the move plans nothing.
-//
-// Without MoveState these fail outright: Terraform moves state across resource types only
-// when the destination provider implements it. Cross-type moved needs Terraform 1.8+.
-//
-// CheckDestroy matches both type names, since a failure at step 2 leaves state under the
-// old address and would otherwise leak a namespace silently.
+// testAccNamespaceMoveState checks that moving the namespace address with unchanged
+// configuration plans no resource changes. Cross-type moves require Terraform 1.8+.
+// CheckDestroy handles both addresses in case the move step fails.
 func testAccNamespaceMoveState(t *testing.T, sdkv2Version, config string) {
 	t.Helper()
 	testAccNamespaceMoveStateWithPlanCheck(t, sdkv2Version, config, plancheck.ExpectEmptyPlan())
 }
 
-// testAccNamespaceMoveStateExpectingUpdate is testAccNamespaceMoveState for the shapes that
-// cannot move cleanly: SDKv2 stored null for a config that says `{}`, so the first plan
-// reconciles the two. An update is an acceptable one-off; a replacement would destroy the
-// namespace, which is why the action is asserted rather than just a non-empty plan.
+// testAccNamespaceMoveStateExpectingUpdate permits a one-time update when stored null differs
+// from a configured empty map. A replacement would delete the namespace.
 func testAccNamespaceMoveStateExpectingUpdate(t *testing.T, sdkv2Version, config string) {
 	t.Helper()
 	testAccNamespaceMoveStateWithPlanCheck(t, sdkv2Version, config,
@@ -112,21 +98,16 @@ func TestAccNamespace_MoveStateFromUnversioned(t *testing.T) {
 		testAccKubernetesNamespaceV1Config_basic(nsName))
 }
 
-// generate_name: metadata.name is server-assigned, and is Optional+Computed with both
-// UseStateForUnknown and RequiresReplace. If the move dropped the name or left it unknown,
-// the plan would be a replacement rather than empty, destroying the namespace. It is also
-// the only shape where SDKv2 stores a real generate_name instead of the "" it writes when
-// the field was never set.
+// A generated name is both computed and immutable. The move must retain the actual name and its
+// prefix so the namespace is not replaced.
 func TestAccNamespace_MoveStateFromUnversioned_generateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccNamespaceMoveState(t, sdkv2ProviderVersion,
 		testAccKubernetesNamespaceV1Config_generatedName(prefix))
 }
 
-// timeouts is the one attribute whose type cannot be eyeballed — SDKv2 injects it as a
-// single-nested block of strings (helper/schema/core_schema.go:328) — and MoveState rebuilds
-// it by hand. Dropping it leaves state null against a config that sets it, so the plan is
-// not empty and this fails. The other tests declare no timeouts block.
+// This is the only fixture that configures timeouts. The move must preserve the delete timeout
+// from the source state's nested object.
 func TestAccNamespace_MoveStateFromUnversioned_deleteTimeout(t *testing.T) {
 	nsName := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccNamespaceMoveState(t, sdkv2ProviderVersion,
@@ -156,9 +137,8 @@ func TestAccNamespace_MoveStateFromUnversioned_declaredInternalLabel(t *testing.
 		testAccKubernetesNamespaceV1Config_declaredInternalLabel(nsName))
 }
 
-// Every optional field declared but empty. SDKv2 stores null for `annotations = {}`, which
-// MoveState carries across as null, so the first plan updates to the `{}` the config asks
-// for. The same one-off update the in-place upgrade produces for this shape.
+// Explicit empty maps stored as null may plan one state-only update to {}, just as in an
+// in-place upgrade.
 func TestAccNamespace_MoveStateFromUnversioned_emptyValuesName(t *testing.T) {
 	nsName := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccNamespaceMoveStateExpectingUpdate(t, sdkv2ProviderVersion,

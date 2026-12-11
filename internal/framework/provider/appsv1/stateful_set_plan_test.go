@@ -18,8 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Only SDKv2's ForceNew claim-template fields replace; requests, labels and
-// annotations, which the API also refuses to change, are planned in place.
+// Requests, labels and annotations plan in-place changes even though Kubernetes may reject the
+// update.
 func TestStatefulSetVolumeClaimRequiresReplace(t *testing.T) {
 	strings := func(kv ...string) types.Map {
 		values := map[string]attr.Value{}

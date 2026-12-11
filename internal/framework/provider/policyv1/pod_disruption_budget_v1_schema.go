@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
@@ -53,6 +54,11 @@ func (r *PodDisruptionBudgetV1) Schema(_ context.Context, _ resource.SchemaReque
 					Attributes: map[string]schema.Attribute{
 						"min_available":   threshold(specDocs["minAvailable"]),
 						"max_unavailable": threshold(specDocs["maxUnavailable"]),
+						"unhealthy_pod_eviction_policy": schema.StringAttribute{
+							Description: "Whether running pods that are not yet healthy may be evicted. IfHealthyBudget allows it only while the budget is not disrupted; AlwaysAllow always allows it. Omission leaves the Kubernetes behaviour, IfHealthyBudget. Changing it replaces the pod disruption budget, as any spec change does.",
+							Optional:    true,
+							Validators:  []validator.String{stringvalidator.OneOf(string(policy.IfHealthyBudget), string(policy.AlwaysAllow))},
+						},
 
 						"selector": schema.SingleNestedAttribute{
 							Description: specDocs["selector"],

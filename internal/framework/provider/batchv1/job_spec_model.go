@@ -25,9 +25,8 @@ import (
 // The Job controller labels the pods of every Job it creates.
 var jobGeneratedLabels = []string{"batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name", "controller-uid", "job-name"}
 
-// expandJobSpec converts the single "spec" element at path at into a JobSpec,
-// with the same field semantics as SDKv2. Unknown values are left for the API
-// to set. config is passed for a write payload, see podspec.Built.ExpandSpec.
+// expandJobSpec converts the single spec block to a JobSpec. It omits unknown values and passes
+// config to the pod expander when building a write payload.
 func expandJobSpec(ctx context.Context, value types.List, job bool, config *tfsdk.Config, at path.Path) (batchapi.JobSpec, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	spec, ok := singleObject(value)

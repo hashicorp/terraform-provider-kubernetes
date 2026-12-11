@@ -79,7 +79,7 @@ Populated by the system. Read-only. More info: https://kubernetes.io/docs/concep
 				Attributes: map[string]schema.Attribute{
 					"audit_annotations": schema.ListNestedAttribute{
 						MarkdownDescription: "auditAnnotations contains CEL expressions which are used to produce audit annotations for the audit event of the API request.",
-						Required:            true,
+						Optional:            true,
 						NestedObject: schema.NestedAttributeObject{
 							Attributes: auditAnnotationsFields(),
 						},
@@ -217,7 +217,7 @@ func validationFields() map[string]schema.Attribute {
 		},
 		"message": schema.StringAttribute{
 			Description: "Message represents the message displayed when validation fails.",
-			Required:    true,
+			Optional:    true,
 		},
 		"message_expression": schema.StringAttribute{
 			Description: "Message Expression declares a CEL expression that evaluates to the validation failure message that is returned when this rule fails.",

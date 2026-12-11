@@ -110,8 +110,8 @@ func TestPersistentVolumeClaimV1LegacyState(t *testing.T) {
 	if diags := state.Get(ctx, &model); diags.HasError() {
 		t.Fatal(diags)
 	}
-	// SDKv2 stored "" for an unset generate_name and timeout, and state from
-	// before wait_until_bound existed has no value for it.
+	// Empty generate_name and timeout strings become null. State predating wait_until_bound
+	// needs its default.
 	if !model.Metadata[0].GenerateName.IsNull() {
 		t.Errorf("generate_name is %s, expected null", model.Metadata[0].GenerateName)
 	}

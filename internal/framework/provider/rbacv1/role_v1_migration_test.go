@@ -295,8 +295,8 @@ resource "kubernetes_role_v1" "test" {
   }
 }
 `, naming, scenario.metadata, scenario.resourceNames)
-			// SDKv2 wrote null for a config declaring {}, so these two reconcile on the
-			// first framework plan rather than migrating silently.
+			// Stored null and explicitly configured {} differ. Allow one in-place update on the
+			// first plan after upgrade.
 			if scenario.name == "emptyValuesName" || scenario.name == "emptyValuesGeneratedName" {
 				run(t, config, true, scenario.internalMetadata, checks...)
 				return
@@ -374,14 +374,9 @@ func TestAccRole_UpgradeFromSDKv2_nullMetadata(t *testing.T) {
 }
 
 func testAccRoleNullMetadataMigration(t *testing.T, sourceType string, targetConfig func(string) string) {
-	// SDKv2 accepted a null map value and silently dropped the key. The framework rejects
-	// it at plan, matching SDKv2's own validateLabels/validateAnnotations, which check keys
-	// but never values. So state created by SDKv2 from a config containing nulls cannot be
-	// planned until the practitioner removes those keys.
-	//
-	// That is the intended fix, not a regression: under SDKv2 the dropped key reappeared in
-	// every subsequent plan, because Update wrote the config's null into state while Read
-	// rebuilt the map from a server response that never had it. Needs a release note.
+	// The source release omitted null map entries from the API payload. A configuration that
+	// still contains one must fail validation rather than plan to restore a key that is never
+	// written.
 	t.Run(sourceType, func(t *testing.T) {
 		name := "tf-acc-test-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 		config := testAccRoleConfig_nullMetadata(name, "null")

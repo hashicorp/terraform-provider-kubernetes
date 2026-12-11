@@ -28,9 +28,9 @@ func (r *StatefulSetV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 	}
 }
 
-// statefulSetVolumeClaimRequiresReplace replaces the StatefulSet where SDKv2
-// did (claim templates added, removed or unknown; access modes or limits
-// changed) and otherwise plans claim-template edits in place with a warning.
+// statefulSetVolumeClaimRequiresReplace replaces the StatefulSet if claim templates are added,
+// removed or unknown, or their access modes or limits change. Other claim-template edits plan
+// an in-place update with a warning.
 type statefulSetVolumeClaimRequiresReplace struct{}
 
 func (statefulSetVolumeClaimRequiresReplace) Description(context.Context) string {

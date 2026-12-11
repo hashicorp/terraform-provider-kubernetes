@@ -16,32 +16,23 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-// This file contains the state-migration compatibility tests for the
-// kubernetes_cluster_role_binding_v1 resource.
-//
-// Each test provisions a ClusterRoleBinding with the last released SDKv2-based
-// provider (hashicorp/kubernetes) and then re-plans/applies the identical
-// configuration with the locally built, muxed Plugin Framework provider. An
-// empty plan on the second step proves that the SDKv2 -> Framework migration
-// does not cause a breaking change: existing state and configuration are
-// carried over in place, with no diff and no destroy/recreate.
-//
-// migratedProviderVersion is the last released version that still ships the
-// SDKv2 implementation of this resource. It is used as the "from" provider.
+// These tests create a ClusterRoleBinding with the pinned release and re-plan identical
+// configuration with the local provider. The binding must keep its UID and existing state
+// without being replaced.
 const migratedProviderVersion = "3.2.0"
 
 // clusterRoleBindingPreIdentityProviderVersion is the last release before
 // resource identity was introduced.
 const clusterRoleBindingPreIdentityProviderVersion = "2.37.1"
 
-// releasedKubernetesProvider returns the external provider map pointing at the
-// last SDKv2-based release, used for the first step of every migration test.
+// releasedKubernetesProvider selects the baseline version for the first step of migration
+// tests.
 func releasedKubernetesProvider() map[string]resource.ExternalProvider {
 	return releasedKubernetesProviderAt(migratedProviderVersion)
 }
 
-// releasedKubernetesProviderAt is releasedKubernetesProvider for a chosen SDKv2
-// release, so the same shape can be checked from before and after resource identity.
+// releasedKubernetesProviderAt selects a particular release so tests can cover state with and
+// without identity.
 func releasedKubernetesProviderAt(version string) map[string]resource.ExternalProvider {
 	return map[string]resource.ExternalProvider{
 		"kubernetes": {
@@ -51,22 +42,15 @@ func releasedKubernetesProviderAt(version string) map[string]resource.ExternalPr
 	}
 }
 
-// migrationTestCase runs a standard two-step migration test:
-//   - step 1: create with the released SDKv2 provider
-//   - step 2: same config on the local Framework provider, expecting no diff
-//
-// No extra re-apply step is needed: after every apply the test framework
-// already plans again (with and without refresh) and fails on any diff.
-//
-// extraChecks are asserted on the Framework step against the migrated state, as
-// in testAccRoleMigrationFrom. The SDKv2 step only records the UID so the
-// Framework step can prove the binding was not recreated.
+// migrationTestCase creates the binding with the baseline provider, then applies unchanged
+// configuration with the local provider. Compare UIDs to detect recreation; extraChecks inspect
+// the upgraded state.
 func migrationTestCase(t *testing.T, config string, extraChecks ...resource.TestCheckFunc) {
 	t.Helper()
 	migrationTestCaseFrom(t, migratedProviderVersion, config, extraChecks...)
 }
 
-// migrationTestCaseFrom is migrationTestCase against a chosen SDKv2 release.
+// migrationTestCaseFrom selects the release that produces the source state.
 func migrationTestCaseFrom(t *testing.T, version, config string, extraChecks ...resource.TestCheckFunc) {
 	t.Helper()
 	checkUID := testAccClusterRoleBindingCheckSameUID()
@@ -108,10 +92,8 @@ func TestAccMigrateClusterRoleBinding_basic(t *testing.T) {
 	)
 }
 
-// TestAccMigrateClusterRoleBinding_generatedName verifies that a binding
-// created via metadata.generate_name (server-assigned name) migrates without a
-// diff. This is the important computed-name case: the Framework version must
-// reproduce the exact generated name that the SDKv2 version stored.
+// A binding created with generate_name must keep its assigned name and plan no changes after
+// upgrade.
 func TestAccMigrateClusterRoleBinding_generatedName(t *testing.T) {
 	prefix := "tf-acc-test-gen:"
 
@@ -124,12 +106,9 @@ func TestAccMigrateClusterRoleBinding_generatedName(t *testing.T) {
 	)
 }
 
-// TestAccMigrateClusterRoleBinding_preIdentityAndEmptyMetadata creates a
-// binding with SDKv2 2.37.1 (before resource identity) and with the last SDKv2
-// release, with and without explicitly empty labels and annotations, then
-// switches to the Framework provider. Without metadata maps the plan must be
-// empty; with empty maps SDKv2 stored null, so one in-place update is expected.
-// The binding must keep its UID, and identity must be set.
+// Compare state from 2.37.1 (before identity) and the baseline release. Explicitly empty
+// metadata maps stored as null may update once; omitted maps must plan no change. In both cases
+// the UID must survive and identity must be populated.
 func TestAccMigrateClusterRoleBinding_preIdentityAndEmptyMetadata(t *testing.T) {
 	for _, version := range []string{clusterRoleBindingPreIdentityProviderVersion, migratedProviderVersion} {
 		for _, empty := range []bool{false, true} {
@@ -200,9 +179,8 @@ func TestAccMigrateClusterRoleBinding_multipleSubjects(t *testing.T) {
 	)
 }
 
-// TestAccMigrateClusterRoleBinding_serviceAccountSubject verifies migration of
-// a binding whose only subject is a ServiceAccount that omits api_group and
-// namespace, ensuring the computed/default handling matches SDKv2 state.
+// An unchanged ServiceAccount subject must preserve its default namespace and API group across
+// the upgrade.
 func TestAccMigrateClusterRoleBinding_serviceAccountSubject(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
@@ -246,12 +224,9 @@ func TestAccMigrateClusterRoleBinding_completeGeneratedName(t *testing.T) {
 	migrationTestCase(t, testAccKubernetesClusterRoleBindingV1Config_completeGeneratedName(prefix, "one"))
 }
 
-// TestAccMigrateClusterRoleBinding_emptyUserAPIGroup covers a User subject
-// with api_group = "", which the API server defaults to
-// rbac.authorization.k8s.io. SDKv2 treats "" as unset for this Optional+Computed
-// field and stores the API value, so it never drifts. The Framework must plan
-// the configured "", so SDKv2 state gets one in-place update (never a
-// replacement) and then stays converged.
+// Kubernetes defaults a User's empty API group to rbac.authorization.k8s.io. If the prior state
+// contains the API value but the configuration explicitly sets "", allow one in-place update
+// and require the next plan to be empty.
 func TestAccMigrateClusterRoleBinding_emptyUserAPIGroup(t *testing.T) {
 	testAccMigrateClusterRoleBinding_emptyUserAPIGroupFrom(t, migratedProviderVersion)
 }
@@ -297,9 +272,8 @@ func testAccMigrateClusterRoleBinding_emptyUserAPIGroupFrom(t *testing.T, versio
 	})
 }
 
-// TestAccMigrateClusterRoleBinding_noRefresh verifies that SDKv2-written state,
-// which stores an unset generate_name as "", is not replaced when the Framework
-// provider plans with -refresh=false, i.e. without Read normalising the value.
+// A stored empty generate_name must not trigger replacement even when -refresh=false bypasses
+// normalization in Read.
 func TestAccMigrateClusterRoleBinding_noRefresh(t *testing.T) {
 	testAccMigrateClusterRoleBinding_noRefreshFrom(t, migratedProviderVersion)
 }
@@ -353,11 +327,8 @@ func (e expectNotReplacedCheck) CheckPlan(_ context.Context, req plancheck.Check
 	resp.Error = fmt.Errorf("%s not found in plan", e.address)
 }
 
-// TestAccMigrateClusterRoleBinding_thenUpdate creates the complete binding with
-// the released SDKv2 provider, then changes its label and annotation values as
-// the first Framework apply. The update must keep the binding, plan the omitted
-// subject api_group values from the SDKv2 state rather than as unknown, and
-// store what an import reads back.
+// A metadata edit on the first apply after upgrade must keep the binding's UID, retain the
+// omitted subject API groups and yield state that matches import.
 func TestAccMigrateClusterRoleBinding_thenUpdate(t *testing.T) {
 	testAccMigrateClusterRoleBinding_thenUpdateFrom(t, migratedProviderVersion)
 }
@@ -383,7 +354,7 @@ func testAccMigrateClusterRoleBinding_thenUpdateFrom(t *testing.T, version strin
 					}, testAccClusterRoleBindingExpectOmittedAPIGroupsKnown()...),
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckClusterRoleBindingV1Complete("two"),
+					testAccCheckClusterRoleBindingV1Complete("two", "default"),
 					checkUID,
 				),
 			},
@@ -397,9 +368,7 @@ func testAccMigrateClusterRoleBinding_thenUpdateFrom(t *testing.T, version strin
 	})
 }
 
-// TestAccMigrateClusterRoleBinding_thenForceReplace verifies that changing an
-// immutable role_ref field after migration correctly forces replacement under
-// the Framework provider, matching the SDKv2 ForceNew behaviour.
+// Changing an immutable role_ref field after upgrade must replace the binding.
 func TestAccMigrateClusterRoleBinding_thenForceReplace(t *testing.T) {
 	testAccMigrateClusterRoleBinding_thenForceReplaceFrom(t, migratedProviderVersion)
 }
@@ -442,16 +411,8 @@ func testAccMigrateClusterRoleBinding_thenForceReplaceFrom(t *testing.T, version
 	})
 }
 
-// TestAccMigrateClusterRoleBinding_externalMetadataSurvivesSubjectUpdate
-// verifies that an annotation and a label written by another controller survive
-// the upgrade from SDKv2 and the first subject update after it, following
-// TestAccNamespace_UpgradeFromSDKV2_ignoredMetadataSurvivesUpdate.
-//
-// The keys match the provider-level ignore_annotations and ignore_labels
-// patterns, so Read keeps them out of state and the subject-only patch never
-// touches them. The
-// same scenario without the SDKv2 step is
-// TestAccClusterRoleBinding_externalMetadataSurvivesSubjectUpdate.
+// Labels and annotations matching the provider's ignore patterns stay out of state. Neither
+// upgrading nor the first subject-only patch may delete the controller's keys.
 func TestAccMigrateClusterRoleBinding_externalMetadataSurvivesSubjectUpdate(t *testing.T) {
 	testAccMigrateClusterRoleBinding_externalMetadataSurvivesSubjectUpdateFrom(t, migratedProviderVersion)
 }
@@ -469,8 +430,7 @@ func testAccMigrateClusterRoleBinding_externalMetadataSurvivesSubjectUpdateFrom(
 				Check:             checkUID,
 			},
 			{
-				// Another controller adds an annotation and a label while SDKv2 still owns
-				// the binding; the upgrade must plan nothing.
+				// Add external metadata before upgrading. The upgrade must plan no change.
 				PreConfig: func() {
 					testAccClusterRoleBindingInjectExternalMetadata(t, name)
 				},

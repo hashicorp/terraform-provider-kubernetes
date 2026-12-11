@@ -1,0 +1,60 @@
+---
+subcategory: "resource/v1"
+page_title: "Kubernetes: kubernetes_device_class_v1"
+description: |-
+  A DeviceClass names a kind of device for Dynamic Resource Allocation.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/device_class_v1/example_1.tf"}}
+
+The class selects every device that the `gpu.example.com` DRA driver publishes.
+Claims and claim templates request devices through it with
+`device_class_name`. A DRA driver must run in the cluster for a claim to get
+devices; drivers often install their own DeviceClasses.
+
+### Selecting and configuring devices
+
+{{tffile "examples/resources/device_class_v1/example_2.tf"}}
+
+A device must meet every selector. The `config` is passed to the driver for
+each device allocated through the class, in a format that the driver defines;
+write it with `jsonencode`.
+
+## Changes
+
+Changes to `spec` and to labels and annotations are applied in place. Claims
+that already have devices keep them.
+
+Dynamic Resource Allocation is served as `resource.k8s.io/v1` from Kubernetes
+1.34. `extended_resource_name` needs Kubernetes 1.36 or later, or the
+`DRAExtendedResource` feature gate; a cluster that does not keep it fails the
+apply with an error.
+
+## Import
+
+A DeviceClass can be imported using its name, e.g.
+
+```
+$ terraform import kubernetes_device_class_v1.example gpu.example.com
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_device_class_v1.example
+  identity = {
+    api_version = "resource.k8s.io/v1"
+    kind        = "DeviceClass"
+    name        = "gpu.example.com"
+  }
+}
+```

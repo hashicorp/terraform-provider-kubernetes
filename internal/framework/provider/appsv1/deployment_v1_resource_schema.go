@@ -243,7 +243,7 @@ func deploymentStrategyObjectType() types.ObjectType {
 
 }
 
-// Like SDKv2, an explicitly empty replicas string delegates scaling to the API.
+// An explicitly empty replicas string delegates scaling to the API.
 type deploymentEmptyReplicasUseState struct{}
 
 func (deploymentEmptyReplicasUseState) Description(context.Context) string {

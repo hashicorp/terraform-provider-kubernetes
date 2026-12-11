@@ -1,5 +1,5 @@
 ```release-note:breaking-change
-**Back up state before upgrading to 4.0.** All 14 managed resources listed in the [v4 upgrade guide](docs/guides/v4-upgrade-guide.md#who-is-affected) write a newer state schema, including Services, PersistentVolumes, and PersistentVolumeClaims. Once 4.0 saves any of those instances, rolling back to 3.x requires restoring the pre-upgrade state backup; pinning 3.x alone is not enough.
+**Back up state before upgrading to 4.0.** All 16 managed resources listed in the [v4 upgrade guide](docs/guides/v4-upgrade-guide.md#who-is-affected) write a newer state schema, including Services, PersistentVolumes, and PersistentVolumeClaims. Once 4.0 saves any of those instances, rolling back to 3.x requires restoring the pre-upgrade state backup; pinning 3.x alone is not enough.
 ```
 
 ```release-note:breaking-change

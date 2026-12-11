@@ -5,6 +5,8 @@ package corev1
 
 import (
 	"context"
+	"encoding/base64"
+	"reflect"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -15,6 +17,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
+	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
 // secretPlanTestState is a stored kubernetes_secret_v1 with data {"a" = "old"} and
@@ -124,12 +128,11 @@ func TestSecretV1DataPlanUnknownRevision(t *testing.T) {
 
 	t.Run("configured data", func(t *testing.T) {
 		configured := map[string]string{"a": "new"}
-		first := secretPlanData(t, configured, unknown)
-		for name, revision := range map[string]tftypes.Value{"revision 2": two, "revision null": null} {
-			// With 2, or null and the stored 1, the revision suppresses data: the prior data stays.
-			final := secretPlanData(t, configured, revision)
-			if !final.Equal(first) {
-				t.Errorf("%s: planned data %s at apply, %s in the first plan", name, final, first)
+		want := types.MapValueMust(types.StringType, map[string]attr.Value{"a": types.StringValue("new")})
+		for name, revision := range map[string]tftypes.Value{"unknown": unknown, "revision 2": two, "revision null": null} {
+			got := secretPlanData(t, configured, revision)
+			if !got.Equal(want) {
+				t.Errorf("%s: planned data %s, want configured %s", name, got, want)
 			}
 		}
 	})
@@ -140,11 +143,223 @@ func TestSecretV1DataPlanUnknownRevision(t *testing.T) {
 			// Unknown is the one value consistent with both plans below.
 			t.Fatalf("first plan: data %s, want unknown", first)
 		}
-		if final := secretPlanData(t, nil, two); final.IsUnknown() || final.IsNull() {
-			t.Errorf("revision 2: planned data %s at apply, want the prior data", final)
+		if final := secretPlanData(t, nil, two); !final.IsNull() {
+			t.Errorf("revision 2: planned data %s at apply, want null", final)
 		}
 		if final := secretPlanData(t, nil, null); !final.IsUnknown() {
 			t.Errorf("revision removed: planned data %s at apply, want unknown (read from the Secret)", final)
+		}
+	})
+}
+
+// TestSecretV1ModifyPlanImmutable checks that ModifyPlan marks the right paths for
+// replacement when immutable is true in state, including write-only revisions, while leaving
+// metadata-only updates and leftover SDKv2 0 -> null revision transitions in place.
+func TestSecretV1ModifyPlanImmutable(t *testing.T) {
+	ctx := context.Background()
+	r := &SecretV1{}
+	var schemaResp fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &schemaResp)
+	if schemaResp.Diagnostics.HasError() {
+		t.Fatal(schemaResp.Diagnostics)
+	}
+	s := schemaResp.Schema
+	typ := s.Type().TerraformType(ctx)
+
+	baseImmutableState := `{
+		"id": "team/creds",
+		"metadata": [{"name": "creds", "namespace": "team", "uid": "uid-1", "resource_version": "10",
+			"generation": 0, "labels": null, "annotations": null, "generate_name": null}],
+		"data": null,
+		"binary_data": null,
+		"data_wo_revision": 1,
+		"binary_data_wo_revision": null,
+		"immutable": true,
+		"type": "Opaque",
+		"wait_for_service_account_token": true
+	}`
+
+	runModifyPlan := func(stateJSON string, stateOverrides, configOverrides, planOverrides map[string]tftypes.Value) path.Paths {
+		t.Helper()
+		stateRaw := secretPlanTestValue(t, ctx, typ, stateJSON, stateOverrides)
+		configRaw := secretPlanTestValue(t, ctx, typ, stateJSON, configOverrides)
+		planRaw := secretPlanTestValue(t, ctx, typ, stateJSON, planOverrides)
+
+		req := fwresource.ModifyPlanRequest{
+			State:  tfsdk.State{Schema: s, Raw: stateRaw},
+			Config: tfsdk.Config{Schema: s, Raw: configRaw},
+			Plan:   tfsdk.Plan{Schema: s, Raw: planRaw},
+		}
+		resp := fwresource.ModifyPlanResponse{
+			Plan: tfsdk.Plan{Schema: s, Raw: planRaw.Copy()},
+		}
+		r.ModifyPlan(ctx, req, &resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatal(resp.Diagnostics)
+		}
+		return resp.RequiresReplace
+	}
+
+	t.Run("data_wo_revision bump replaces", func(t *testing.T) {
+		two := tftypes.NewValue(tftypes.Number, 2)
+		got := runModifyPlan(baseImmutableState, nil, map[string]tftypes.Value{"data_wo_revision": two}, map[string]tftypes.Value{"data_wo_revision": two})
+		if !reflect.DeepEqual(got, path.Paths{path.Root("data_wo_revision")}) {
+			t.Errorf("RequiresReplace = %v, want [data_wo_revision]", got)
+		}
+	})
+
+	t.Run("binary_data_wo_revision set replaces", func(t *testing.T) {
+		one := tftypes.NewValue(tftypes.Number, 1)
+		got := runModifyPlan(baseImmutableState, nil, map[string]tftypes.Value{"binary_data_wo_revision": one}, map[string]tftypes.Value{"binary_data_wo_revision": one})
+		if !reflect.DeepEqual(got, path.Paths{path.Root("binary_data_wo_revision")}) {
+			t.Errorf("RequiresReplace = %v, want [binary_data_wo_revision]", got)
+		}
+	})
+
+	t.Run("sdkv2 0 to null revision does not replace", func(t *testing.T) {
+		zero := tftypes.NewValue(tftypes.Number, 0)
+		null := tftypes.NewValue(tftypes.Number, nil)
+		got := runModifyPlan(
+			baseImmutableState,
+			map[string]tftypes.Value{"data_wo_revision": zero},
+			map[string]tftypes.Value{"data_wo_revision": null},
+			map[string]tftypes.Value{"data_wo_revision": null},
+		)
+		if len(got) != 0 {
+			t.Errorf("RequiresReplace = %v, want empty", got)
+		}
+	})
+
+	t.Run("immutable false replaces", func(t *testing.T) {
+		f := tftypes.NewValue(tftypes.Bool, false)
+		got := runModifyPlan(baseImmutableState, nil, map[string]tftypes.Value{"immutable": f}, map[string]tftypes.Value{"immutable": f})
+		if !reflect.DeepEqual(got, path.Paths{path.Root("immutable")}) {
+			t.Errorf("RequiresReplace = %v, want [immutable]", got)
+		}
+	})
+
+	t.Run("unchanged immutable and revisions stays in place", func(t *testing.T) {
+		got := runModifyPlan(baseImmutableState, nil, nil, nil)
+		if len(got) != 0 {
+			t.Errorf("RequiresReplace = %v, want empty", got)
+		}
+	})
+}
+
+func TestSecretV1PatchOps(t *testing.T) {
+	baseMeta := []common.NamespacedMetadataModel{{
+		MetadataModel: common.MetadataModel{
+			MetadataBase: common.MetadataBase{
+				Name:        types.StringValue("creds"),
+				Labels:      types.MapNull(types.StringType),
+				Annotations: types.MapNull(types.StringType),
+			},
+		},
+		Namespace: types.StringValue("team"),
+	}}
+	strMap := func(m map[string]string) types.Map {
+		elems := make(map[string]attr.Value, len(m))
+		for k, v := range m {
+			elems[k] = types.StringValue(v)
+		}
+		return types.MapValueMust(types.StringType, elems)
+	}
+
+	t.Run("stale data scrub with unchanged data_wo_revision sends no patch", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           strMap(map[string]string{"old": "val"}),
+				DataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           types.MapNull(types.StringType),
+				DataWORevision: types.Int64Value(1),
+			},
+		}
+		if secretNeedsExistingDataForPartialPatch(in) {
+			t.Fatal("expected no partial patch")
+		}
+		if ops := secretV1PatchOps(in, nil); len(ops) != 0 {
+			t.Errorf("ops = %v, want empty", ops)
+		}
+	})
+
+	t.Run("sdkv2 0 to null revision sends no patch", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           strMap(map[string]string{"k": "v"}),
+				DataWORevision: types.Int64Value(0),
+			},
+			Plan: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           strMap(map[string]string{"k": "v"}),
+				DataWORevision: types.Int64Null(),
+			},
+		}
+		if ops := secretV1PatchOps(in, nil); len(ops) != 0 {
+			t.Errorf("ops = %v, want empty", ops)
+		}
+	})
+
+	t.Run("data_wo to data converges in one patch", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           types.MapNull(types.StringType),
+				DataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:       baseMeta,
+				Data:           strMap(map[string]string{"password": "plain"}),
+				DataWORevision: types.Int64Null(),
+			},
+		}
+		ops := secretV1PatchOps(in, nil)
+		want := kubernetes.PatchOperations{
+			&kubernetes.AddOperation{
+				Path:  "/data",
+				Value: map[string]any{"password": base64.StdEncoding.EncodeToString([]byte("plain"))},
+			},
+		}
+		if !reflect.DeepEqual(ops, want) {
+			t.Errorf("ops = %#v, want %#v", ops, want)
+		}
+	})
+
+	t.Run("mixed mode data update preserves unchanged binary_data_wo keys", func(t *testing.T) {
+		in := secretV1PatchInput{
+			State: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 strMap(map[string]string{"endpoint": "local", "dropped": "old"}),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+			Plan: SecretV1Model{
+				Metadata:             baseMeta,
+				Data:                 strMap(map[string]string{"endpoint": "remote"}),
+				BinaryDataWORevision: types.Int64Value(1),
+			},
+		}
+		if !secretNeedsExistingDataForPartialPatch(in) {
+			t.Fatal("expected partial patch")
+		}
+		existing := map[string][]byte{
+			"endpoint": []byte("local"),
+			"dropped":  []byte("old"),
+			"frame":    {0, 1, 2},
+		}
+		ops := secretV1PatchOps(in, existing)
+		want := kubernetes.PatchOperations{
+			&kubernetes.RemoveOperation{Path: "/data/dropped"},
+			&kubernetes.AddOperation{
+				Path:  "/data/endpoint",
+				Value: base64.StdEncoding.EncodeToString([]byte("remote")),
+			},
+		}
+		if !reflect.DeepEqual(ops, want) {
+			t.Errorf("ops = %#v, want %#v", ops, want)
 		}
 	})
 }

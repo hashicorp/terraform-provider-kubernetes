@@ -209,6 +209,16 @@ func (r *SecretV1) MoveState(ctx context.Context) []resource.StateMover {
 					waitForToken = types.BoolValue(*prior.WaitForServiceAccountToken)
 				}
 
+				// Normalize leftover SDKv2 0 revisions (stored when a revision was removed) to null.
+				dataWORev := types.Int64Null()
+				if prior.DataWORevision != nil && *prior.DataWORevision > 0 {
+					dataWORev = types.Int64Value(*prior.DataWORevision)
+				}
+				binaryDataWORev := types.Int64Null()
+				if prior.BinaryDataWORevision != nil && *prior.BinaryDataWORevision > 0 {
+					binaryDataWORev = types.Int64Value(*prior.BinaryDataWORevision)
+				}
+
 				state := SecretV1Model{
 					ID:       types.StringValue(prior.ID),
 					Metadata: []common.NamespacedMetadataModel{meta},
@@ -217,11 +227,9 @@ func (r *SecretV1) MoveState(ctx context.Context) []resource.StateMover {
 					DataWO:     types.MapNull(types.StringType),
 					BinaryData: binaryData,
 					// Write-only: never in state.
-					BinaryDataWO: types.MapNull(types.StringType),
-					// The revisions move as stored: null when never set, 0 once removed from
-					// the configuration (secretWORevisionPlanModifier keeps that 0).
-					DataWORevision:             types.Int64PointerValue(prior.DataWORevision),
-					BinaryDataWORevision:       types.Int64PointerValue(prior.BinaryDataWORevision),
+					BinaryDataWO:               types.MapNull(types.StringType),
+					DataWORevision:             dataWORev,
+					BinaryDataWORevision:       binaryDataWORev,
 					Immutable:                  types.BoolValue(prior.Immutable),
 					Type:                       types.StringValue(prior.Type),
 					WaitForServiceAccountToken: waitForToken,

@@ -3253,9 +3253,7 @@ func TestAccKubernetesSecretV1_externalMetadata(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_immutableWriteOnlyRevision: on an immutable Secret a write-only
-// revision change is an in-place update, not a replacement (only data, binary_data and
-// immutable replace an immutable Secret). With the same bytes the write succeeds; with other
-// bytes the API refuses it, and the Secret keeps its object and bytes.
+// revision change replaces the Secret so the new write-only payload can be written cleanly.
 func TestAccKubernetesSecretV1_immutableWriteOnlyRevision(t *testing.T) {
 	for _, tc := range []struct {
 		attribute string
@@ -3263,17 +3261,16 @@ func TestAccKubernetesSecretV1_immutableWriteOnlyRevision(t *testing.T) {
 		value     string // as configured
 		live      string // as stored by the API
 		other     string // another configured value
+		otherLive string // other as stored by the API
 	}{
-		{attribute: "data_wo", config: testAccKubernetesSecretV1Config_immutableDataWo, value: "s3cr3t", live: "s3cr3t", other: "n3w-s3cr3t"},
-		{attribute: "binary_data_wo", config: testAccKubernetesSecretV1Config_immutableBinaryDataWo, value: "AAEC", live: "\x00\x01\x02", other: "AQID"},
+		{attribute: "data_wo", config: testAccKubernetesSecretV1Config_immutableDataWo, value: "s3cr3t", live: "s3cr3t", other: "n3w-s3cr3t", otherLive: "n3w-s3cr3t"},
+		{attribute: "binary_data_wo", config: testAccKubernetesSecretV1Config_immutableBinaryDataWo, value: "AAEC", live: "\x00\x01\x02", other: "AQID", otherLive: "\x01\x02\x03"},
 	} {
 		t.Run(tc.attribute, func(t *testing.T) {
 			name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-			sameUID := statecheck.CompareValue(compare.ValuesSame())
+			differentUID := statecheck.CompareValue(compare.ValuesDiffer())
 			live := map[string]string{"value": tc.live}
-			update := []plancheck.PlanCheck{
-				plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-			}
+			otherLive := map[string]string{"value": tc.otherLive}
 
 			resource.ParallelTest(t, resource.TestCase{
 				PreCheck:                 func() { testAccPreCheck(t) },
@@ -3286,63 +3283,31 @@ func TestAccKubernetesSecretV1_immutableWriteOnlyRevision(t *testing.T) {
 					{
 						Config: tc.config(name, 1, tc.value),
 						ConfigStateChecks: []statecheck.StateCheck{
-							sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+							differentUID.AddStateValue(secretV1Address, secretV1UIDPath),
 						},
 						Check: resource.ComposeAggregateTestCheckFunc(
 							testAccCheckKubernetesSecretV1Immutable(secretV1Address, true),
 							testAccCheckKubernetesSecretV1Data(secretV1Address, live),
 						),
 					},
-					// Other bytes under a new revision: planned in place, not applied here.
+					// Bumping the write-only revision on an immutable Secret replaces it.
 					{
-						Config:             tc.config(name, 2, tc.other),
-						PlanOnly:           true,
-						ExpectNonEmptyPlan: true,
+						Config: tc.config(name, 2, tc.other),
 						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PostApplyPreRefresh: []plancheck.PlanCheck{
-								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+							PreApply: []plancheck.PlanCheck{
+								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionDestroyBeforeCreate),
 							},
-							PostApplyPostRefresh: []plancheck.PlanCheck{
-								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-							},
-						},
-					},
-					// The same bytes under a new revision: the write is accepted.
-					{
-						Config: tc.config(name, 2, tc.value),
-						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PreApply: update,
 						},
 						ConfigStateChecks: []statecheck.StateCheck{
-							sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+							differentUID.AddStateValue(secretV1Address, secretV1UIDPath),
+							statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+							statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
 						},
 						Check: resource.ComposeAggregateTestCheckFunc(
 							resource.TestCheckResourceAttr(secretV1Address, tc.attribute+"_revision", "2"),
-							testAccCheckKubernetesSecretV1Data(secretV1Address, live),
+							testAccCheckKubernetesSecretV1Immutable(secretV1Address, true),
+							testAccCheckKubernetesSecretV1Data(secretV1Address, otherLive),
 						),
-					},
-					// Other bytes under a new revision: the API refuses the write.
-					{
-						Config:      tc.config(name, 3, tc.other),
-						ExpectError: regexp.MustCompile(`(?is)field\s+is\s+immutable\s+when\s+.immutable.\s+is\s+set`),
-					},
-					// The refused write changed nothing live.
-					{
-						PreConfig: func() {
-							if err := testAccCheckKubernetesSecretV1DataByName("default", name, live)(nil); err != nil {
-								t.Fatal(err)
-							}
-						},
-						Config: tc.config(name, 3, tc.other),
-						ConfigPlanChecks: resource.ConfigPlanChecks{
-							PreApply: []plancheck.PlanCheck{
-								plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
-							},
-						},
-						ConfigStateChecks: []statecheck.StateCheck{
-							sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-						},
-						Check: testAccCheckKubernetesSecretV1Data(secretV1Address, live),
 					},
 				},
 			})
@@ -3569,28 +3534,20 @@ func TestAccKubernetesSecretV1_data_woRotationWithBinaryData(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_binaryData_woRotationWithData: binary_data_wo next to a readable
-// data map. While binary_data_wo_revision is set SDKv2 ignores data completely: it is not
-// written on create, a change to it plans nothing, and drift on the live key is not read. A
-// new revision writes binary_data_wo alone. This is SDKv2's behaviour, kept for parity.
-// One difference: SDKv2 stored data as null. A framework provider must store the data
-// configured at create (Terraform requires the plan to equal a non-null configuration when
-// there is no prior state), so state holds data = { endpoint = "local" } in every step,
-// including after the configuration changes to "remote" (the prior value is kept, which is
-// SDKv2's no-op plan). The live checks still require that data is never written.
-// Framework only: SDKv2 cannot pass it. The data value in state is the maintainer's decision
-// for sequence binary-data-wo-rotate-with-data (state, path data); everything else in the
-// test is SDKv2's behaviour.
+// data map. Both are written on create; changing binary_data_wo without a revision bump is a
+// no-op; bumping binary_data_wo_revision writes both; changing data alone patches only data's
+// keys while preserving binary_data_wo on the live Secret. While binary_data_wo_revision is
+// set, Read does not refresh data so write-only keys never leak into state.
 func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
-	// A function: each step needs its own sameUID.AddStateValue.
-	stateShape := func() []statecheck.StateCheck {
+	stateShape := func(endpoint string) []statecheck.StateCheck {
 		return []statecheck.StateCheck{
 			sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
 			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
 			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
 			statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.MapExact(map[string]knownvalue.Check{
-				"endpoint": knownvalue.StringExact("local"),
+				"endpoint": knownvalue.StringExact(endpoint),
 			})),
 		}
 	}
@@ -3608,14 +3565,14 @@ func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 1, "AAEC"),
-				ConfigStateChecks: stateShape(),
-				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x00\x01\x02"}),
+				ConfigStateChecks: stateShape("local"),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x00\x01\x02"}),
 			},
 			{
 				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 1, "AQID"),
 				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
-				ConfigStateChecks: stateShape(),
-				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x00\x01\x02"}),
+				ConfigStateChecks: stateShape("local"),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x00\x01\x02"}),
 			},
 			{
 				Config: testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "local", 2, "AQID"),
@@ -3625,14 +3582,19 @@ func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data_wo_revision"),
 					},
 				},
-				ConfigStateChecks: stateShape(),
-				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+				ConfigStateChecks: stateShape("local"),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x01\x02\x03"}),
 			},
 			{
-				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "remote", 2, "AQID"),
-				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
-				ConfigStateChecks: stateShape(),
-				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+				Config: testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "remote", 2, "AQID"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data.endpoint"),
+					},
+				},
+				ConfigStateChecks: stateShape("remote"),
+				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "remote", "frame": "\x01\x02\x03"}),
 			},
 			{
 				PreConfig: func() {
@@ -3640,7 +3602,7 @@ func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 				},
 				Config:            testAccKubernetesSecretV1Config_binaryDataWoWithData(name, "remote", 2, "AQID"),
 				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: noop},
-				ConfigStateChecks: stateShape(),
+				ConfigStateChecks: stateShape("remote"),
 				Check:             testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03", "endpoint": "drifted"}),
 			},
 		},
@@ -3648,16 +3610,13 @@ func TestAccKubernetesSecretV1_binaryData_woRotationWithData(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_binaryData_woUnknownRevisionWithData: a binary_data_wo_revision
-// known only at apply, next to a data that changes. Terraform plans twice, once with the
-// revision unknown and once at apply with it known, and a provider may not change a known
-// planned value between the two ("Provider produced inconsistent final plan"). At apply the
-// revision is 2, so data is suppressed (prior value kept, as in
-// TestAccKubernetesSecretV1_binaryData_woRotationWithData); the first plan must keep it too.
-// SDKv2's own first plan showed the configured data, but it applied the suppressed plan.
+// known only at apply, next to a data that changes. Both the first plan and final plan plan
+// the configured data and apply both data and the rotated binary_data_wo together.
 func TestAccKubernetesSecretV1_binaryData_woUnknownRevisionWithData(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
 	priorData := knownvalue.MapExact(map[string]knownvalue.Check{"endpoint": knownvalue.StringExact("local")})
+	updatedData := knownvalue.MapExact(map[string]knownvalue.Check{"endpoint": knownvalue.StringExact("remote")})
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -3673,7 +3632,7 @@ func TestAccKubernetesSecretV1_binaryData_woUnknownRevisionWithData(t *testing.T
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), priorData),
 				},
-				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x00\x01\x02"}),
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local", "frame": "\x00\x01\x02"}),
 			},
 			{
 				Config: testAccKubernetesSecretV1Config_binaryDataWoUnknownRevisionWithData(name, "remote", "AQID"),
@@ -3681,25 +3640,25 @@ func TestAccKubernetesSecretV1_binaryData_woUnknownRevisionWithData(t *testing.T
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
 						plancheck.ExpectUnknownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision")),
-						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), priorData),
+						plancheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), updatedData),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), priorData),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), updatedData),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(2)),
 				},
-				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame": "\x01\x02\x03"}),
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "remote", "frame": "\x01\x02\x03"}),
 			},
 		},
 	})
 }
 
 // TestAccKubernetesSecretV1_data_woUnknownRevisionRemoved: data omitted, and a data_wo_revision
-// that is unknown at plan time and null at apply, on a Secret whose stored revision is 1. At
-// apply the revision is removed, so Update writes data_wo again (SDKv2's HasChange on the
-// revision) and data is read back from the Secret: the first plan must plan data unknown, not
-// its prior value ("Provider produced inconsistent final plan").
+// (and data_wo) that are unknown at plan time and null at apply, on a Secret whose stored
+// revision is 1. At apply the revision is removed, so Update clears /data and reads it back
+// from the Secret: the first plan must plan data unknown, not null ("Provider produced
+// inconsistent final plan").
 func TestAccKubernetesSecretV1_data_woUnknownRevisionRemoved(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -3730,23 +3689,20 @@ func TestAccKubernetesSecretV1_data_woUnknownRevisionRemoved(t *testing.T) {
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(0)),
-					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.MapExact(map[string]knownvalue.Check{
-						"password": knownvalue.StringExact("second"),
-					})),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), secretV1EmptyMap),
 				},
-				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "second"}),
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
 			},
 		},
 	})
 }
 
-// TestAccKubernetesSecretV1_writeOnlyWithoutRevision: a write-only map without its revision
-// is accepted and never written: the Secret is created empty, and nothing reaches state.
+// TestAccKubernetesSecretV1_writeOnlyWithoutRevision: configuring data_wo or binary_data_wo
+// without its corresponding revision is rejected at validation time rather than silently
+// creating an empty Secret.
 func TestAccKubernetesSecretV1_writeOnlyWithoutRevision(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	dataAddress := "kubernetes_secret_v1.data"
-	binaryAddress := "kubernetes_secret_v1.binary"
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -3757,29 +3713,20 @@ func TestAccKubernetesSecretV1_writeOnlyWithoutRevision(t *testing.T) {
 		},
 		Steps: []resource.TestStep{
 			{
-				Config: testAccKubernetesSecretV1Config_writeOnlyWithoutRevision(name),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(dataAddress, tfjsonpath.New("data_wo"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(dataAddress, tfjsonpath.New("data_wo_revision"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(dataAddress, tfjsonpath.New("data"), secretV1EmptyMap),
-					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("binary_data"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(binaryAddress, tfjsonpath.New("data"), secretV1EmptyMap),
-				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesSecretV1Data(dataAddress, map[string]string{}),
-					testAccCheckKubernetesSecretV1Data(binaryAddress, map[string]string{}),
-				),
+				Config:      testAccKubernetesSecretV1Config_dataWoWithoutRevision(name),
+				ExpectError: regexp.MustCompile(`(?is)Missing\s+Attribute\s+Configuration.*data_wo_revision`),
+			},
+			{
+				Config:      testAccKubernetesSecretV1Config_binaryDataWoWithoutRevision(name),
+				ExpectError: regexp.MustCompile(`(?is)Missing\s+Attribute\s+Configuration.*binary_data_wo_revision`),
 			},
 		},
 	})
 }
 
 // TestAccKubernetesSecretV1_dataToDataWo: data replaced by data_wo with a revision is one
-// in-place update that writes the data of the Secret from data_wo alone (keys only in the old
-// data are dropped). data in state keeps the old value: while a revision is set it is neither
-// planned nor read.
+// in-place update that writes the data of the Secret from data_wo alone and clears the old
+// data from Terraform state.
 func TestAccKubernetesSecretV1_dataToDataWo(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -3804,28 +3751,23 @@ func TestAccKubernetesSecretV1_dataToDataWo(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-						testAccExpectSecretV1ChangedPaths(secretV1Address, "data_wo_revision"),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data", "data_wo_revision"),
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(1)),
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(secretV1Address, "data_wo_revision", "1"),
-					resource.TestCheckResourceAttr(secretV1Address, "data.%", "2"),
-					resource.TestCheckResourceAttr(secretV1Address, "data.password", "s3cr3t"),
-					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "n3w-s3cr3t"}),
-				),
+				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "n3w-s3cr3t"}),
 			},
 		},
 	})
 }
 
-// TestAccKubernetesSecretV1_dataWoToData: data_wo replaced by data. The first apply removes
-// the revision and writes /data from the old data in state, which is null, so the Secret is
-// emptied and the next plan shows data again. The second apply writes data. This is SDKv2's
-// behaviour (two applies to converge), kept for parity.
+// TestAccKubernetesSecretV1_dataWoToData: data_wo replaced by data converges in a single
+// in-place apply, clearing data_wo_revision to null and writing the new data immediately.
 func TestAccKubernetesSecretV1_dataWoToData(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -3851,27 +3793,12 @@ func TestAccKubernetesSecretV1_dataWoToData(t *testing.T) {
 			},
 			{
 				Config: testAccKubernetesSecretV1Config_dataWithLabels(name, "plain"),
-				// The refreshed plan after the apply shows the change again. State holds the
-				// configured data, so the plan without refresh is empty and is not checked.
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: update,
-					PostApplyPostRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-					},
-				},
-				ExpectNonEmptyPlan: true,
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-				},
-				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{}),
-			},
-			{
-				Config: testAccKubernetesSecretV1Config_dataWithLabels(name, "plain"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: update,
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Null()),
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1Address, "data.%", "2"),
@@ -3883,9 +3810,8 @@ func TestAccKubernetesSecretV1_dataWoToData(t *testing.T) {
 }
 
 // TestAccKubernetesSecretV1_binaryDataToBinaryDataWoAndBack: binary_data replaced by
-// binary_data_wo writes the new bytes and keeps data. Going back to binary_data takes two
-// applies, as in SDKv2: the first removes the binary key (the old binary_data in state is
-// empty) and the next plan shows it again; the second writes it.
+// binary_data_wo writes the new bytes and keeps data. Switching back to binary_data converges
+// in a single apply, clearing binary_data_wo_revision to null.
 func TestAccKubernetesSecretV1_binaryDataToBinaryDataWoAndBack(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	sameUID := statecheck.CompareValue(compare.ValuesSame())
@@ -3924,27 +3850,12 @@ func TestAccKubernetesSecretV1_binaryDataToBinaryDataWoAndBack(t *testing.T) {
 			},
 			{
 				Config: testAccKubernetesSecretV1Config_binaryModeSwitch(name, "AgME"),
-				// The refreshed plan after the apply shows the change again. State holds the
-				// configured binary_data, so the plan without refresh is empty and is not checked.
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: update,
-					PostApplyPostRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-					},
-				},
-				ExpectNonEmptyPlan: true,
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
-				},
-				Check: testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"endpoint": "local"}),
-			},
-			{
-				Config: testAccKubernetesSecretV1Config_binaryModeSwitch(name, "AgME"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: update,
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
 					sameUID.AddStateValue(secretV1Address, secretV1UIDPath),
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Null()),
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretV1Address, "binary_data.frame", "AgME"),
@@ -4074,16 +3985,12 @@ func TestAccKubernetesSecretV1_importBinaryDataImmutable(t *testing.T) {
 // an import block into a configuration that sets its key through data_wo with
 // data_wo_revision = 1, and the configured bytes differ from the live ones. The import reads
 // the live key into data (no revision is stored yet), so the plan is an in-place update of
-// data_wo_revision (and wait_for_service_account_token, unset by an import). The apply
-// writes the configured bytes to the same object. State keeps the imported data map: SDKv2's
-// Read returns before the payload once a revision is set, and data is Optional+Computed, so
-// the stale map stays (a quirk kept for parity) and no later plan shows it.
+// data (cleared to null), data_wo_revision, and wait_for_service_account_token (unset by an
+// import). The apply writes the configured bytes to the same object and clears data from state.
 func TestAccKubernetesSecretV1_importDataWo(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	var uid string
 	config := testAccKubernetesSecretV1Config_importDataWo(name)
-	importedData := statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"),
-		knownvalue.MapExact(map[string]knownvalue.Check{"password": knownvalue.StringExact("old")}))
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -4101,7 +4008,7 @@ func TestAccKubernetesSecretV1_importDataWo(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-						testAccExpectSecretV1ChangedPaths(secretV1Address, "data_wo_revision", "wait_for_service_account_token"),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data", "data_wo_revision", "wait_for_service_account_token"),
 						// What the import stored: the live key in data, no revision.
 						testAccExpectSecretV1PriorValue(secretV1Address, []string{"data", "password"}, "old"),
 						testAccExpectSecretV1PriorValue(secretV1Address, []string{"binary_data"}, nil),
@@ -4109,12 +4016,10 @@ func TestAccKubernetesSecretV1_importDataWo(t *testing.T) {
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data_wo_revision"), knownvalue.Int64Exact(1)),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
-					// SDKv2 keeps what the import stored in data: Read skips the payload once a
-					// revision is set, and data is computed. The live bytes are the new ones.
-					importedData,
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
@@ -4129,7 +4034,9 @@ func TestAccKubernetesSecretV1_importDataWo(t *testing.T) {
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
 					},
 				},
-				ConfigStateChecks: []statecheck.StateCheck{importedData},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
 					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"password": "new"}),
@@ -4141,15 +4048,12 @@ func TestAccKubernetesSecretV1_importDataWo(t *testing.T) {
 
 // TestAccKubernetesSecretV1_importBinaryDataWo is _importDataWo for binary_data_wo with
 // binary_data_wo_revision = 1: the import reads the live key into data, the plan is an
-// in-place update of binary_data_wo_revision (and wait_for_service_account_token), and the
-// apply writes the configured bytes to the same object (they replace the imported data key of
-// the same name, which SDKv2 resends). State keeps the imported data map, as in _importDataWo.
+// in-place update of data (cleared to null), binary_data_wo_revision, and
+// wait_for_service_account_token, and the apply writes the configured bytes to the same object.
 func TestAccKubernetesSecretV1_importBinaryDataWo(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	var uid string
 	config := testAccKubernetesSecretV1Config_importBinaryDataWo(name)
-	importedData := statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"),
-		knownvalue.MapExact(map[string]knownvalue.Check{"frame.bin": knownvalue.StringExact("old-frame")}))
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -4167,7 +4071,7 @@ func TestAccKubernetesSecretV1_importBinaryDataWo(t *testing.T) {
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionUpdate),
-						testAccExpectSecretV1ChangedPaths(secretV1Address, "binary_data_wo_revision", "wait_for_service_account_token"),
+						testAccExpectSecretV1ChangedPaths(secretV1Address, "data", "binary_data_wo_revision", "wait_for_service_account_token"),
 						// What the import stored: the live key in data, no revision.
 						testAccExpectSecretV1PriorValue(secretV1Address, []string{"data", "frame.bin"}, "old-frame"),
 						testAccExpectSecretV1PriorValue(secretV1Address, []string{"binary_data"}, nil),
@@ -4175,12 +4079,10 @@ func TestAccKubernetesSecretV1_importBinaryDataWo(t *testing.T) {
 					},
 				},
 				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data_wo_revision"), knownvalue.Int64Exact(1)),
 					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("binary_data"), knownvalue.Null()),
-					// SDKv2 keeps what the import stored in data: Read skips the payload once a
-					// revision is set, and data is computed. The live bytes are the new ones.
-					importedData,
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
@@ -4195,7 +4097,9 @@ func TestAccKubernetesSecretV1_importBinaryDataWo(t *testing.T) {
 						plancheck.ExpectResourceAction(secretV1Address, plancheck.ResourceActionNoop),
 					},
 				},
-				ConfigStateChecks: []statecheck.StateCheck{importedData},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(secretV1Address, tfjsonpath.New("data"), knownvalue.Null()),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttrPtr(secretV1Address, "metadata.0.uid", &uid),
 					testAccCheckKubernetesSecretV1Data(secretV1Address, map[string]string{"frame.bin": "new-frame"}),
@@ -7264,16 +7168,14 @@ resource "kubernetes_secret_v1" "test" {
   }
 
   data_wo_revision = terraform_data.revision.output > 100 ? 1 : null
-  data_wo = {
+  data_wo = terraform_data.revision.output > 100 ? {
     password = %q
-  }
+  } : null
 }
 `, name, password)
 }
 
-// testAccKubernetesSecretV1Config_writeOnlyWithoutRevision: see
-// testAccKubernetesSecretV1Config_dataWoRevision for the label and annotation.
-func testAccKubernetesSecretV1Config_writeOnlyWithoutRevision(name string) string {
+func testAccKubernetesSecretV1Config_dataWoWithoutRevision(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_secret_v1" "data" {
   metadata {
     name = "%[1]s-data"
@@ -7291,8 +7193,11 @@ func testAccKubernetesSecretV1Config_writeOnlyWithoutRevision(name string) strin
     password = "s3cr3t"
   }
 }
+`, name)
+}
 
-resource "kubernetes_secret_v1" "binary" {
+func testAccKubernetesSecretV1Config_binaryDataWoWithoutRevision(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_secret_v1" "binary" {
   metadata {
     name = "%[1]s-binary"
 

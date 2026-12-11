@@ -323,10 +323,9 @@ func Provider() *schema.Provider {
 			"kubernetes_mutating_webhook_configuration":      resourceKubernetesMutatingWebhookConfiguration(),
 			"kubernetes_mutating_webhook_configuration_v1":   resourceKubernetesMutatingWebhookConfigurationV1(),
 
-			// storage (kubernetes_storage_class_v1 is now handled by the Plugin Framework resource)
+			// storage (kubernetes_storage_class_v1 and kubernetes_csi_driver_v1 are handled by the Plugin Framework resources)
 			"kubernetes_storage_class": resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),
 			"kubernetes_csi_driver":    resourceKubernetesCSIDriverV1Beta1("Deprecated; use kubernetes_csi_driver_v1."),
-			"kubernetes_csi_driver_v1": resourceKubernetesCSIDriverV1(""),
 
 			// provider helper resources
 			"kubernetes_labels":      resourceKubernetesLabels(),

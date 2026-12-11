@@ -26,7 +26,7 @@ In the past we have tried to support multiple Kubernetes API versions using a si
 Ultimately, we plan to completely automate the generation of Terraform resources to cover the core Kubernetes API. Having a set of versioned schemas that more closely matches the Kubernetes API definition is going to make this easier to achieve and will enable us to add built-in support for new API versions much faster. 
 
 
-## What will happen to the resources without versions in the name?
+## What will happen to the resources without versions in the name
 
 Resources without a version suffix remain deprecated and will continue to be available in v3.0.0. No removal version is currently scheduled. We recommend migrating to the corresponding versioned resources. Any future removal will be announced in advance and occur in a major release.
 
@@ -48,7 +48,7 @@ We will continue to bring support for API resources which reach `beta` however i
 We will continue our policy of not building support for `alpha` versioned resources into the provider. Please use the [kubernetes_manifest](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/resources/manifest) resource to manage those resources. 
 
 
-## How can I move a resource without a version to its versioned resource name?
+## How can I move a resource without a version to its versioned resource name
 
 The simplest, non-destructive way to do this is to modify the name of the resource to include the version suffix. Then remove the old resource from state and import the resource under the versioned resource like so:
 

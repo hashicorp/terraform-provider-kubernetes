@@ -241,6 +241,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		gatewaynetworkingv1.NewTCPRoute,
 		gatewaynetworkingv1.NewUDPRoute,
 		schedulingv1.NewPriorityClassV1,
+		storagev1.NewCSIDriverV1,
 	}
 }
 

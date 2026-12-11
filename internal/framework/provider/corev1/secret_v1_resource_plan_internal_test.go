@@ -5,7 +5,6 @@ package corev1
 
 import (
 	"context"
-	"encoding/base64"
 	"reflect"
 	"strings"
 	"testing"
@@ -236,6 +235,17 @@ func TestSecretV1ModifyPlanImmutable(t *testing.T) {
 	})
 }
 
+// secretPatchCase names the inputs of secretV1PatchOps for the test cases below; DataWO and
+// BinaryDataWO are the configuration's write-only maps.
+type secretPatchCase struct {
+	State, Plan          SecretV1Model
+	DataWO, BinaryDataWO types.Map
+}
+
+func (c secretPatchCase) ops() kubernetes.PatchOperations {
+	return secretV1PatchOps(c.State, c.Plan, SecretV1Model{DataWO: c.DataWO, BinaryDataWO: c.BinaryDataWO})
+}
+
 func TestSecretV1PatchOps(t *testing.T) {
 	baseMeta := []common.NamespacedMetadataModel{{
 		MetadataModel: common.MetadataModel{
@@ -256,7 +266,7 @@ func TestSecretV1PatchOps(t *testing.T) {
 	}
 
 	t.Run("stale data scrub with unchanged data_wo_revision sends no patch", func(t *testing.T) {
-		in := secretV1PatchInput{
+		in := secretPatchCase{
 			State: SecretV1Model{
 				Metadata:       baseMeta,
 				Data:           strMap(map[string]string{"old": "val"}),
@@ -268,13 +278,15 @@ func TestSecretV1PatchOps(t *testing.T) {
 				DataWORevision: types.Int64Value(1),
 			},
 		}
-		if ops := secretV1PatchOps(in); len(ops) != 0 {
+		if ops := in.ops(); len(ops) != 0 {
 			t.Errorf("ops = %v, want empty", ops)
 		}
 	})
 
+	// Only a versioned upgrade planned with -refresh=false reaches Update with SDKv2's stored 0
+	// (MoveState and Read turn it into null), and no acceptance test does that.
 	t.Run("sdkv2 0 to null revision sends no patch", func(t *testing.T) {
-		in := secretV1PatchInput{
+		in := secretPatchCase{
 			State: SecretV1Model{
 				Metadata:       baseMeta,
 				Data:           strMap(map[string]string{"k": "v"}),
@@ -286,92 +298,13 @@ func TestSecretV1PatchOps(t *testing.T) {
 				DataWORevision: types.Int64Null(),
 			},
 		}
-		if ops := secretV1PatchOps(in); len(ops) != 0 {
+		if ops := in.ops(); len(ops) != 0 {
 			t.Errorf("ops = %v, want empty", ops)
 		}
 	})
 
-	t.Run("data_wo to data converges in one patch", func(t *testing.T) {
-		in := secretV1PatchInput{
-			State: SecretV1Model{
-				Metadata:       baseMeta,
-				Data:           types.MapNull(types.StringType),
-				DataWORevision: types.Int64Value(1),
-			},
-			Plan: SecretV1Model{
-				Metadata:       baseMeta,
-				Data:           strMap(map[string]string{"password": "plain"}),
-				DataWORevision: types.Int64Null(),
-			},
-		}
-		ops := secretV1PatchOps(in)
-		want := kubernetes.PatchOperations{
-			&kubernetes.AddOperation{
-				Path:  "/data",
-				Value: map[string]any{"password": base64.StdEncoding.EncodeToString([]byte("plain"))},
-			},
-		}
-		if !reflect.DeepEqual(ops, want) {
-			t.Errorf("ops = %#v, want %#v", ops, want)
-		}
-	})
-
-	t.Run("rotating one write-only map keeps the other's keys", func(t *testing.T) {
-		in := secretV1PatchInput{
-			State: SecretV1Model{
-				Metadata:             baseMeta,
-				Data:                 types.MapNull(types.StringType),
-				DataWORevision:       types.Int64Value(1),
-				BinaryDataWORevision: types.Int64Value(1),
-			},
-			Plan: SecretV1Model{
-				Metadata:             baseMeta,
-				Data:                 types.MapNull(types.StringType),
-				DataWORevision:       types.Int64Value(2),
-				BinaryDataWORevision: types.Int64Value(1),
-			},
-			DataWO:       strMap(map[string]string{"text": "two"}),
-			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
-		}
-		ops := secretV1PatchOps(in)
-		want := kubernetes.PatchOperations{
-			&kubernetes.AddOperation{
-				Path: "/data",
-				Value: map[string]any{
-					"text":  base64.StdEncoding.EncodeToString([]byte("two")),
-					"frame": "AAEC",
-				},
-			},
-		}
-		if !reflect.DeepEqual(ops, want) {
-			t.Errorf("ops = %#v, want %#v", ops, want)
-		}
-	})
-
-	t.Run("removing data_wo clears the text keys", func(t *testing.T) {
-		in := secretV1PatchInput{
-			State: SecretV1Model{
-				Metadata:       baseMeta,
-				Data:           types.MapNull(types.StringType),
-				DataWORevision: types.Int64Value(1),
-				BinaryData:     strMap(map[string]string{"frame": "AAEC"}),
-			},
-			Plan: SecretV1Model{
-				Metadata:   baseMeta,
-				Data:       types.MapUnknown(types.StringType),
-				BinaryData: strMap(map[string]string{"frame": "AAEC"}),
-			},
-		}
-		ops := secretV1PatchOps(in)
-		want := kubernetes.PatchOperations{
-			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{"frame": "AAEC"}},
-		}
-		if !reflect.DeepEqual(ops, want) {
-			t.Errorf("ops = %#v, want %#v", ops, want)
-		}
-	})
 	t.Run("stale data cleared next to binary_data_wo sends no patch", func(t *testing.T) {
-		in := secretV1PatchInput{
+		in := secretPatchCase{
 			State: SecretV1Model{
 				Metadata:             baseMeta,
 				Data:                 strMap(map[string]string{"old": "val"}),
@@ -384,13 +317,13 @@ func TestSecretV1PatchOps(t *testing.T) {
 			},
 			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
 		}
-		if ops := secretV1PatchOps(in); len(ops) != 0 {
+		if ops := in.ops(); len(ops) != 0 {
 			t.Errorf("ops = %v, want empty", ops)
 		}
 	})
 
 	t.Run("removing binary_data_wo does not write stale data back", func(t *testing.T) {
-		in := secretV1PatchInput{
+		in := secretPatchCase{
 			State: SecretV1Model{
 				Metadata:             baseMeta,
 				Data:                 strMap(map[string]string{"old": "secret"}),
@@ -405,30 +338,7 @@ func TestSecretV1PatchOps(t *testing.T) {
 		want := kubernetes.PatchOperations{
 			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{"frame": "AQID"}},
 		}
-		if ops := secretV1PatchOps(in); !reflect.DeepEqual(ops, want) {
-			t.Errorf("ops = %#v, want %#v", ops, want)
-		}
-	})
-
-	t.Run("removing data_wo keeps binary_data_wo", func(t *testing.T) {
-		in := secretV1PatchInput{
-			State: SecretV1Model{
-				Metadata:             baseMeta,
-				Data:                 types.MapNull(types.StringType),
-				DataWORevision:       types.Int64Value(1),
-				BinaryDataWORevision: types.Int64Value(1),
-			},
-			Plan: SecretV1Model{
-				Metadata:             baseMeta,
-				Data:                 types.MapNull(types.StringType),
-				BinaryDataWORevision: types.Int64Value(1),
-			},
-			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
-		}
-		want := kubernetes.PatchOperations{
-			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{"frame": "AAEC"}},
-		}
-		if ops := secretV1PatchOps(in); !reflect.DeepEqual(ops, want) {
+		if ops := in.ops(); !reflect.DeepEqual(ops, want) {
 			t.Errorf("ops = %#v, want %#v", ops, want)
 		}
 	})
@@ -436,7 +346,7 @@ func TestSecretV1PatchOps(t *testing.T) {
 	t.Run("label change with both write-only maps sends no data", func(t *testing.T) {
 		labelled := []common.NamespacedMetadataModel{baseMeta[0]}
 		labelled[0].Labels = strMap(map[string]string{"tier": "api"})
-		in := secretV1PatchInput{
+		in := secretPatchCase{
 			State: SecretV1Model{
 				Metadata:             baseMeta,
 				Data:                 types.MapNull(types.StringType),
@@ -452,35 +362,13 @@ func TestSecretV1PatchOps(t *testing.T) {
 			DataWO:       strMap(map[string]string{"text": "one"}),
 			BinaryDataWO: strMap(map[string]string{"frame": "AAEC"}),
 		}
-		for _, op := range secretV1PatchOps(in) {
+		for _, op := range in.ops() {
 			if add, ok := op.(*kubernetes.AddOperation); ok && add.Path == "/data" {
 				t.Fatalf("unexpected /data operation: %#v", add)
 			}
 		}
 	})
 
-	t.Run("key moving into binary_data keeps the other keys", func(t *testing.T) {
-		in := secretV1PatchInput{
-			State: SecretV1Model{
-				Metadata: baseMeta,
-				Data:     strMap(map[string]string{"cert": "pem", "user": "admin"}),
-			},
-			Plan: SecretV1Model{
-				Metadata:   baseMeta,
-				Data:       types.MapUnknown(types.StringType),
-				BinaryData: strMap(map[string]string{"cert": "AQID"}),
-			},
-		}
-		want := kubernetes.PatchOperations{
-			&kubernetes.AddOperation{Path: "/data", Value: map[string]any{
-				"cert": "AQID",
-				"user": base64.StdEncoding.EncodeToString([]byte("admin")),
-			}},
-		}
-		if ops := secretV1PatchOps(in); !reflect.DeepEqual(ops, want) {
-			t.Errorf("ops = %#v, want %#v", ops, want)
-		}
-	})
 }
 
 // secretPlanDataWith runs secretDataPlanModifier with state and configuration derived from

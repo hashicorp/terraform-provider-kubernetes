@@ -121,16 +121,7 @@ func (r *SecretV1) Create(ctx context.Context, req resource.CreateRequest, resp 
 	}
 
 	if plan.Data.IsUnknown() {
-		// data omitted: what SDKv2's Read stored (the Secret's keys that are not in
-		// binary_data, or null while a write-only revision is set).
-		read := plan
-		metaFilters := meta.(kubernetes.MetadataFilters)
-		resp.Diagnostics.Append(flattenSecretV1(ctx, latestSecret, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
-		plan.Data = read.Data
-		if resp.Diagnostics.HasError() {
-			// Keep the Secret in state; data cannot stay unknown there.
-			plan.Data = types.MapNull(types.StringType)
-		}
+		plan.Data = flattenSecretV1Data(latestSecret.Data, plan)
 	}
 	// After the token wait the token controller has written the Secret, so its metadata is
 	// newer than the POST response's.
@@ -154,9 +145,11 @@ func (r *SecretV1) Read(ctx context.Context, req resource.ReadRequest, resp *res
 		return
 	}
 
-	namespace, name, diags := parseSecretID(state.ID.ValueString())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
+	// IdParts checks the separator, but permits an empty namespace or name.
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("Invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
 		return
 	}
 
@@ -220,9 +213,11 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		return
 	}
 
-	namespace, name, diags := parseSecretID(state.ID.ValueString())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
+	// IdParts checks the separator, but permits an empty namespace or name.
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("Invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
 		return
 	}
 
@@ -233,12 +228,7 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 		return
 	}
 
-	ops := secretV1PatchOps(secretV1PatchInput{
-		State:        state,
-		Plan:         plan,
-		DataWO:       config.DataWO,
-		BinaryDataWO: config.BinaryDataWO,
-	})
+	ops := secretV1PatchOps(state, plan, config)
 
 	var updatedSecret *v1.Secret
 	if len(ops) == 0 {
@@ -267,15 +257,7 @@ func (r *SecretV1) Update(ctx context.Context, req resource.UpdateRequest, resp 
 	plan.ID = types.StringValue(kubernetes.BuildId(updatedSecret.ObjectMeta))
 	common.PopulateNamespacedMetadataFromResponse(&plan.Metadata[0], updatedSecret.ObjectMeta)
 	if plan.Data.IsUnknown() {
-		// data omitted and planned unknown (secretDataPlanModifier): read it back from the
-		// PATCH response.
-		read := plan
-		metaFilters := meta.(kubernetes.MetadataFilters)
-		resp.Diagnostics.Append(flattenSecretV1(ctx, updatedSecret, &read, metaFilters.GetIgnoreAnnotations(), metaFilters.GetIgnoreLabels())...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		plan.Data = read.Data
+		plan.Data = flattenSecretV1Data(updatedSecret.Data, plan)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
@@ -290,9 +272,11 @@ func (r *SecretV1) Delete(ctx context.Context, req resource.DeleteRequest, resp 
 		return
 	}
 
-	namespace, name, diags := parseSecretID(state.ID.ValueString())
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
+	// IdParts checks the separator, but permits an empty namespace or name.
+	namespace, name, err := kubernetes.IdParts(state.ID.ValueString())
+	if err != nil || namespace == "" || name == "" {
+		resp.Diagnostics.AddError("Invalid resource ID",
+			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", state.ID.ValueString()))
 		return
 	}
 
@@ -352,18 +336,6 @@ func (r *SecretV1) ImportState(ctx context.Context, req resource.ImportStateRequ
 // in m. A null revision counts as 0.
 func secretV1RevisionSet(m SecretV1Model) bool {
 	return m.DataWORevision.ValueInt64() > 0 || m.BinaryDataWORevision.ValueInt64() > 0
-}
-
-// parseSecretID splits a resource ID namespace/name. kubernetes.IdParts checks the separator but
-// allows an empty namespace or name, which no Secret has.
-func parseSecretID(id string) (string, string, diag.Diagnostics) {
-	var diags diag.Diagnostics
-	namespace, name, err := kubernetes.IdParts(id)
-	if err != nil || namespace == "" || name == "" {
-		diags.AddError("invalid resource ID",
-			fmt.Sprintf("Expected format: namespace/name with a non-empty namespace and name, got: %s", id))
-	}
-	return namespace, name, diags
 }
 
 // secretRevisionChanged reports whether a write-only revision changed, treating null and 0
@@ -429,12 +401,31 @@ func expandSecretV1(ctx context.Context, plan SecretV1Model, dataWO, binaryDataW
 	return secret, diags
 }
 
+// flattenSecretV1Data builds the computed data map from the API Secret's Data, omitting keys
+// owned by binary_data (or returning null while a write-only revision is active). Used by
+// Create and Update when data is omitted (unknown in the plan), without re-flattening metadata
+// or other non-computed fields.
+func flattenSecretV1Data(secretData map[string][]byte, plan SecretV1Model) types.Map {
+	if secretV1RevisionSet(plan) {
+		return types.MapNull(types.StringType)
+	}
+	binaryKeys := secretStringMap(plan.BinaryData)
+	data := make(map[string]attr.Value, len(secretData))
+	for k, v := range secretData {
+		if _, isBinary := binaryKeys[k]; isBinary {
+			continue
+		}
+		data[k] = types.StringValue(string(v))
+	}
+	return types.MapValueMust(types.StringType, data)
+}
+
 // flattenSecretV1 populates m from the live Secret: metadata (filtered by ignore lists),
 // type, immutable, and — unless a write-only revision is above 0 — data and binary_data.
 //
 //   - Leftover SDKv2 0 revisions are normalized to null.
 //   - While a revision is above 0, data and binary_data are not refreshed from secret.Data so
-//     write-only values never leak into state. An unknown data becomes null.
+//     write-only values never leak into state.
 //   - binary_data is refreshed only when m already holds binary_data keys: each key takes the
 //     Secret's value, base64 encoded, and is removed from data; a key the Secret no longer
 //     holds is left out.
@@ -460,16 +451,12 @@ func flattenSecretV1(ctx context.Context, secret *v1.Secret, m *SecretV1Model, i
 	}
 
 	if secretV1RevisionSet(*m) {
-		if m.Data.IsUnknown() {
-			m.Data = types.MapNull(types.StringType)
-		}
 		return diags
 	}
 
-	data := make(map[string]attr.Value, len(secret.Data))
-	for k, v := range secret.Data {
-		data[k] = types.StringValue(string(v))
-	}
+	// data is computed as in Create and Update (flattenSecretV1Data), from the binary_data keys
+	// configured before this refresh.
+	data := flattenSecretV1Data(secret.Data, *m).Elements()
 
 	if len(secretStringMap(m.BinaryData)) > 0 {
 		priorBinary := m.BinaryData.Elements()
@@ -481,12 +468,13 @@ func flattenSecretV1(ctx context.Context, secret *v1.Secret, m *SecretV1Model, i
 			}
 			if raw, ok := secret.Data[k]; ok {
 				binary[k] = types.StringValue(base64.StdEncoding.EncodeToString(raw))
-				delete(data, k)
 			}
 		}
 		m.BinaryData = types.MapValueMust(types.StringType, binary)
 	}
 
+	// A null element of data that the Secret does not hold is kept, so a configuration with
+	// one plans no change.
 	if !m.Data.IsNull() && !m.Data.IsUnknown() {
 		for k, v := range m.Data.Elements() {
 			if _, live := data[k]; !live && secretNullElement(v) {
@@ -499,16 +487,8 @@ func flattenSecretV1(ctx context.Context, secret *v1.Secret, m *SecretV1Model, i
 	return diags
 }
 
-// secretV1PatchInput carries the state, plan, and configured write-only maps for Update.
-type secretV1PatchInput struct {
-	State        SecretV1Model
-	Plan         SecretV1Model
-	DataWO       types.Map
-	BinaryDataWO types.Map
-}
-
 // secretV1PatchOps builds the JSON Patch operations for Update in order: metadata, /data,
-// /immutable.
+// /immutable. The write-only maps come from config, the only place they are.
 //
 // /data is replaced as a whole when a write-only revision changes or data / binary_data
 // changes. Validation keeps write-only and normal maps apart, so each side has one source:
@@ -525,36 +505,36 @@ type secretV1PatchInput struct {
 // Revisions compare null and 0 as equal, and maps compare null, {} and null elements as
 // equal, so a state-only update (for example data cleared from state while a write-only
 // revision is set) sends no /data operation.
-func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
-	ops := common.MetadataPatchOps("/metadata/", in.State.Metadata[0].MetadataModel, in.Plan.Metadata[0].MetadataModel)
+func secretV1PatchOps(state, plan, config SecretV1Model) kubernetes.PatchOperations {
+	ops := common.MetadataPatchOps("/metadata/", state.Metadata[0].MetadataModel, plan.Metadata[0].MetadataModel)
 
-	dataWOActive := in.Plan.DataWORevision.ValueInt64() >= 1
-	dataWORevChanged := secretRevisionChanged(in.State.DataWORevision, in.Plan.DataWORevision)
-	binaryWOActive := in.Plan.BinaryDataWORevision.ValueInt64() >= 1
+	dataWOActive := plan.DataWORevision.ValueInt64() >= 1
+	dataWORevChanged := secretRevisionChanged(state.DataWORevision, plan.DataWORevision)
+	binaryWOActive := plan.BinaryDataWORevision.ValueInt64() >= 1
 	// While either revision is set, data is planned null and kept out of state, so a change of
 	// data there only clears state and writes nothing.
-	dataChanged := !dataWOActive && !binaryWOActive && !in.Plan.Data.IsUnknown() && !secretStringMapsEqual(in.State.Data, in.Plan.Data)
+	dataChanged := !dataWOActive && !binaryWOActive && !plan.Data.IsUnknown() && !secretStringMapsEqual(state.Data, plan.Data)
 
-	binaryWORevChanged := secretRevisionChanged(in.State.BinaryDataWORevision, in.Plan.BinaryDataWORevision)
-	binaryChanged := !binaryWOActive && !secretStringMapsEqual(in.State.BinaryData, in.Plan.BinaryData)
+	binaryWORevChanged := secretRevisionChanged(state.BinaryDataWORevision, plan.BinaryDataWORevision)
+	binaryChanged := !binaryWOActive && !secretStringMapsEqual(state.BinaryData, plan.BinaryData)
 
 	if dataWORevChanged || dataChanged || binaryWORevChanged || binaryChanged {
 		newData := map[string]any{}
 
 		if dataWOActive {
-			if values, ok := secretWriteOnlyMap(in.DataWO); ok {
+			if values, ok := secretWriteOnlyMap(config.DataWO); ok {
 				for k, v := range values {
 					newData[k] = base64.StdEncoding.EncodeToString([]byte(v))
 				}
 			}
 		} else {
-			text := in.Plan.Data
+			text := plan.Data
 			if text.IsUnknown() {
 				// data is planned unknown when a stored write-only revision is removed (the
 				// text keys are cleared; data in state is stale there) or when a key moves into
 				// binary_data (the other keys are kept).
-				text = in.State.Data
-				if secretV1RevisionSet(in.State) {
+				text = state.Data
+				if secretV1RevisionSet(state) {
 					text = types.MapNull(types.StringType)
 				}
 			}
@@ -564,9 +544,9 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 		}
 
 		// Binary values are sent as configured; the API refuses a value that is not base64.
-		binary := secretStringMap(in.Plan.BinaryData)
+		binary := secretStringMap(plan.BinaryData)
 		if binaryWOActive {
-			binary, _ = secretWriteOnlyMap(in.BinaryDataWO)
+			binary, _ = secretWriteOnlyMap(config.BinaryDataWO)
 		}
 		for k, v := range binary {
 			newData[k] = v
@@ -581,10 +561,10 @@ func secretV1PatchOps(in secretV1PatchInput) kubernetes.PatchOperations {
 	// SDKv2 sent replace /immutable. immutable is omitempty in the API and a Secret created
 	// with immutable = false does not hold it, so this uses add, which sets the member
 	// whether or not it exists; the resulting Secret is the same.
-	if in.State.Immutable.ValueBool() != in.Plan.Immutable.ValueBool() {
+	if state.Immutable.ValueBool() != plan.Immutable.ValueBool() {
 		ops = append(ops, &kubernetes.AddOperation{
 			Path:  "/immutable",
-			Value: in.Plan.Immutable.ValueBool(),
+			Value: plan.Immutable.ValueBool(),
 		})
 	}
 

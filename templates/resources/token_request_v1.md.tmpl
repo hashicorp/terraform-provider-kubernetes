@@ -15,3 +15,51 @@ description: |-
 
 {{tffile "examples/resources/token_request_v1/example_1.tf"}}
 
+
+## Upgrading the provider
+
+In 4.0, `spec` and its `bound_object_ref` are list attributes instead of blocks.
+Change `spec { ... }` to `spec = [{ ... }]`, and `bound_object_ref { ... }` to
+`bound_object_ref = [{ ... }]`:
+
+```terraform
+# Before
+spec {
+  audiences = ["api"]
+  bound_object_ref {
+    api_version = "v1"
+    kind        = "Secret"
+    name        = kubernetes_secret_v1.example.metadata.0.name
+    uid         = kubernetes_secret_v1.example.metadata.0.uid
+  }
+}
+
+# After
+spec = [{
+  audiences = ["api"]
+  bound_object_ref = [{
+    api_version = "v1"
+    kind        = "Secret"
+    name        = kubernetes_secret_v1.example.metadata.0.name
+    uid         = kubernetes_secret_v1.example.metadata.0.uid
+  }]
+}]
+```
+
+Both stay lists of at most one element, so references such as `spec[0].audiences` and
+`spec[0].bound_object_ref[0].name` do not change. `metadata` remains a block. Replace a
+dynamic `spec` or `bound_object_ref` block with a list expression.
+
+Existing state upgrades in place, and the token is not reissued. A configuration that sets
+`bound_object_ref` without all four of its arguments plans a one-time in-place update that
+changes only Terraform state. So does one with `labels = {}` or `annotations = {}`. With
+`terraform plan -refresh=false`, every token request upgraded from 3.x plans this update
+once.
+
+As in 3.x, leaving out `spec`, or any of its arguments, keeps the values the API server
+chose when the token was issued, and changing a `spec` argument issues a new token.
+`audiences = []` now sends no audiences and keeps the API server's default audiences, as
+before, but records `[]` in state. In 3.x it planned a new token on every run.
+
+The token request is not stored by the API server, so the resource cannot be imported, and
+`metadata.generate_name` cannot be used: the service account is named by `metadata.name`.

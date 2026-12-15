@@ -42,7 +42,7 @@ type ResourceQuotaMatchExpressionModel struct {
 // sdkv2ResourceQuotaStateV0 is kubernetes_resource_quota state as SDKv2 stores it at schema
 // version 0. It is frozen: it describes stored JSON, not this resource's schema.
 //
-// Types follow what SDKv2 3.4.0 wrote, checked against a live apply. Strings are "" when unset.
+// Types follow what the SDKv2 release wrote, checked against a live apply. Strings are "" when unset.
 // Collections keep their null-vs-empty distinction: an unset scopes is null with a configured
 // spec but [] when the whole spec is omitted, so they stay Go slices and maps, where nil and
 // empty differ.

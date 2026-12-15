@@ -98,51 +98,17 @@ resource "kubernetes_resource_quota_v1" "example" {
 }
 ```
 
-## Migration to Plugin Framework
-
-`kubernetes_resource_quota_v1` is implemented using the Terraform Plugin Framework. Existing state written by the SDKv2 implementation is supported without re-importing the resource quota or manually editing state. If you already use `kubernetes_resource_quota_v1`, a `moved` block is not needed for the provider upgrade.
-
-No changes to the configuration syntax are required. References such as `kubernetes_resource_quota_v1.example.metadata[0].name` remain valid. See the behavior notes below for plan-time differences.
-
-Review the following behavior notes and the [Plugin Framework upgrade guide](../guides/plugin-framework-upgrade-guide.md#resource-kubernetes_resource_quota_v1). Before upgrading, run `terraform plan` with your current provider version and confirm it reports no changes. A resource quota without a `spec` block is the exception: earlier versions plan an update for it on every run. This version fixes that; after upgrading, the first plan can show the update once more, then the plan settles.
-
 ## Behavior notes
 
-- **One-time in-place update:** The first plan after upgrading or moving state can show an in-place update. `metadata[0].generate_name` changes from `""` to `null` when it is not set, and `metadata[0].generation` and `metadata[0].resource_version` can appear as `(known after apply)`. This does not replace the resource quota and settles after applying the update. The update also appears if you plan with `-refresh=false` right after upgrading.
-- **Quantity spelling:** State keeps the spelling you wrote in `spec[0].hard`. For example `2048Mi` is stored by Kubernetes as `2Gi`, and state now keeps `2048Mi`. State written by SDKv2 holds the API spelling, so the first plan can show an in-place update to the spelling in your configuration. The same one-time update shows when you change only the spelling of a value in the configuration (for example `2Gi` to `2048Mi`), and on the first plan after importing a resource quota whose configured spelling differs from the API's. The Kubernetes object does not change.
-- **Empty maps and collections:** The framework distinguishes an omitted or `null` map from an explicitly empty map (`{}`). SDKv2 could store `annotations = {}` or `labels = {}` as `null`, and could store an omitted `spec` as a `spec` with empty collections. The first plan after upgrading or moving state can show an in-place update to reconcile these values. This does not require replacing the resource quota.
-- **Null map entries:** Values in `metadata[0].annotations`, `metadata[0].labels` and `spec[0].hard` must be non-null. For example, `labels = { owner = null }` is rejected during validation, although SDKv2 accepted null entries and silently dropped them. Configurations with these entries must omit them or provide values before planning, applying, or destroying the resource. Omitting the entire map or setting the entire map to `null` remains supported.
-- **Name and generated name:** Setting both `metadata[0].name` and `metadata[0].generate_name` is rejected during planning, although SDKv2 accepted it. Removing `generate_name` replaces the resource quota. To keep the existing resource quota, remove `generate_name` and add `lifecycle { ignore_changes = [metadata[0].generate_name] }`; the plan then shows no changes.
-- **Timeouts:** After an import, a configuration with a `timeouts` block shows a one-time in-place update that changes Terraform state only. Removing an empty `timeouts {}` block does the same.
+- **Quantities:** Kubernetes stores each value in `spec[0].hard` in a canonical form, for example `2048Mi` as `2Gi`. State keeps the spelling in your configuration. Changing a value to an equivalent spelling only updates Terraform state.
+- **Scopes:** `scopes` and `scope_selector.match_expression.scope_name` accept `BestEffort`, `NotBestEffort`, `Terminating`, `NotTerminating`, `PriorityClass`, `CrossNamespacePodAffinity` and `VolumeAttributesClass`. `VolumeAttributesClass` needs Kubernetes 1.33 or later. Changing `scopes` replaces the resource quota.
+- **Empty values:** An omitted `spec` block or map stays `null` in state, and an explicitly empty value such as `spec {}`, `hard = {}` or `labels = {}` is kept as configured.
+- **Null map entries:** Entries in `metadata[0].labels`, `metadata[0].annotations` and `spec[0].hard` must not be `null`. Omit the entry instead. Omitting the whole map or setting it to `null` is supported.
+- **Name and generated name:** Set either `metadata[0].name` or `metadata[0].generate_name`, not both.
 
-## Migration from `kubernetes_resource_quota`
+## Upgrading and migrating
 
-To migrate an existing resource quota managed by the deprecated `kubernetes_resource_quota` resource, change its resource type to `kubernetes_resource_quota_v1` and add a `moved` block (requires Terraform 1.8+).
-
-Keep the resource's configuration unchanged, apart from the changes the [behavior notes](#behavior-notes) require. For example, for an existing resource quota named `terraform-example`:
-
-```terraform
-moved {
-  from = kubernetes_resource_quota.example
-  to   = kubernetes_resource_quota_v1.example
-}
-
-resource "kubernetes_resource_quota_v1" "example" {
-  metadata {
-    name = "terraform-example"
-  }
-
-  spec {
-    hard = {
-      pods = 10
-    }
-  }
-}
-```
-
-Replace the old resource block rather than keeping both declarations, and update references to its Terraform address.
-
-Run `terraform plan` to verify the address move and review any in-place updates described in the [behavior notes](#behavior-notes). Investigate any proposed replacement before applying the plan to record the move.
+`kubernetes_resource_quota_v1` is implemented with the Terraform Plugin Framework. To upgrade from an earlier provider version, or to move from the deprecated `kubernetes_resource_quota` resource, see the [Plugin Framework upgrade guide](../guides/plugin-framework-upgrade-guide.md#resource-kubernetes_resource_quota_v1).
 
 ## Import
 
@@ -153,3 +119,5 @@ $ terraform import kubernetes_resource_quota_v1.example default/terraform-exampl
 ```
 
 With Terraform 1.12 or later, an `import` block can also use the resource's identity (`namespace`, `name`, `api_version` and `kind`) instead of an ID string. When `namespace` is omitted from the identity, the `default` namespace is used.
+
+After an import, a configuration with a `timeouts` block shows a one-time in-place update that only records the timeouts in Terraform state.

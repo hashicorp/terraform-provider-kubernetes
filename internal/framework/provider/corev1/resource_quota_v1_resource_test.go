@@ -191,7 +191,7 @@ func TestAccKubernetesResourceQuotaV1_basic(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				// Required fields only: the optional maps stay null, they are not empty maps.
-				Config: testAccKubernetesResourceQuotaV1Config_withSpecBlock(name, ""),
+				Config: testAccKubernetesResourceQuotaV1Config_noSpec(name),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(resourceQuotaResourceName, annotations, knownvalue.Null()),
 					statecheck.ExpectKnownValue(resourceQuotaResourceName, labels, knownvalue.Null()),
@@ -499,7 +499,7 @@ func TestAccKubernetesResourceQuotaV1_removeScopedSpecReplaces(t *testing.T) {
 			{
 				// Removing the spec block entirely while scopes was set must replace the quota,
 				// not attempt an in-place patch that the API would reject as immutable.
-				Config: testAccKubernetesResourceQuotaV1Config_withSpecBlock(name, ""),
+				Config: testAccKubernetesResourceQuotaV1Config_noSpec(name),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionDestroyBeforeCreate),
@@ -648,18 +648,17 @@ func TestAccKubernetesResourceQuotaV1_quantitySpelling(t *testing.T) {
 // SDKv2 stored an omitted spec as a spec with empty collections. The framework keeps it
 // omitted, and an explicit empty block stays an empty block.
 func TestAccKubernetesResourceQuotaV1_noSpec(t *testing.T) {
-	for name, spec := range map[string]string{
-		"omitted":    "",
-		"emptyBlock": "  spec {}\n",
-		"emptyHard":  "  spec {\n    hard = {}\n  }\n",
+	for _, tc := range []struct {
+		name     string
+		config   func(name string) string
+		wantSpec string
+	}{
+		{"omitted", testAccKubernetesResourceQuotaV1Config_noSpec, "0"},
+		{"emptyBlock", testAccKubernetesResourceQuotaV1Config_emptySpec, "1"},
+		{"emptyHard", testAccKubernetesResourceQuotaV1Config_emptyHard, "1"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			ns := testAccResourceQuotaName()
-			cfg := testAccKubernetesResourceQuotaV1Config_withSpecBlock(ns, spec)
-			wantSpec := "1"
-			if spec == "" {
-				wantSpec = "0"
-			}
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.config(testAccResourceQuotaName())
 			resource.ParallelTest(t, resource.TestCase{
 				PreCheck:                 func() { testAccPreCheck(t) },
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -667,7 +666,7 @@ func TestAccKubernetesResourceQuotaV1_noSpec(t *testing.T) {
 				Steps: []resource.TestStep{
 					{
 						Config: cfg,
-						Check:  resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.#", wantSpec),
+						Check:  resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.#", tc.wantSpec),
 					},
 					{
 						Config:           cfg,
@@ -844,9 +843,9 @@ import {
 	})
 }
 
-// The scope values SDKv2 rejected, which the Kubernetes API accepts. CrossNamespacePodAffinity
-// is also covered in a scope selector by the complete tests.
-func TestAccKubernetesResourceQuotaV1_newerScopes(t *testing.T) {
+// CrossNamespacePodAffinity is a scope SDKv2 rejected, which the Kubernetes API accepts. It is
+// also covered in a scope selector by the complete tests.
+func TestAccKubernetesResourceQuotaV1_crossNamespacePodAffinityScope(t *testing.T) {
 	name := testAccResourceQuotaName()
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -860,12 +859,23 @@ func TestAccKubernetesResourceQuotaV1_newerScopes(t *testing.T) {
 					resource.TestCheckTypeSetElemAttr(resourceQuotaResourceName, "spec.0.scopes.*", "CrossNamespacePodAffinity"),
 				),
 			},
+		},
+	})
+}
+
+// VolumeAttributesClass is a scope SDKv2 rejected. Kubernetes accepts it from 1.33.
+func TestAccKubernetesResourceQuotaV1_volumeAttributesClassScope(t *testing.T) {
+	name := testAccResourceQuotaName()
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			skipIfClusterVersionLessThan(t, "1.33.0")
+		},
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesResourceQuotaV1Destroy,
+		Steps: []resource.TestStep{
 			{
-				// Dropping the scope replaces the quota; the selector is new.
 				Config: testAccKubernetesResourceQuotaV1Config_volumeAttributesClassSelector(name),
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-					plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionDestroyBeforeCreate),
-				}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.0.scope_name", "VolumeAttributesClass"),
 					resource.TestCheckTypeSetElemAttr(resourceQuotaResourceName, "spec.0.scope_selector.0.match_expression.0.values.*", "gold"),
@@ -908,42 +918,110 @@ func TestAccKubernetesResourceQuotaV1_disappears(t *testing.T) {
 	})
 }
 
-// Negative validators: each ports a check SDKv2 made at validate time.
+// Negative validators: each config is rejected during planning, before any API call. The null
+// entries were accepted by SDKv2 and silently dropped.
 func TestAccKubernetesResourceQuotaV1_invalidConfig(t *testing.T) {
 	for _, tc := range []struct {
-		name, spec, want string
-		// metadata is an extra line for the metadata block.
-		metadata string
+		name, config, want string
 	}{
-		{"nullLabel", "", `(?s)Invalid Attribute Value.*value must be a string`, `labels    = { keep = "x", optional = null }`},
-		{"invalidQuantity", "spec {\n    hard = {\n      pods = \"abc\"\n    }\n  }", `(?s)Invalid Attribute Value.*hard`, ""},
-		{"nullQuantity", "spec {\n    hard = {\n      pods = null\n    }\n  }", `(?s)Invalid Attribute Value.*quantity`, ""},
-		{"invalidScope", "spec {\n    scopes = [\"Bogus\"]\n  }", `(?s)Invalid Attribute Value.*got:\s+"Bogus"`, ""},
-		{"invalidScopeName", "spec {\n    scope_selector {\n      match_expression {\n        scope_name = \"Bogus\"\n        operator   = \"Exists\"\n      }\n    }\n  }", `(?s)Invalid Attribute Value.*got:\s+"Bogus"`, ""},
-		{"invalidOperator", "spec {\n    scope_selector {\n      match_expression {\n        scope_name = \"PriorityClass\"\n        operator   = \"Bogus\"\n      }\n    }\n  }", `(?s)Invalid Attribute Value.*got:\s+"Bogus"`, ""},
-		{"twoSpecs", "spec {}\n  spec {}", `(?s)spec.*at most 1`, ""},
+		{"nullLabel", testAccKubernetesResourceQuotaV1Config_nullLabel(), `(?s)Invalid Attribute Value.*value must be a string`},
+		{"invalidQuantity", testAccKubernetesResourceQuotaV1Config_invalidPods(`"abc"`), `(?s)Invalid Attribute Value.*hard`},
+		{"nullQuantity", testAccKubernetesResourceQuotaV1Config_invalidPods("null"), `(?s)Invalid Attribute Value.*quantity`},
+		{"invalidScope", testAccKubernetesResourceQuotaV1Config_invalidScope(), `(?s)Invalid Attribute Value.*got:\s+"Bogus"`},
+		{"invalidScopeName", testAccKubernetesResourceQuotaV1Config_invalidMatchExpression("Bogus", "Exists"), `(?s)Invalid Attribute Value.*got:\s+"Bogus"`},
+		{"invalidOperator", testAccKubernetesResourceQuotaV1Config_invalidMatchExpression("PriorityClass", "Bogus"), `(?s)Invalid Attribute Value.*got:\s+"Bogus"`},
+		{"twoSpecs", testAccKubernetesResourceQuotaV1Config_twoSpecs(), `(?s)spec.*at most 1`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resource.ParallelTest(t, resource.TestCase{
 				PreCheck:                 func() { testAccPreCheck(t) },
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Steps: []resource.TestStep{{
-					Config: fmt.Sprintf(`resource "kubernetes_resource_quota_v1" "test" {
-  metadata {
-    name      = "tf-acc-test-invalid"
-    namespace = "default"
-    %s
-  }
-
-  %s
-}
-`, tc.metadata, tc.spec),
+					Config:      tc.config,
 					PlanOnly:    true,
 					ExpectError: regexp.MustCompile(tc.want),
 				}},
 			})
 		})
 	}
+}
+
+func testAccKubernetesResourceQuotaV1Config_nullLabel() string {
+	return `resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = "tf-acc-test-invalid"
+    namespace = "default"
+
+    labels = {
+      keep     = "x"
+      optional = null
+    }
+  }
+}
+`
+}
+
+// invalidPods takes the pods value as an HCL expression, such as "\"abc\"" or "null".
+func testAccKubernetesResourceQuotaV1Config_invalidPods(pods string) string {
+	return fmt.Sprintf(`resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = "tf-acc-test-invalid"
+    namespace = "default"
+  }
+
+  spec {
+    hard = {
+      pods = %s
+    }
+  }
+}
+`, pods)
+}
+
+func testAccKubernetesResourceQuotaV1Config_invalidScope() string {
+	return `resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = "tf-acc-test-invalid"
+    namespace = "default"
+  }
+
+  spec {
+    scopes = ["Bogus"]
+  }
+}
+`
+}
+
+func testAccKubernetesResourceQuotaV1Config_invalidMatchExpression(scopeName, operator string) string {
+	return fmt.Sprintf(`resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = "tf-acc-test-invalid"
+    namespace = "default"
+  }
+
+  spec {
+    scope_selector {
+      match_expression {
+        scope_name = %q
+        operator   = %q
+      }
+    }
+  }
+}
+`, scopeName, operator)
+}
+
+func testAccKubernetesResourceQuotaV1Config_twoSpecs() string {
+	return `resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = "tf-acc-test-invalid"
+    namespace = "default"
+  }
+
+  spec {}
+  spec {}
+}
+`
 }
 
 func testAccKubernetesResourceQuotaV1Config_basic(name string) string {
@@ -1395,9 +1473,24 @@ resource "kubernetes_resource_quota_v1" "test" {
 `, name, cpu, memory, requests)
 }
 
-// withSpecBlock takes the spec lines verbatim, so the omitted-spec and empty-block shapes
-// share one config.
-func testAccKubernetesResourceQuotaV1Config_withSpecBlock(name, spec string) string {
+// noSpec has only the required arguments: no spec block.
+func testAccKubernetesResourceQuotaV1Config_noSpec(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+  }
+}
+`, name)
+}
+
+func testAccKubernetesResourceQuotaV1Config_emptySpec(name string) string {
 	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
   metadata {
     name = %[1]q
@@ -1410,9 +1503,29 @@ resource "kubernetes_resource_quota_v1" "test" {
     namespace = kubernetes_namespace_v1.test.metadata[0].name
   }
 
-%[2]s
+  spec {}
 }
-`, name, spec)
+`, name)
+}
+
+func testAccKubernetesResourceQuotaV1Config_emptyHard(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+  }
+
+  spec {
+    hard = {}
+  }
+}
+`, name)
 }
 
 func testAccKubernetesResourceQuotaV1Config_timeouts(name, timeout string) string {
@@ -1490,15 +1603,12 @@ func TestAccKubernetesResourceQuotaV1_updateDoesNotAffectIgnoredMetadata(t *test
 			name := testAccResourceQuotaName()
 			sameUID := statecheck.CompareValue(compare.ValuesSame())
 
-			// ignoredMap is "" to leave the map out of the configuration, or a line such as
-			// `annotations = {}` to declare it empty.
-			config := func(value, ignoredMap string) string {
-				metadata := []string{fmt.Sprintf("%s = {\n      managed = %q\n    }", tc.managed, value)}
-				if ignoredMap != "" {
-					metadata = append(metadata, ignoredMap)
-				}
-				return tc.providerBlock + testAccKubernetesResourceQuotaV1Config_scenario(name, false,
-					metadata, []string{`hard = { pods = 4 }`}, nil)
+			// config leaves the ignored map out; configEmptyIgnored declares it as {}.
+			config := func(value string) string {
+				return tc.providerBlock + testAccKubernetesResourceQuotaV1Config_managedMetadata(name, tc.managed, value)
+			}
+			configEmptyIgnored := func(value string) string {
+				return tc.providerBlock + testAccKubernetesResourceQuotaV1Config_metadataEntryEmptyMap(name, tc.managed, "managed", value, tc.ignored)
 			}
 
 			// Every step re-plans after applying: an apply that leaves state disagreeing with
@@ -1537,7 +1647,7 @@ func TestAccKubernetesResourceQuotaV1_updateDoesNotAffectIgnoredMetadata(t *test
 				CheckDestroy:             testAccCheckKubernetesResourceQuotaV1Destroy,
 				Steps: []resource.TestStep{
 					{
-						Config:            config("before", ""),
+						Config:            config("before"),
 						ConfigPlanChecks:  settles(),
 						ConfigStateChecks: keepsUID(),
 					},
@@ -1545,7 +1655,7 @@ func TestAccKubernetesResourceQuotaV1_updateDoesNotAffectIgnoredMetadata(t *test
 						// Another controller writes the key Terraform does not manage.
 						PreConfig: func() { testAccInjectQuotaMetadataKey(t, name, tc.ignored, tc.key) },
 						// Filtered out of state, so adopting it plans nothing.
-						Config:            config("before", ""),
+						Config:            config("before"),
 						ConfigPlanChecks:  settles(plancheck.ExpectEmptyPlan()),
 						ConfigStateChecks: ignoredIsNull,
 						Check: resource.ComposeAggregateTestCheckFunc(
@@ -1555,7 +1665,7 @@ func TestAccKubernetesResourceQuotaV1_updateDoesNotAffectIgnoredMetadata(t *test
 					},
 					{
 						// The update the practitioner asked for must not touch the other map.
-						Config:            config("after", ""),
+						Config:            config("after"),
 						ConfigPlanChecks:  update,
 						ConfigStateChecks: keepsUID(ignoredIsNull...),
 						Check:             survived,
@@ -1563,14 +1673,14 @@ func TestAccKubernetesResourceQuotaV1_updateDoesNotAffectIgnoredMetadata(t *test
 					{
 						// null -> {} on the ignored map: a state-only change, since neither
 						// side names a key. The live key must still survive.
-						Config:            config("after", tc.ignored+" = {}"),
+						Config:            configEmptyIgnored("after"),
 						ConfigPlanChecks:  update,
 						ConfigStateChecks: keepsUID(ignoredIsEmpty...),
 						Check:             survived,
 					},
 					{
 						// and back, {} -> null.
-						Config:            config("after", ""),
+						Config:            config("after"),
 						ConfigPlanChecks:  update,
 						ConfigStateChecks: keepsUID(ignoredIsNull...),
 						Check:             survived,

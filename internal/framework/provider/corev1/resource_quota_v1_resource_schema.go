@@ -65,7 +65,10 @@ func (r *ResourceQuotaV1) Schema(ctx context.Context, _ resource.SchemaRequest, 
 							}
 							// Check whether scopes was set in any existing spec item.
 							var state []ResourceQuotaSpecModel
-							req.State.GetAttribute(ctx, path.Root("spec"), &state)
+							resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("spec"), &state)...)
+							if resp.Diagnostics.HasError() {
+								return
+							}
 							for _, sp := range state {
 								if !sp.Scopes.IsNull() && len(sp.Scopes.Elements()) > 0 {
 									resp.RequiresReplace = true

@@ -6,7 +6,6 @@ package corev1_test
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
@@ -103,23 +102,11 @@ func quotaInternalIgnore(field string) []string {
 }
 
 func quotaScenarios() []quotaScenario {
-	generated := func(spec ...string) func(string) string {
+	entry := func(field, key, value string) func(string) string {
 		return func(name string) string {
-			return testAccKubernetesResourceQuotaV1Config_scenario(name, true, nil, spec, nil)
+			return testAccKubernetesResourceQuotaV1Config_metadataEntry(name, field, key, value)
 		}
 	}
-	named := func(metadata []string, spec []string, extra []string) func(string) string {
-		return func(name string) string {
-			return testAccKubernetesResourceQuotaV1Config_scenario(name, false, metadata, spec, extra)
-		}
-	}
-	pods := []string{`hard = { pods = 4 }`}
-	complete := []string{
-		`hard   = { pods = 4, "limits.cpu" = "2", "limits.memory" = "2Gi" }`,
-		`scopes = ["NotTerminating"]`,
-	}
-	completeMetadata := []string{`labels      = { team = "platform" }`, `annotations = { note = "retained" }`}
-	completeTimeouts := []string{`timeouts {`, `  create = "2m"`, `  update = "3m"`, `}`}
 
 	return []quotaScenario{
 		{
@@ -127,18 +114,24 @@ func quotaScenarios() []quotaScenario {
 			config: testAccKubernetesResourceQuotaV1Config_basic, updated: testAccKubernetesResourceQuotaV1Config_metaModified,
 			outcome: quotaRespelled, importIgnore: quotaIgnoreSpelling,
 		},
-		{name: "minimal", config: named(nil, pods, nil)},
-		{name: "generateName", config: generated(pods...), generatedName: true, importIgnore: quotaIgnoreGenerateName},
-		{name: "annotations", config: named([]string{`annotations = { note = "retained" }`}, pods, nil)},
-		{name: "labels", config: named([]string{`labels = { team = "platform" }`}, pods, nil)},
+		{name: "minimal", config: testAccKubernetesResourceQuotaV1Config_minimal},
+		{
+			name: "generateName",
+			config: func(name string) string {
+				return testAccKubernetesResourceQuotaV1Config_generatedName(name, name+"-")
+			},
+			generatedName: true, importIgnore: quotaIgnoreGenerateName,
+		},
+		{name: "annotations", config: entry("annotations", "note", "retained")},
+		{name: "labels", config: entry("labels", "team", "platform")},
 		{
 			name:             "declaredInternalLabel",
-			config:           named([]string{`labels = { "example.kubernetes.io/owner" = "terraform" }`}, pods, nil),
+			config:           entry("labels", "example.kubernetes.io/owner", "terraform"),
 			internalMetadata: "labels",
 		},
 		{
 			name:             "declaredInternalAnnotation",
-			config:           named([]string{`annotations = { "example.kubernetes.io/owner" = "terraform" }`}, pods, nil),
+			config:           entry("annotations", "example.kubernetes.io/owner", "terraform"),
 			internalMetadata: "annotations",
 		},
 		{name: "withScopes", config: testAccKubernetesResourceQuotaV1Config_withScopes},
@@ -185,36 +178,29 @@ func quotaScenarios() []quotaScenario {
 			// `spec {}` and `spec { hard = {} }` have no scenario: the SDKv2 release panics on
 			// both in expandResourceQuotaSpec (structures.go:336), so no such state can exist.
 			name:                "omittedSpec",
-			config:              named(nil, nil, nil),
+			config:              testAccKubernetesResourceQuotaV1Config_noSpec,
 			outcome:             quotaUpdate,
 			sourceNotIdempotent: true,
 		},
 		{
 			// SDKv2 stores null for `{}`, `[]` and an empty timeouts block.
-			name: "emptyValuesName",
-			config: named([]string{`labels      = {}`, `annotations = {}`},
-				[]string{`hard   = { pods = 4 }`, `scopes = []`}, []string{`timeouts {}`}),
+			name:    "emptyValuesName",
+			config:  testAccKubernetesResourceQuotaV1Config_emptyValues,
 			outcome: quotaUpdate, importIgnore: quotaIgnoreTimeouts,
 		},
 		{
-			name: "emptyValuesGenerateName",
-			config: func(name string) string {
-				return testAccKubernetesResourceQuotaV1Config_scenario(name, true,
-					[]string{`labels      = {}`, `annotations = {}`},
-					[]string{`hard   = { pods = 4 }`, `scopes = []`}, []string{`timeouts {}`})
-			},
+			name:    "emptyValuesGenerateName",
+			config:  testAccKubernetesResourceQuotaV1Config_emptyValuesGenerateName,
 			outcome: quotaUpdate, generatedName: true, importIgnore: quotaConcat(quotaIgnoreGenerateName, quotaIgnoreTimeouts),
 		},
 		{
 			name:         "completeName",
-			config:       named(completeMetadata, complete, completeTimeouts),
+			config:       testAccKubernetesResourceQuotaV1Config_migrationComplete,
 			importIgnore: quotaIgnoreTimeouts,
 		},
 		{
-			name: "completeGenerateName",
-			config: func(name string) string {
-				return testAccKubernetesResourceQuotaV1Config_scenario(name, true, completeMetadata, complete, completeTimeouts)
-			},
+			name:          "completeGenerateName",
+			config:        testAccKubernetesResourceQuotaV1Config_migrationCompleteGenerateName,
 			generatedName: true,
 			importIgnore:  quotaConcat(quotaIgnoreGenerateName, quotaIgnoreTimeouts),
 		},
@@ -645,44 +631,225 @@ func testAccCheckQuotaMetadataKey(name, field, key string) resource.TestCheckFun
 	}
 }
 
-// testAccKubernetesResourceQuotaV1Config_scenario assembles a config from lines, so the
-// scenarios in this file share one shape. A nil spec omits the block; an empty one writes
-// `spec {}`. The quota and its namespace share the given name.
-func testAccKubernetesResourceQuotaV1Config_scenario(name string, generated bool, metadata, spec, extra []string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "resource \"kubernetes_namespace_v1\" \"test\" {\n  metadata {\n    name = %q\n  }\n}\n\n", name)
-	b.WriteString("resource \"kubernetes_resource_quota_v1\" \"test\" {\n  metadata {\n")
-	if generated {
-		fmt.Fprintf(&b, "    generate_name = %q\n", name+"-")
-	} else {
-		fmt.Fprintf(&b, "    name = %q\n", name)
-	}
-	b.WriteString("    namespace = kubernetes_namespace_v1.test.metadata[0].name\n")
-	for _, line := range metadata {
-		fmt.Fprintf(&b, "    %s\n", line)
-	}
-	b.WriteString("  }\n")
-	if spec != nil {
-		b.WriteString("\n  spec {\n")
-		for _, line := range spec {
-			fmt.Fprintf(&b, "    %s\n", line)
-		}
-		b.WriteString("  }\n")
-	}
-	if len(extra) > 0 {
-		b.WriteString("\n")
-		for _, line := range extra {
-			fmt.Fprintf(&b, "  %s\n", line)
-		}
-	}
-	b.WriteString("}\n")
-	return b.String()
+// The migration configs below must also be valid for the SDKv2 release: no scope it
+// rejected, no null map entry. The quota and its namespace share the given name.
+
+func testAccKubernetesResourceQuotaV1Config_minimal(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+  }
+
+  spec {
+    hard = {
+      pods = 4
+    }
+  }
+}
+`, name)
+}
+
+// metadataEntry declares one entry in one metadata map: field is "labels" or "annotations".
+func testAccKubernetesResourceQuotaV1Config_metadataEntry(name, field, key, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+
+    %[2]s = {
+      %[3]q = %[4]q
+    }
+  }
+
+  spec {
+    hard = {
+      pods = 4
+    }
+  }
+}
+`, name, field, key, value)
+}
+
+// metadataEntryEmptyMap is metadataEntry with the other map, emptyField, declared as {}.
+func testAccKubernetesResourceQuotaV1Config_metadataEntryEmptyMap(name, field, key, value, emptyField string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+
+    %[2]s = {
+      %[3]q = %[4]q
+    }
+
+    %[5]s = {}
+  }
+
+  spec {
+    hard = {
+      pods = 4
+    }
+  }
+}
+`, name, field, key, value, emptyField)
 }
 
 // managedMetadata is the shape both upgrade paths use for ignored-metadata coverage: one managed
 // key in field, the other map never mentioned.
 func testAccKubernetesResourceQuotaV1Config_managedMetadata(name, field, value string) string {
-	return testAccKubernetesResourceQuotaV1Config_scenario(name, false,
-		[]string{fmt.Sprintf("%s = {\n      managed = %q\n    }", field, value)},
-		[]string{`hard = { pods = 4 }`}, nil)
+	return testAccKubernetesResourceQuotaV1Config_metadataEntry(name, field, "managed", value)
+}
+
+// emptyValues declares every collection SDKv2 stored as null when empty.
+func testAccKubernetesResourceQuotaV1Config_emptyValues(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name        = %[1]q
+    namespace   = kubernetes_namespace_v1.test.metadata[0].name
+    labels      = {}
+    annotations = {}
+  }
+
+  spec {
+    hard = {
+      pods = 4
+    }
+
+    scopes = []
+  }
+
+  timeouts {}
+}
+`, name)
+}
+
+func testAccKubernetesResourceQuotaV1Config_emptyValuesGenerateName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    generate_name = "%[1]s-"
+    namespace     = kubernetes_namespace_v1.test.metadata[0].name
+    labels        = {}
+    annotations   = {}
+  }
+
+  spec {
+    hard = {
+      pods = 4
+    }
+
+    scopes = []
+  }
+
+  timeouts {}
+}
+`, name)
+}
+
+// migrationComplete sets every argument the SDKv2 release accepts.
+func testAccKubernetesResourceQuotaV1Config_migrationComplete(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    name      = %[1]q
+    namespace = kubernetes_namespace_v1.test.metadata[0].name
+
+    labels = {
+      team = "platform"
+    }
+
+    annotations = {
+      note = "retained"
+    }
+  }
+
+  spec {
+    hard = {
+      pods            = 4
+      "limits.cpu"    = "2"
+      "limits.memory" = "2Gi"
+    }
+
+    scopes = ["NotTerminating"]
+  }
+
+  timeouts {
+    create = "2m"
+    update = "3m"
+  }
+}
+`, name)
+}
+
+func testAccKubernetesResourceQuotaV1Config_migrationCompleteGenerateName(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_namespace_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+}
+
+resource "kubernetes_resource_quota_v1" "test" {
+  metadata {
+    generate_name = "%[1]s-"
+    namespace     = kubernetes_namespace_v1.test.metadata[0].name
+
+    labels = {
+      team = "platform"
+    }
+
+    annotations = {
+      note = "retained"
+    }
+  }
+
+  spec {
+    hard = {
+      pods            = 4
+      "limits.cpu"    = "2"
+      "limits.memory" = "2Gi"
+    }
+
+    scopes = ["NotTerminating"]
+  }
+
+  timeouts {
+    create = "2m"
+    update = "3m"
+  }
+}
+`, name)
 }

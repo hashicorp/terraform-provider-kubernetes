@@ -42,6 +42,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
 | Resource | `kubernetes_config_map_v1` | v3.7.0 | [ConfigMap resource](#resource-kubernetes_config_map_v1) |
+| Resource | `kubernetes_resource_quota_v1` | v3.7.0 | [ResourceQuota resource](#resource-kubernetes_resource_quota_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -254,6 +255,32 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty maps. Verify that the plan does not replace the Config Map. See the [ConfigMap resource reference](../resources/config_map_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_resource_quota_v1
+
+- **Before upgrading:** A resource quota without a `spec` block is the exception to an empty plan: earlier versions store an empty `spec` for it and plan an update on every run and after import. This version fixes that. After upgrading, the first plan can show that update once more; applying it changes Terraform state only, and the next plan is empty.
+- **One-time in-place update:** After upgrading or moving state, `metadata[0].generate_name` changes from `""` to `null` when it is not set, and `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)`, also with `terraform plan -refresh=false`. This does not replace the resource quota and settles after one apply.
+- **Quantities:** Values in `spec[0].hard` keep the spelling you configure (for example `2048Mi`, `1000m` or `0.5`) even though the Kubernetes API returns the canonical form (`2Gi`, `1`, `500m`). A one-time update that changes Terraform state only shows on the first plan after upgrading or moving, when you change only the spelling of a value in the configuration, and on the first plan after importing a resource quota whose configured spelling differs from the API's. Nothing is written to Kubernetes.
+- **Empty collections:** `hard = {}`, `scopes = []` and `values = []` are kept as configured, where SDKv2 stored `null`. The first plan after upgrading, moving or importing can show a one-time update that changes Terraform state only.
+- **Empty spec blocks:** `spec {}` and `spec { hard = {} }` made earlier versions crash. They now work.
+- **Null map entries:** `metadata.labels`, `metadata.annotations` and `spec.hard` entries must not be `null`. Earlier versions silently dropped such entries; they are now rejected during planning. Remove them or provide values. Omitting the whole map or setting it to `null` remains supported.
+- **Name and generated name:** Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning. Removing `generate_name` replaces the resource quota; to keep it, remove `generate_name` and add `lifecycle { ignore_changes = [metadata[0].generate_name] }`. Review the plan before applying.
+- **Timeouts:** After an import, a configuration with a `timeouts` block shows a one-time update that changes Terraform state only. Removing an empty `timeouts {}` block does the same.
+- **Scopes:** `scopes` and `scope_selector.match_expression.scope_name` now also accept `CrossNamespacePodAffinity` and `VolumeAttributesClass`.
+- **Import:** String import IDs must contain a non-empty namespace and name (`namespace/name`). Identity imports are new and require Terraform 1.12 or later; an omitted namespace defaults to `default`.
+
+### Moving from kubernetes_resource_quota
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_resource_quota` resource to `kubernetes_resource_quota_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_resource_quota.example
+  to   = kubernetes_resource_quota_v1.example
+}
+```
+
+Moved state shows the same one-time updates as an upgrade. Verify that the plan does not replace the resource quota. See the [ResourceQuota resource reference](../resources/resource_quota_v1.md#behavior-notes) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

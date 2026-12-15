@@ -24,15 +24,16 @@ import (
 	corev1api "k8s.io/api/core/v1"
 )
 
-// resourceQuotaScopes lists the scope names SDKv2 accepted for both spec.scopes and
-// match_expression.scope_name. Upstream defines more scopes; accepting them would widen
-// validation beyond SDKv2, so the list stays as it was.
+// resourceQuotaScopes lists the scope names the Kubernetes API accepts, for both spec.scopes
+// and match_expression.scope_name. SDKv2 accepted only the first five.
 var resourceQuotaScopes = []string{
 	string(corev1api.ResourceQuotaScopeTerminating),
 	string(corev1api.ResourceQuotaScopeNotTerminating),
 	string(corev1api.ResourceQuotaScopeBestEffort),
 	string(corev1api.ResourceQuotaScopeNotBestEffort),
 	string(corev1api.ResourceQuotaScopePriorityClass),
+	string(corev1api.ResourceQuotaScopeCrossNamespacePodAffinity),
+	string(corev1api.ResourceQuotaScopeVolumeAttributesClass),
 }
 
 // Schema implements [resource.Resource].
@@ -50,8 +51,7 @@ func (r *ResourceQuotaV1) Schema(ctx context.Context, _ resource.SchemaRequest, 
 			"metadata": common.NamespacedMetadataSchema("resource quota", true),
 			"spec": schema.ListNestedBlock{
 				Description: "Spec defines the desired quota. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status",
-				// Optional in SDKv2: no IsRequired. MaxItems: 1.
-				Validators: []validator.List{listvalidator.SizeAtMost(1)},
+				Validators:  []validator.List{listvalidator.SizeAtMost(1)},
 				// If the spec block is removed entirely while scopes was set, the Kubernetes API
 				// rejects the resulting patch with "field is immutable". The scopes attribute's
 				// own RequiresReplaceIf never fires because it is not present in the plan at all
@@ -160,9 +160,9 @@ func (r *ResourceQuotaV1) Schema(ctx context.Context, _ resource.SchemaRequest, 
 
 // IdentitySchema implements [resource.ResourceWithIdentity].
 //
-// SDKv2 resource_quota_v1 declared no identity (Decision 1, option B: this migration adds
-// one). The version matches common.IdentitySchemaVersion so it lines up with every other
-// namespaced resource, and namespace is OptionalForImport like resourceIdentitySchemaNamespaced.
+// SDKv2 resource_quota_v1 declared no identity; this migration adds one. The version matches
+// common.IdentitySchemaVersion so it lines up with every other namespaced resource, and
+// namespace is OptionalForImport like resourceIdentitySchemaNamespaced.
 func (r *ResourceQuotaV1) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = common.NamespacedIdentitySchema()
 }

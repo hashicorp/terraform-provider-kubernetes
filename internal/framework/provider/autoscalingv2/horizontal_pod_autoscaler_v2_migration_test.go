@@ -15,8 +15,7 @@ import (
 )
 
 const (
-	// hpaSDKv2ProviderVersion is the last release in which kubernetes_horizontal_pod_autoscaler_v2
-	// was implemented with SDKv2.
+	// Pin the release that produces the source state for the upgrade tests.
 	hpaSDKv2ProviderVersion = "3.5.0"
 	// hpaPreIdentityProviderVersion is the last release before resource identity was added.
 	hpaPreIdentityProviderVersion = "2.37.1"
@@ -36,10 +35,12 @@ func hpaMigrationScenarios() []hpaMigrationScenario {
 			sdkv2:     testAccHorizontalPodAutoscalerV2SDKv2Config_minimal,
 			framework: testAccHorizontalPodAutoscalerV2Config_minimal,
 			checks: []resource.TestCheckFunc{
-				// SDKv2 sent an empty behavior, so Kubernetes filled in the default rules.
+				// The source release sent an empty behavior, so Kubernetes filled in the
+				// default rules.
 				resource.TestCheckResourceAttr(hpaV2ResourceName, "spec.0.behavior.scale_up.select_policy", "Max"),
 				resource.TestCheckResourceAttr(hpaV2ResourceName, "spec.0.behavior.scale_down.policy.#", "1"),
-				// SDKv2 stored 0 for the scale-down window that Kubernetes leaves unset.
+				// The source state records zero for the scale-down window that Kubernetes
+				// leaves unset.
 				resource.TestCheckNoResourceAttr(hpaV2ResourceName, "spec.0.behavior.scale_down.stabilization_window_seconds"),
 				resource.TestCheckResourceAttr(hpaV2ResourceName, "spec.0.metric.0.resource.target.average_utilization", "80"),
 				resource.TestCheckNoResourceAttr(hpaV2ResourceName, "spec.0.metric.0.resource.target.value"),

@@ -70,9 +70,8 @@ func (r *ServiceV1) ModifyPlan(ctx context.Context, req resource.ModifyPlanReque
 				continue
 			}
 			desired := prior
-			// SDKv2 stores both null and empty for an omitted collection.
-			// Keep either representation, but do not make removal of owned
-			// nonempty collections sticky through Optional+Computed.
+			// Keep null or empty for an omitted collection, but clear a previously nonempty
+			// managed collection on removal.
 			if serviceCollectionHasElements(prior) {
 				desired = rule.nullValue
 				clearing = true

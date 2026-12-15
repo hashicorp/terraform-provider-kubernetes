@@ -1,0 +1,67 @@
+---
+subcategory: "resource/v1"
+page_title: "Kubernetes: kubernetes_resource_claim_template_v1"
+description: |-
+  A ResourceClaimTemplate describes the ResourceClaim that Kubernetes creates for each Pod that uses it.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/resource_claim_template_v1/example_1.tf"}}
+
+Each Pod of the Deployment gets its own ResourceClaim for one device of the
+`gpu.example.com` class. The Pod names the template in `resource_claims`, and
+the container uses the devices of the claim by naming it in
+`resources.claims`. Kubernetes deletes a generated claim with its Pod. A DRA
+driver must run in the cluster for the claims to get devices; until then the
+Pods stay pending.
+
+### Alternatives and driver configuration
+
+{{tffile "examples/resources/resource_claim_template_v1/example_2.tf"}}
+
+The scheduler allocates the first `first_available` subrequest it can
+satisfy: one device with at least 40Gi of memory, or else two devices on the
+same NUMA node. The `config` applies only when the `pair` subrequest is
+allocated. The generated claims carry the `team = "ml"` label.
+
+## Changes
+
+Kubernetes does not allow the `spec` of a ResourceClaimTemplate to change, so
+Terraform replaces the template when it does. Claims that Kubernetes already
+generated keep the spec they were created with; Pods created afterwards get
+claims from the new template. Labels and annotations of the template are
+updated in place.
+
+Dynamic Resource Allocation is served as `resource.k8s.io/v1` from Kubernetes
+1.34. Some request fields need a newer Kubernetes version or a feature gate,
+as their descriptions say; a cluster that does not keep such a field fails the
+apply with an error.
+
+## Import
+
+A ResourceClaimTemplate can be imported using its namespace and name, e.g.
+
+```
+$ terraform import kubernetes_resource_claim_template_v1.example default/single-gpu
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_resource_claim_template_v1.example
+  identity = {
+    api_version = "resource.k8s.io/v1"
+    kind        = "ResourceClaimTemplate"
+    namespace   = "default"
+    name        = "single-gpu"
+  }
+}
+```

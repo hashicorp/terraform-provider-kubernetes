@@ -31,11 +31,9 @@ func TestLabelsValidator(t *testing.T) {
 		{"unknown map is not validated", types.MapUnknown(types.StringType), 0},
 		{"valid key and value", labels(map[string]attr.Value{"app.kubernetes.io/name": types.StringValue("web")}), 0},
 		{"unknown value is deferred to apply", labels(map[string]attr.Value{"env": types.StringUnknown()}), 0},
-		// The reason for this change: SDKv2's validateLabels rejects non-string values.
 		{"null value is rejected", labels(map[string]attr.Value{"env": types.StringNull()}), 1},
 		{"invalid key is rejected", labels(map[string]attr.Value{"bad key!": types.StringValue("x")}), 1},
 		{"invalid value is rejected", labels(map[string]attr.Value{"env": types.StringValue("not valid!")}), 1},
-		// Unlike SDKv2, which returns at the first null, every error is reported.
 		{"all errors reported, not just the first null", labels(map[string]attr.Value{
 			"a":        types.StringNull(),
 			"b":        types.StringNull(),
@@ -156,9 +154,8 @@ func TestValidatorDiagnosticFormat(t *testing.T) {
 	}
 }
 
-// TestAnnotationsValidator covers null-value rejection. SDKv2's
-// validateAnnotations checks keys only; Terraform passes null elements through, and an
-// unchecked null causes a misleading apply error on Create and a permanent diff on Update.
+// TestAnnotationsValidator checks null values at validation time, before they can cause a
+// conversion error or a permanent diff.
 func TestAnnotationsValidator(t *testing.T) {
 	t.Parallel()
 
@@ -196,10 +193,8 @@ func TestAnnotationsValidator(t *testing.T) {
 	}
 }
 
-// TestRBACNameValidator covers the RBAC name rule, which is deliberately laxer than the DNS
-// one used elsewhere. RBAC names are path segments: "system:controller:foo" is a real
-// ClusterRole name, and SDKv2 has always accepted it via validateRBACNameFunc. Using the DNS
-// subdomain rule here would reject names both Kubernetes and every released provider accept.
+// TestRBACNameValidator verifies path-segment validation, including names with colons that DNS
+// validation would reject.
 func TestRBACNameValidator(t *testing.T) {
 	t.Parallel()
 
@@ -235,9 +230,8 @@ func TestRBACNameValidator(t *testing.T) {
 	}
 }
 
-// TestDataSourceMetadataValidatorsAcceptNullValues pins the one difference between the
-// data-source and resource map validators: a null value is accepted, because SDKv2's data
-// sources accepted it. Key validation must stay identical.
+// TestDataSourceMetadataValidatorsAcceptNullValues verifies that data sources accept null map
+// values but still validate keys.
 func TestDataSourceMetadataValidatorsAcceptNullValues(t *testing.T) {
 	t.Parallel()
 

@@ -132,6 +132,15 @@ func SkipIfClusterVersionLessThan(t *testing.T, minimum string) {
 	}
 }
 
+// SkipIfClusterVersionAtLeast skips a test of what only clusters older than
+// version do.
+func SkipIfClusterVersionAtLeast(t *testing.T, version string) {
+	t.Helper()
+	if !ClusterVersion(t).LessThan(gversion.Must(gversion.NewVersion(version))) {
+		t.Skipf("This test only runs on cluster versions below %s", version)
+	}
+}
+
 // FeatureSteps returns the steps for a configuration that uses a Kubernetes
 // feature enabled by default from minimum. An older cluster must refuse the
 // configuration with an error naming the feature; any other cluster applies it.

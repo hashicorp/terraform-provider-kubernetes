@@ -151,8 +151,8 @@ func TestPDBSchemaContract(t *testing.T) {
 		t.Fatalf("unexpected schema surface: %#v", s)
 	}
 	r := NewPodDisruptionBudgetV1()
-	if _, ok := r.(resource.ResourceWithIdentity); ok {
-		t.Fatal("PDB must not gain a new identity")
+	if _, ok := r.(resource.ResourceWithIdentity); !ok {
+		t.Fatal("PDB must have a resource identity")
 	}
 	if _, ok := r.(resource.ResourceWithMoveState); ok {
 		t.Fatal("policy/v1beta1 is not a compatible alias")
@@ -251,8 +251,8 @@ func TestPDBProtocolValidation(t *testing.T) {
 }
 
 func TestPDBProtocolNameAndGenerateName(t *testing.T) {
-	// SDKv2's namespaced metadata accepted both; the API uses name. Preserve
-	// that configuration during migration and warn without making it invalid.
+	// When both names are set, Kubernetes uses name. Warn without invalidating existing
+	// configuration.
 	model := pdbTestModel()
 	model.Metadata[0].GenerateName = types.StringValue("budget-")
 	server := providerserver.NewProtocol6(pdbProtocolProvider{})()

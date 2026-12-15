@@ -41,17 +41,16 @@ func testAccPriorityClassMoveState(t *testing.T, sdkv2Version, config string) {
 	testAccPriorityClassMoveStateWithAction(t, sdkv2Version, config, plancheck.ResourceActionNoop)
 }
 
-// testAccPriorityClassMoveStateExpectingUpdate is for `labels = {}` and `annotations = {}`:
-// SDKv2 stored them as null, so the first plan after the move updates state to `{}`.
+// testAccPriorityClassMoveStateExpectingUpdate covers explicitly empty metadata maps stored as
+// null. The first plan after the move reconciles them to {}.
 func testAccPriorityClassMoveStateExpectingUpdate(t *testing.T, sdkv2Version, config string) {
 	t.Helper()
 	testAccPriorityClassMoveStateWithAction(t, sdkv2Version, config, plancheck.ResourceActionUpdate)
 }
 
-// testAccPriorityClassMoveStateWithAction applies config as kubernetes_priority_class under
-// an SDKv2 release, plans the move without applying it (PlanOnly), then applies it. The
-// object keeps its uid (not replaced) and resource_version (not modified).
-// Cross-type moved needs Terraform 1.8 or later.
+// testAccPriorityClassMoveStateWithAction first plans the move from the deprecated type without
+// applying, then applies it. Neither step may change the object's UID or resource version.
+// Cross-type moves require Terraform 1.8 or later.
 func testAccPriorityClassMoveStateWithAction(t *testing.T, sdkv2Version, config string, action plancheck.ResourceActionType) {
 	t.Helper()
 
@@ -108,7 +107,7 @@ func testAccPriorityClassMoveStateWithAction(t *testing.T, sdkv2Version, config 
 	})
 }
 
-// Moved from SDKv2 (v3.5.0)
+// Move from the deprecated type on provider 3.5.0.
 
 func TestAccPriorityClassV1_MoveStateFromUnversioned_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -226,8 +225,8 @@ func TestAccPriorityClassV1_MoveStateFromUnversioned_generateNameUpdate(t *testi
 	})
 }
 
-// The SDKv2 alias never had an identity, so MoveState builds one. Identity is visible in
-// state only from Terraform 1.12.
+// The deprecated type has no stored identity, so MoveState builds it. Identity is visible in
+// state from Terraform 1.12.
 func TestAccPriorityClassV1_MoveStateFromUnversioned_identity(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesPriorityClassV1Config_basic(name)
@@ -330,7 +329,7 @@ moved {
 `, name)
 }
 
-// Moved from SDKv2 (v2.37.1)
+// Move from the deprecated type on provider 2.37.1.
 
 func TestAccPriorityClassV1_MoveStateFromUnversionedPreIdentity_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-move-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))

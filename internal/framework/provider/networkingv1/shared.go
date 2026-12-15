@@ -54,7 +54,7 @@ func networkingMetadataSchema(objectName string, namespaced bool) schema.ListNes
 	if namespaced {
 		block = common.NamespacedMetadataSchema(objectName, true)
 	}
-	// Preserve SDKv2's stored zero value, including refresh-disabled upgrade plans.
+	// Retain the stored zero value even when the plan skips refresh.
 	generateName := block.NestedObject.Attributes["generate_name"].(schema.StringAttribute)
 	generateName.Computed = true
 	generateName.Default = stringdefault.StaticString("")
@@ -69,9 +69,8 @@ func networkingMetadataSchema(objectName string, namespaced bool) schema.ListNes
 	return block
 }
 
-// SDKv2 can persist an omitted collection as null on create and empty after a
-// later refresh. Computed ownership permits retaining that empty state without
-// changing outputs, while removal of previously nonempty configuration still clears it.
+// An omitted collection may be null after create or empty after refresh. Preserve either empty
+// representation, but clear a previously nonempty collection on removal.
 type networkingEmptyCollectionPlanModifier struct{}
 
 func (networkingEmptyCollectionPlanModifier) Description(context.Context) string {

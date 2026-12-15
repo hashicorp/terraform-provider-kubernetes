@@ -33,9 +33,6 @@ func (r *RoleV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *resou
 			},
 		},
 		Blocks: map[string]schema.Block{
-			// Role is namespaced, so this is the namespaced variant. common reproduces
-			// SDKv2's namespacedMetadataSchema("role", true) attribute for attribute,
-			// including the descriptions, so the generated docs do not churn.
 			"metadata": common.MetadataSchemaRBAC("role", true, true),
 			"rule": schema.ListNestedBlock{
 				MarkdownDescription: "(Required) Rule defining a set of permissions for the role. At least one `rule` block must be present.",

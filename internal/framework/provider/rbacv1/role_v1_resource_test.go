@@ -346,9 +346,8 @@ func TestAccRole_importInvalidIdentity(t *testing.T) {
 }
 
 func TestAccRole_basic(t *testing.T) {
-	// Colons are deliberate: RBAC names are path segments, not DNS subdomains, and SDKv2
-	// validates them with validateRBACNameFunc (schema_rbac.go). "system:controller:foo" is
-	// a real ClusterRole name, so this fixture guards that the RBAC override is in place.
+	// The colon in "system:controller:foo" exercises RBAC path-segment validation rather than
+	// DNS-subdomain validation.
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	resourceName := "kubernetes_role_v1.test"
 
@@ -643,10 +642,8 @@ func TestAccRole_identity(t *testing.T) {
 func TestAccRole_nameAndGenerateName(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 
-	// Setting both is rejected. SDKv2's namespaced schema declared the conflict against an
-	// unresolvable path so it never fired, but the combination was never meaningful — the
-	// API ignores generate_name whenever name is present. See the note on
-	// TestAccRole_movedFromAlias_nameAndGenerateName for the upgrade impact.
+	// Kubernetes ignores generate_name when name is set. Reject the combination for Roles; see
+	// the alias-move test for existing configurations.
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		CheckDestroy:             testAccRoleCheckDestroy,
@@ -662,9 +659,8 @@ func TestAccRole_nameAndGenerateName(t *testing.T) {
 func TestAccRole_nullMetadata(t *testing.T) {
 	name := "tf-acc-test-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
 
-	// A null map value is rejected at plan, matching SDKv2's validateLabels and
-	// validateAnnotations. Role previously accepted it and silently dropped the key, so
-	// every later plan showed the key being added back.
+	// Reject null metadata values at plan time. If omitted from the API payload, the key would
+	// reappear in every subsequent plan.
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		CheckDestroy:             testAccRoleCheckDestroy,

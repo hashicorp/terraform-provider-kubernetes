@@ -23,11 +23,10 @@ import (
 	autoscalingv2api "k8s.io/api/autoscaling/v2"
 )
 
-// schemaVersion 1 replaces the SDKv2 list blocks under spec.metric and spec.behavior with
-// nested attributes.
+// Schema version 1 represents metric and behavior as nested attributes rather than blocks.
 const schemaVersion = 1
 
-// singleRequiredBlock reproduces SDKv2's Required + MaxItems: 1 for a list block.
+// singleRequiredBlock declares a list block with exactly one element.
 func singleRequiredBlock() []validator.List {
 	return []validator.List{
 		listvalidator.IsRequired(),

@@ -46,8 +46,8 @@ func TestAccKubernetesDataSourceNamespaceV1_basic(t *testing.T) {
 	})
 }
 
-// TestAccKubernetesDataSourceNamespaceV1_not_found verifies the 404 path: no error,
-// id still set to the requested name, and unset metadata recorded as SDKv2 zero values.
+// A missing namespace is not an error: keep its requested name as the ID and record zero values
+// for unset metadata.
 func TestAccKubernetesDataSourceNamespaceV1_not_found(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-ns-absent-%s", acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum))
 
@@ -157,8 +157,7 @@ func TestAccKubernetesDataSourceNamespaceV1_disappearance(t *testing.T) {
 	})
 }
 
-// namespaceNotFoundStateChecks asserts the 404 state shape: SDKv2 zero values for
-// unset metadata, and a null spec. Shared so the plain and migration tests cannot drift.
+// namespaceNotFoundStateChecks asserts zero values for missing metadata and null for spec.
 func namespaceNotFoundStateChecks() []statecheck.StateCheck {
 	meta := func(field string) tfjsonpath.Path {
 		return tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey(field)

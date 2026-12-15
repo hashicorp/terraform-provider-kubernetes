@@ -81,6 +81,7 @@ func (r *BackendTLSPolicyResource) Read(ctx context.Context, req resource.ReadRe
 		resp.Diagnostics.AddError("Invalid BackendTLSPolicy state", err.Error())
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, backendTLSPolicyIdentity(namespace, name))...)
 	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -124,7 +125,6 @@ func (r *BackendTLSPolicyResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, backendTLSPolicyIdentity(namespace, name))...)
 }
 
 func (r *BackendTLSPolicyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

@@ -6,7 +6,7 @@ package podspec
 // Options selects the per-resource variations of the PodSpec. It must stay
 // comparable: For builds each distinct value once.
 type Options struct {
-	// Immutable forces replacement for every field SDKv2 declared ForceNew: !isUpdatable.
+	// Immutable enables replacement for fields that an immutable Pod spec cannot update.
 	Immutable bool
 	// Template selects pod-template semantics. Admission does not change a
 	// template, so it records every toleration and keeps the priority_class_name default.
@@ -51,7 +51,7 @@ func CronJob() Options {
 	return Options{Template: true, RestartPolicy: "Never", SpecForceNew: true}
 }
 
-// forceNew is a field's SDKv2 ForceNew declaration.
+// forceNew specifies when changing a field replaces its owner.
 type forceNew uint8
 
 const (

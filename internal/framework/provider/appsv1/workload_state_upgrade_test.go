@@ -23,8 +23,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
-// These synthetic source states exercise every released source-version route.
-// The resources empty list models SDKv2's omitted init-container resources.
+// These fixtures cover each released state version. The empty resources list represents omitted
+// init-container resources.
 func TestWorkloadSingletonStateMigration(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {

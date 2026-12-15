@@ -241,11 +241,26 @@ func (r *PersistentVolumeV1) planReplacementPreflight(ctx context.Context, req r
 		resp.Diagnostics.AddAttributeError(path.Root("spec"), "Invalid persistent volume", err.Error())
 		return
 	}
-	_, err = conn.CoreV1().PersistentVolumes().Create(ctx, &corev1.PersistentVolume{ObjectMeta: metadata, Spec: *spec},
+	volumes := conn.CoreV1().PersistentVolumes()
+	preview, err := volumes.Create(ctx, &corev1.PersistentVolume{ObjectMeta: metadata, Spec: *spec},
 		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+	err = sameNamePreview(err, renamed, func(generateName string) error {
+		unnamed := *metadata.DeepCopy()
+		unnamed.Name, unnamed.GenerateName = "", generateName
+		var retryErr error
+		preview, retryErr = volumes.Create(ctx, &corev1.PersistentVolume{ObjectMeta: unnamed, Spec: *spec},
+			metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+		return retryErr
+	})
 	if reason := replacementRejection(err, renamed); reason != "" {
 		refuseReplacement(&resp.Diagnostics, volumeObject, reason)
 		return
+	}
+	if err == nil {
+		if dropped := attributesClassDropped(spec.VolumeAttributesClassName, preview.Spec.VolumeAttributesClassName, volumeObject); dropped != nil {
+			refuseReplacement(&resp.Diagnostics, volumeObject, dropped.Error())
+			return
+		}
 	}
 	// The plan is the user's to approve; say what it costs for storage.
 	if claim := persistentVolumeSpecPart(state.Spec, "claim_ref").ClaimRef; claim != nil {

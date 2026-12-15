@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 
 	arv1 "k8s.io/api/admissionregistration/v1"
@@ -98,6 +99,11 @@ func (r *ValidatingAdmissionPolicy) Read(ctx context.Context, req resource.ReadR
 	}
 
 	name := state.Metadata.Name.ValueString()
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, ValidatingAdmissionPolicyIdentityModel{
+		APIVersion: types.StringValue("admissionregistration.k8s.io/v1"),
+		Kind:       types.StringValue("ValidatingAdmissionPolicy"),
+		Name:       types.StringValue(name),
+	})...)
 	out, err := conn.AdmissionregistrationV1().ValidatingAdmissionPolicies().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		resp.State.RemoveResource(ctx)
@@ -123,13 +129,6 @@ func (r *ValidatingAdmissionPolicy) Read(ctx context.Context, req resource.ReadR
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-
-	identity := ValidatingAdmissionPolicyIdentityModel{
-		APIVersion: types.StringValue("admissionregistration.k8s.io/v1"),
-		Kind:       types.StringValue("ValidatingAdmissionPolicy"),
-		Name:       types.StringValue(out.Name),
-	}
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, identity)...)
 }
 
 func (r *ValidatingAdmissionPolicy) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {

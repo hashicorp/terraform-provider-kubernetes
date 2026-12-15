@@ -16,10 +16,9 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 )
 
-// MetadataPatchOps mirrors SDKv2 patchMetadata, skipping maps with no managed keys.
-// pathPrefix is the metadata JSON Pointer, e.g. "/metadata/".
-// Adding the first managed key still replaces the whole map, as in SDKv2;
-// see FIX_namespace_v1_metadata_patch_ops.md for this provider-wide limitation.
+// MetadataPatchOps compares managed labels and annotations. Adding the first managed key
+// replaces the entire live map; use MetadataPatchOpsAgainstLive when other clients' keys must
+// survive.
 func MetadataPatchOps(pathPrefix string, state, plan MetadataModel) kubernetes.PatchOperations {
 	return BaseMetadataPatchOps(pathPrefix, state.MetadataBase, plan.MetadataBase)
 }
@@ -143,8 +142,7 @@ func FlattenMetadata(ctx context.Context, k8MetaObj metav1.ObjectMeta, prior []M
 	base, diags := FlattenBaseMetadata(ctx, k8MetaObj, priorMeta, ignoreAnnotations, ignoreLabels)
 	metadata := MetadataModel{MetadataBase: base, GenerateName: types.StringNull()}
 
-	// generate_name is Optional but not Computed, so an absent value must stay null
-	// rather than becoming "". SDKv2 achieved the same by omitting the map key.
+	// generate_name is optional, not computed: leave it null if the server returned no prefix.
 	if k8MetaObj.GenerateName != "" {
 		metadata.GenerateName = types.StringValue(k8MetaObj.GenerateName)
 	}
@@ -237,28 +235,14 @@ func FlattenNamespacedMetadata(ctx context.Context, k8MetaObj metav1.ObjectMeta,
 	return []NamespacedMetadataModel{{MetadataModel: base[0], Namespace: types.StringValue(k8MetaObj.Namespace)}}, diags
 }
 
-// FlattenDataSourceMetadataFields converts a Kubernetes ObjectMeta into the data source metadata
-// model. It is the counterpart of SDKv2's flattenMetadataFields (kubernetes/structures.go),
-// and the important thing about it is what it does *not* do: no filtering.
-//
-// The resource path strips internal keys and anything matching ignore_labels /
-// ignore_annotations, because a resource has to distinguish what the practitioner manages
-// from what the cluster added. A data source manages nothing — it reports what is there — so
-// SDKv2 passes the API response through untouched, and keys like
-// kubernetes.io/metadata.name are expected to appear. Filtering here would hide data that
-// practitioners read today.
+// FlattenDataSourceMetadataFields returns the object's metadata without filtering internal or
+// ignored keys. A data source observes the object; it does not manage those keys.
 func FlattenDataSourceMetadataFields(ctx context.Context, k8MetaObj metav1.ObjectMeta) (MetadataBase, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	var out MetadataBase
 
-	// Empty, not null — matching what SDKv2 leaves in a data source's state.
-	//
-	// SDKv2 is not consistent between the two paths, and the reason is normalizeNullValues
-	// in helper/schema/grpc_provider.go: it converts an empty collection back to null, and
-	// it runs for ReadResource, PlanResourceChange and ApplyResourceChange but not for
-	// ReadDataSource. So an object with no annotations ends up null in a resource's state
-	// and {} in a data source's. MapValueFrom on a nil Go map produces null, so without
-	// this normalisation the migrated data source would report a diff on upgrade.
+	// Resource state can use null here, but data sources expose absent annotations and labels
+	// as empty maps. MapValueFrom on a nil Go map would return null.
 	annotations, d := stringMapValue(ctx, k8MetaObj.Annotations)
 	diags.Append(d...)
 	out.Annotations = annotations
@@ -293,20 +277,10 @@ func stringMapValue(ctx context.Context, m map[string]string) (types.Map, diag.D
 	return types.MapValueFrom(ctx, types.StringType, m)
 }
 
-// NormalizeNotFoundMetadata gives a data source's metadata the state SDKv2 recorded when
-// the object does not exist: fields the configuration set are kept, and each unset field
-// becomes a zero value — {} for annotations and labels, "" for uid and resource_version,
-// 0 for generation — rather than null. Null values inside configured annotations or labels
-// are dropped, as SDKv2 dropped them.
-//
-// Preserving this is deliberate. The read does not error on a 404, so these values are how
-// practitioners detect absence, and the common idiom is metadata[0].uid != "". Returning
-// null would make that comparison true for a missing object, because HCL treats null as
-// equal only to null, silently inverting existence checks on upgrade.
-//
-// Attributes populated only from the API response, such as a namespace's spec, are a
-// different case: SDKv2 never set them on a 404, so they stay null and callers leave them
-// alone. Namespaced callers normalize the embedded MetadataBase and keep their namespace.
+// NormalizeNotFoundMetadata preserves configured metadata on a missing object, drops null map
+// entries and fills unset fields with zero values: empty maps, empty strings and generation
+// zero. In particular, metadata[0].uid != "" must be false for a missing object. API-only
+// attributes such as spec stay null; namespaced callers retain the lookup namespace.
 func NormalizeNotFoundMetadata(in MetadataBase) MetadataBase {
 	out := in
 	out.Annotations = notFoundStringMap(out.Annotations)
@@ -345,16 +319,8 @@ func notFoundStringMap(m types.Map) types.Map {
 	return types.MapValueMust(types.StringType, kept)
 }
 
-// ResolveDataSourceNamespace returns the namespace a namespaced data source should read,
-// applying SDKv2's "default" fallback when the configuration omits one.
-//
-// SDKv2 gets this from a schema default. The framework cannot: datasource/schema
-// attributes have no Default field, because defaults are applied during plan
-// modification and a data source has no plan. So the fallback has to happen in Read.
-//
-// Callers write the result back into the model as well as using it for the API call.
-// SDKv2's default lands in state, so a configuration that omits namespace records
-// "default"; returning null instead would change state shape.
+// ResolveDataSourceNamespace supplies "default" for an omitted namespace. Data sources have no
+// planning step, so Read must use the resolved value both for the API lookup and in state.
 func ResolveDataSourceNamespace(in types.String) types.String {
 	if in.IsNull() || in.IsUnknown() || in.ValueString() == "" {
 		return types.StringValue(corev1.NamespaceDefault)

@@ -7,13 +7,18 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/kubetest"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -41,7 +46,11 @@ func TestAccKubernetesPersistentVolumeClaimV1_requestsGrowAndShrink(t *testing.T
 			{
 				Config: testAccPersistentVolumeClaimV1ConfigBound(name, "2Gi", true, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate),
+						// An omitted data source stays known, which the replacement dry run relies on.
+						plancheck.ExpectKnownValue(resourceName, tfjsonpath.New("spec").AtSliceIndex(0).AtMapKey("data_source"), knownvalue.Null()),
+					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccPersistentVolumeClaimUID(name, &grown),
@@ -120,6 +129,99 @@ func TestAccKubernetesPersistentVolumeClaimV1_emptyStringsAreUnset(t *testing.T)
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccPersistentVolumeClaimUID(name, &kept),
 					testAccUIDsEqual(&created, &kept, true),
+				),
+			},
+		},
+	})
+}
+
+// A new claim sends storage_class_name = "" so that it gets no class (#1379), a
+// data_source_ref is copied to data_source by Kubernetes without a diff, a
+// changed data source replaces the claim, and a data_source that Kubernetes
+// would drop is refused.
+func TestAccKubernetesPersistentVolumeClaimV1_dataSourceAndEmptyClass(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-test")
+	resourceName := "kubernetes_persistent_volume_claim_v1.test"
+	var created, replaced k8stypes.UID
+	config := func(source string) string {
+		return fmt.Sprintf(`resource "kubernetes_persistent_volume_claim_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  wait_until_bound = false
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = ""
+    data_source_ref = {
+      api_group = "example.com"
+      kind      = "Populator"
+      name      = %[2]q
+    }
+    resources {
+      requests = {
+        storage = "1Gi"
+      }
+    }
+  }
+}
+`, name, source)
+	}
+	checkLive := func(source string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			conn, err := kubetest.Clientset()
+			if err != nil {
+				return err
+			}
+			claim, err := conn.CoreV1().PersistentVolumeClaims("default").Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			if claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != "" {
+				return fmt.Errorf("storageClassName = %v, want \"\"", claim.Spec.StorageClassName)
+			}
+			if claim.Spec.DataSource == nil || claim.Spec.DataSource.Name != source {
+				return fmt.Errorf("dataSource = %+v, want a copy of dataSourceRef %q", claim.Spec.DataSource, source)
+			}
+			return nil
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		CheckDestroy:             testAccCheckPersistentVolumesDestroyed,
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)},
+		Steps: []resource.TestStep{
+			{
+				// Kubernetes would drop this data_source and provision an empty volume.
+				Config:      strings.Replace(config("seed"), "data_source_ref", "data_source", 1),
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`Unsupported data_source`),
+			},
+			{
+				Config:           config("seed"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkLive("seed"),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.data_source.kind", "Populator"),
+					testAccPersistentVolumeClaimUID(name, &created),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{statecheck.ExpectIdentity(resourceName, map[string]knownvalue.Check{
+					"api_version": knownvalue.StringExact("v1"),
+					"kind":        knownvalue.StringExact("PersistentVolumeClaim"),
+					"name":        knownvalue.StringExact(name),
+					"namespace":   knownvalue.StringExact("default"),
+				})},
+			},
+			{
+				Config: config("other"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionDestroyBeforeCreate)},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkLive("other"),
+					testAccPersistentVolumeClaimUID(name, &replaced),
+					testAccUIDsEqual(&created, &replaced, false),
 				),
 			},
 		},

@@ -320,8 +320,8 @@ func persistentVolumeClaimBlock() schema.ListNestedBlock {
 	}
 }
 
-// claimQuantitiesAttribute keeps an empty map SDKv2 wrote to state when the
-// configuration omits it; replacement is decided by the claim-level modifier.
+// claimQuantitiesAttribute retains a stored empty map on omission. The claim-level modifier
+// decides replacement.
 func claimQuantitiesAttribute(description string) schema.MapAttribute {
 	return schema.MapAttribute{
 		Description:   description,

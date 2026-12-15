@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	policyclient "k8s.io/client-go/kubernetes/typed/policy/v1"
 )
@@ -54,7 +55,7 @@ func (r *PodDisruptionBudgetV1) client() (policyclient.PolicyV1Interface, kubern
 		diags.AddError("Provider not configured", "The SDKv2 provider metadata is unavailable.")
 		return nil, nil, diags
 	}
-	// Resolve lazily: the mux configures the SDKv2 server independently.
+	// Resolve the client lazily because the mux configures each server independently.
 	meta := r.SDKv2Meta()
 	if meta == nil || (reflect.ValueOf(meta).Kind() == reflect.Pointer && reflect.ValueOf(meta).IsNil()) {
 		diags.AddError("Provider not configured", "The SDKv2 provider metadata is unavailable.")
@@ -83,11 +84,17 @@ func (r *PodDisruptionBudgetV1) client() (policyclient.PolicyV1Interface, kubern
 }
 
 func (r *PodDisruptionBudgetV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	if _, _, err := podDisruptionBudgetIDParts(req.ID); err != nil {
+	id := podDisruptionBudgetImportID(ctx, req, resp)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	namespace, name, err := podDisruptionBudgetIDParts(id)
+	if err != nil {
 		resp.Diagnostics.AddError("Invalid import ID", err.Error())
 		return
 	}
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, podDisruptionBudgetIdentity(namespace, name))...)
 }
 
 func podDisruptionBudgetIDParts(id string) (string, string, error) {

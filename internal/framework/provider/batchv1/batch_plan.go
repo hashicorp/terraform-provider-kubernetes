@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"time"
 
@@ -340,7 +341,7 @@ func resolveUnconfigured(at *tftypes.AttributePath, config, plan, state tftypes.
 	case config.IsNull() && !plan.IsKnown():
 		return prior, true
 	case config.IsNull() && isScalar(plan.Type()) && state.IsNull() && isZero(plan):
-		// SDKv2 state may lack a field that later releases default to zero.
+		// Older state can lack a field that now defaults to zero.
 		return state, true
 	case config.IsNull():
 		// A value removed from the configuration is removed, not inherited.
@@ -383,9 +384,13 @@ func resolveUnconfigured(at *tftypes.AttributePath, config, plan, state tftypes.
 			return plan, false
 		}
 		out := make([]tftypes.Value, len(planned))
+		byName := containerList(at)
 		for i, value := range planned {
 			before, conf := tftypes.NewValue(value.Type(), nil), tftypes.NewValue(value.Type(), nil)
-			if i < len(previous) {
+			switch {
+			case byName:
+				before = containerNamed(previous, value, before)
+			case i < len(previous):
 				before = previous[i]
 			}
 			if i < len(configured) {
@@ -400,6 +405,40 @@ func resolveUnconfigured(at *tftypes.AttributePath, config, plan, state tftypes.
 		return tftypes.NewValue(typ, out), true
 	}
 	return plan, plan.IsFullyKnown()
+}
+
+// containerList reports whether at is a container or init_container list,
+// whose elements are matched by name rather than by position.
+func containerList(at *tftypes.AttributePath) bool {
+	steps := at.Steps()
+	if len(steps) == 0 {
+		return false
+	}
+	name, ok := steps[len(steps)-1].(tftypes.AttributeName)
+	return ok && (name == "container" || name == "init_container")
+}
+
+// containerNamed returns the element of previous with the name of value, or
+// fallback when there is none.
+func containerNamed(previous []tftypes.Value, value, fallback tftypes.Value) tftypes.Value {
+	name := func(v tftypes.Value) (tftypes.Value, bool) {
+		var attributes map[string]tftypes.Value
+		if !v.IsKnown() || v.IsNull() || v.As(&attributes) != nil {
+			return tftypes.Value{}, false
+		}
+		n, ok := attributes["name"]
+		return n, ok && n.IsKnown() && !n.IsNull()
+	}
+	want, ok := name(value)
+	if !ok {
+		return fallback
+	}
+	for _, candidate := range previous {
+		if have, ok := name(candidate); ok && have.Equal(want) {
+			return candidate
+		}
+	}
+	return fallback
 }
 
 func isZero(value tftypes.Value) bool {
@@ -424,8 +463,7 @@ func valueAt(root tftypes.Value, at *tftypes.AttributePath) (tftypes.Value, bool
 	return value, ok
 }
 
-// SDKv2 stored omitted integers as zero; moving between zero and null is not a
-// change of the object.
+// For these integers, changing between null and zero does not change the API object.
 type zeroEquivalentInt64RequiresReplace struct{}
 
 func (zeroEquivalentInt64RequiresReplace) Description(context.Context) string {
@@ -482,7 +520,8 @@ func (apiDefaultedStringRequiresReplace) PlanModifyString(_ context.Context, req
 	resp.RequiresReplace = true
 }
 
-// SDKv2's ForceNew on a block governs only how many elements it has.
+// Only the number of blocks is compared here; child attributes have their own replacement
+// rules.
 type listSizeRequiresReplace struct{}
 
 func (listSizeRequiresReplace) Description(context.Context) string {
@@ -568,4 +607,49 @@ func (jobManagedByRequiresReplace) PlanModifyString(_ context.Context, req planm
 		return v.ValueString()
 	}
 	resp.RequiresReplace = req.PlanValue.IsUnknown() || req.StateValue.IsUnknown() || effective(req.PlanValue) != effective(req.StateValue)
+}
+
+// backoffLimitPerIndexDefault plans the API default of backoff_limit, MaxInt32,
+// when it is omitted and an Indexed job sets backoff_limit_per_index above
+// zero: the schema default of 6 only applies without per-index limits. A Job
+// created by an earlier version that stored 6 keeps it while its per-index
+// limit is unchanged, so it shows no diff.
+type backoffLimitPerIndexDefault struct{}
+
+func (backoffLimitPerIndexDefault) Description(context.Context) string {
+	return "Defaults to 2147483647 when an Indexed job sets backoff_limit_per_index above zero, and to 6 otherwise."
+}
+
+func (m backoffLimitPerIndexDefault) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (backoffLimitPerIndexDefault) PlanModifyInt64(ctx context.Context, req planmodifier.Int64Request, resp *planmodifier.Int64Response) {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	perIndexPath := req.Path.ParentPath().AtName("backoff_limit_per_index")
+	var perIndex, priorPerIndex types.Int64
+	var mode types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, perIndexPath, &perIndex)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, req.Path.ParentPath().AtName("completion_mode"), &mode)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if perIndex.IsUnknown() || mode.IsUnknown() {
+		resp.PlanValue = types.Int64Unknown()
+		return
+	}
+	// backoff_limit_per_index is sent only for an Indexed job.
+	if perIndex.ValueInt64() <= 0 || mode.ValueString() != "Indexed" {
+		return
+	}
+	if !req.State.Raw.IsNull() && req.StateValue.Equal(types.Int64Value(6)) {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, perIndexPath, &priorPerIndex)...)
+		if !resp.Diagnostics.HasError() && priorPerIndex.Equal(perIndex) {
+			resp.PlanValue = req.StateValue
+			return
+		}
+	}
+	resp.PlanValue = types.Int64Value(math.MaxInt32)
 }

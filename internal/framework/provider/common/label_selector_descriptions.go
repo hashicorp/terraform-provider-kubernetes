@@ -3,8 +3,6 @@
 
 package common
 
-// Descriptions of the fields of a Kubernetes label selector, as the SDKv2
-// resources documented them.
 const (
 	LabelSelectorMatchLabelsDescription      = "A map of {key,value} pairs. A single {key,value} in the matchLabels map is equivalent to an element of `match_expressions`, whose key field is \"key\", the operator is \"In\", and the values array contains only \"value\". The requirements are ANDed."
 	LabelSelectorMatchExpressionsDescription = "A list of label selector requirements. The requirements are ANDed."

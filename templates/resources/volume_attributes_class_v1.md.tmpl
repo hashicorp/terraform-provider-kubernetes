@@ -1,0 +1,56 @@
+---
+subcategory: "storage/v1"
+page_title: "Kubernetes: kubernetes_volume_attributes_class_v1"
+description: |-
+  A VolumeAttributesClass names a set of volume attributes, such as IOPS or throughput, for a CSI driver.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/volume_attributes_class_v1/example_1.tf"}}
+
+The claim asks for a volume with the attributes of the `gp3-fast` class. The
+class is for volumes of the `ebs.csi.aws.com` driver, which the `gp3` storage
+class of this example is assumed to use; each CSI driver defines the
+`parameters` it accepts. `wait_until_bound = false` suits a storage class that
+binds a claim only when a Pod first uses it.
+
+## Changing and deleting a class
+
+Kubernetes does not allow `driver_name` or `parameters` to change, so Terraform
+replaces the class when either does. Labels and annotations are updated in
+place.
+
+Kubernetes keeps a deleted class until no PersistentVolume or
+PersistentVolumeClaim refers to it. Deleting or replacing a class that is still
+in use therefore waits for the `delete` timeout, 5 minutes by default, and then
+fails; Kubernetes removes the class once its last user is gone. To give
+existing volumes other attributes, add a class with another name and change
+`volume_attributes_class_name` on the claims.
+
+## Import
+
+A VolumeAttributesClass can be imported using its name, e.g.
+
+```
+$ terraform import kubernetes_volume_attributes_class_v1.example gp3-fast
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_volume_attributes_class_v1.example
+  identity = {
+    api_version = "storage.k8s.io/v1"
+    kind        = "VolumeAttributesClass"
+    name        = "gp3-fast"
+  }
+}
+```

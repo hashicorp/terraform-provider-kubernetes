@@ -17,8 +17,8 @@ type PriorityClassModel struct {
 	PreemptionPolicy types.String           `tfsdk:"preemption_policy"`
 }
 
-// sdkv2PriorityClassStateV0 is kubernetes_priority_class state as SDKv2 stores it at schema
-// version 0. It is frozen: it describes stored JSON, not this resource's schema.
+// This frozen JSON shape describes version-0 state for kubernetes_priority_class, not the
+// current resource schema.
 type sdkv2PriorityClassStateV0 struct {
 	ID               string                   `json:"id"`
 	Metadata         []common.SDKv2MetadataV0 `json:"metadata"`

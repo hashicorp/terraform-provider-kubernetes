@@ -54,13 +54,11 @@ func testAccPreCheck(t *testing.T) {
 	}
 }
 
-// sdkv2ProviderVersion is the last release that served kubernetes_priority_class_v1 from
-// the SDKv2 implementation. The initial step of most migration tests runs against it.
+// Pin the release used to create the initial PriorityClass state.
 const sdkv2ProviderVersion = "3.5.0"
 
-// sdkv2PreIdentityProviderVersion is a release from before the provider declared resource
-// identity for any type (2.38.0). No SDKv2 release declared identity for this type, so it
-// is kept as the oldest supported source rather than for a difference in identity.
+// Retain a baseline from before resource identity was introduced in 2.38.0. Neither source
+// release records identity for PriorityClass.
 const sdkv2PreIdentityProviderVersion = "2.37.1"
 
 func testAccPriorityClassV1Migration(t *testing.T, config string) {
@@ -73,17 +71,15 @@ func testAccPriorityClassV1MigrationFrom(t *testing.T, sdkv2Version, config stri
 	testAccPriorityClassV1MigrationWithAction(t, sdkv2Version, config, plancheck.ResourceActionNoop)
 }
 
-// testAccPriorityClassV1MigrationExpectingUpdate is testAccPriorityClassV1Migration for the
-// shapes that cannot migrate with an empty plan: SDKv2 stored null for `labels = {}`.
+// testAccPriorityClassV1MigrationExpectingUpdate covers explicitly empty label maps stored as
+// null.
 func testAccPriorityClassV1MigrationExpectingUpdate(t *testing.T, config string) {
 	t.Helper()
 	testAccPriorityClassV1MigrationWithAction(t, sdkv2ProviderVersion, config, plancheck.ResourceActionUpdate)
 }
 
-// testAccPriorityClassV1MigrationWithAction applies config under an SDKv2 release, then
-// under the framework provider, and asserts the planned action. Whether the action is a
-// no-op or an update, the object keeps its uid (not replaced) and resource_version (not
-// modified), and an import afterwards matches state.
+// testAccPriorityClassV1MigrationWithAction checks the expected action, stable UID and resource
+// version, and matching state on import after upgrade.
 func testAccPriorityClassV1MigrationWithAction(t *testing.T, sdkv2Version, config string, action plancheck.ResourceActionType) {
 	t.Helper()
 
@@ -130,14 +126,9 @@ func testAccPriorityClassV1MigrationWithAction(t *testing.T, sdkv2Version, confi
 	})
 }
 
-// testAccPriorityClassV1MigrationNoRefresh is the upgrade as `terraform plan -refresh=false`
-// sees it; a refreshing plan rewrites state through Read first and hides it.
-//
-// Step 2 is a PlanOnly step directly after the SDKv2 step. NoRefresh applies to every plan
-// in the test case, so both of its plans compare config with the upgraded state itself.
-// SDKv2 stored an unset generate_name as "", which the framework holds as null, so shapes
-// configured with name plan a one-time update. Step 3 applies it: the update must not
-// replace or modify the object, so uid and resource_version stay the same.
+// testAccPriorityClassV1MigrationNoRefresh checks upgraded state before Read can normalize it.
+// An unset prefix stored as "" may plan one update to null. Applying it must leave the UID and
+// resource version unchanged.
 func testAccPriorityClassV1MigrationNoRefresh(t *testing.T, config string, action plancheck.ResourceActionType) {
 	t.Helper()
 
@@ -192,7 +183,7 @@ func testAccPriorityClassV1MigrationNoRefresh(t *testing.T, config string, actio
 	})
 }
 
-// Upgrade from SDKv2 (v3.5.0)
+// Upgrade from provider 3.5.0.
 
 func TestAccPriorityClassV1_UpgradeFromSDKV2_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -242,9 +233,8 @@ func TestAccPriorityClassV1_UpgradeFromSDKV2_completeGenerateName(t *testing.T) 
 	testAccPriorityClassV1Migration(t, config)
 }
 
-// State upgraded from SDKv2 carries an all-null identity. If the object is then deleted
-// outside Terraform, Read must still set an identity before removing it from state, or
-// every plan fails with "Missing Resource Identity After Read".
+// Upgraded state can hold an object whose identity fields are all null. On a 404, Read must
+// still return an identity when removing state, or Terraform rejects the refresh.
 func TestAccPriorityClassV1_UpgradeFromSDKV2_disappears(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	config := testAccKubernetesPriorityClassV1Config_basic(name)
@@ -262,9 +252,9 @@ func TestAccPriorityClassV1_UpgradeFromSDKV2_disappears(t *testing.T) {
 				},
 				Config: config,
 			},
-			// Delete in this step's PreConfig, not in the SDKv2 step's Check: there the SDKv2
-			// provider could refresh the object out of state (TF_ACC_REFRESH_AFTER_APPLY), and
-			// the create plan below would pass without the framework Read seeing the 404.
+			// Delete in PreConfig after the source provider step. Deleting in its Check could
+			// let TF_ACC_REFRESH_AFTER_APPLY remove the object from state before the new Read
+			// sees the 404.
 			{
 				PreConfig: func() {
 					if err := testAccPriorityClassV1DeleteOutOfBand(name)(nil); err != nil {
@@ -283,7 +273,7 @@ func TestAccPriorityClassV1_UpgradeFromSDKV2_disappears(t *testing.T) {
 	})
 }
 
-// Upgrade from SDKv2 (v3.5.0), planned with -refresh=false
+// Upgrade from provider 3.5.0 without refreshing first.
 
 func TestAccPriorityClassV1_UpgradeFromSDKV2NoRefresh_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -315,7 +305,7 @@ func TestAccPriorityClassV1_UpgradeFromSDKV2NoRefresh_completeGenerateName(t *te
 	testAccPriorityClassV1MigrationNoRefresh(t, config, plancheck.ResourceActionNoop)
 }
 
-// Upgrade from SDKv2 (v2.37.1)
+// Upgrade from provider 2.37.1.
 
 func TestAccPriorityClassV1_UpgradeFromSDKV2PreIdentity_basicName(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))

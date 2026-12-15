@@ -213,6 +213,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
 		admissionregistrationv1.NewValidatingAdmissionPolicyBinding,
 		admissionregistrationv1.NewValidatingWebhookConfigurationV1,
+		rbacv1.NewClusterRoleV1,
 		autoscalingv1.NewHorizontalPodAutoscalerV1,
 		autoscalingv2.NewHorizontalPodAutoscalerV2,
 		appsv1.NewDeploymentV1,

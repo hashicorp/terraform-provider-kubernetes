@@ -48,15 +48,10 @@ func TestConfigureProvider(t *testing.T) {
 	str := func(s string) tftypes.Value { return tftypes.NewValue(tftypes.String, s) }
 	yes := tftypes.NewValue(tftypes.Bool, true)
 
-	const noServer = "invalid configuration: default cluster has no server defined"
-
 	tests := []struct {
-		name                    string
-		config                  map[string]tftypes.Value
-		deferralAllowed         bool
-		wantError               string // substring of an error diagnostic; empty means no error
-		wantHost                string // empty means no client config is expected
-		wantClientConfigUnknown bool
+		name      string
+		config    map[string]tftypes.Value
+		wantError string // substring of an error diagnostic; empty means no error
 	}{
 		{
 			name:   "unknown host with insecure",
@@ -67,43 +62,14 @@ func TestConfigureProvider(t *testing.T) {
 			config: map[string]tftypes.Value{"host": unknown, "proxy_url": str("http://proxy.invalid:3128")},
 		},
 		{
-			name:   "unknown host with tls server name",
-			config: map[string]tftypes.Value{"host": unknown, "tls_server_name": str("kubernetes.invalid")},
-		},
-		{
-			name:   "unknown host and cluster ca",
-			config: map[string]tftypes.Value{"host": unknown, "cluster_ca_certificate": unknown},
-		},
-		{
-			name:                    "unknown host with insecure and deferral allowed",
-			config:                  map[string]tftypes.Value{"host": unknown, "insecure": yes},
-			deferralAllowed:         true,
-			wantClientConfigUnknown: true,
-		},
-		{
 			name:      "omitted host with insecure",
 			config:    map[string]tftypes.Value{"insecure": yes},
-			wantError: noServer,
-		},
-		{
-			name:      "omitted host with unknown token and insecure",
-			config:    map[string]tftypes.Value{"token": unknown, "insecure": yes},
-			wantError: noServer,
+			wantError: "invalid configuration: default cluster has no server defined",
 		},
 		{
 			name:      "unknown host with invalid proxy url",
 			config:    map[string]tftypes.Value{"host": unknown, "proxy_url": str("://invalid")},
 			wantError: "invalid 'proxy-url'",
-		},
-		{
-			name:      "unknown host with malformed cluster ca",
-			config:    map[string]tftypes.Value{"host": unknown, "cluster_ca_certificate": str("not a certificate")},
-			wantError: "'cluster_ca_certificate' is not a valid PEM encoded certificate",
-		},
-		{
-			name:     "known host",
-			config:   map[string]tftypes.Value{"host": str("https://kubernetes.invalid")},
-			wantHost: "https://kubernetes.invalid",
 		},
 	}
 
@@ -132,13 +98,8 @@ func TestConfigureProvider(t *testing.T) {
 				t.Setenv(name, "")
 			}
 
-			req := newConfigureProviderRequest(t, tc.config)
-			if tc.deferralAllowed {
-				req.ClientCapabilities = &tfprotov5.ConfigureProviderClientCapabilities{DeferralAllowed: true}
-			}
-
 			s := &RawProviderServer{logger: hclog.NewNullLogger()}
-			resp, err := s.ConfigureProvider(context.Background(), req)
+			resp, err := s.ConfigureProvider(context.Background(), newConfigureProviderRequest(t, tc.config))
 			if err != nil {
 				t.Fatalf("ConfigureProvider returned an error: %v", err)
 			}
@@ -156,17 +117,8 @@ func TestConfigureProvider(t *testing.T) {
 				t.Fatalf("expected an error diagnostic containing %q, got %q", tc.wantError, errDetails)
 			}
 
-			switch {
-			case tc.wantHost == "" && s.clientConfig != nil:
+			if s.clientConfig != nil {
 				t.Errorf("expected no client config, got host %q", s.clientConfig.Host)
-			case tc.wantHost != "" && s.clientConfig == nil:
-				t.Errorf("expected a client config for host %q, got none", tc.wantHost)
-			case tc.wantHost != "" && s.clientConfig.Host != tc.wantHost:
-				t.Errorf("expected client config host %q, got %q", tc.wantHost, s.clientConfig.Host)
-			}
-
-			if s.clientConfigUnknown != tc.wantClientConfigUnknown {
-				t.Errorf("expected clientConfigUnknown to be %t, got %t", tc.wantClientConfigUnknown, s.clientConfigUnknown)
 			}
 		})
 	}

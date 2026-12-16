@@ -4,6 +4,7 @@
 package generic_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -12,7 +13,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // sdkv2ProviderVersion is the last release that served kubernetes_annotations from the
@@ -111,6 +115,129 @@ func testAccAnnotationsMigrationNoRefresh(t *testing.T, config string, action pl
 			},
 		},
 	})
+}
+
+// testAccAnnotationsMigrationRefreshed is the upgrade from state that SDKv2 has refreshed,
+// which is what real state looks like after any plan or apply under v3.6.0. SDKv2 Read
+// writes an unset annotations or template_annotations map back as {}, which the framework
+// holds as null, so the first framework plan updates it in place. That update must not
+// write to the annotated object, and the next plan must be empty.
+//
+// unsetMaps lists the maps the config leaves unset; step 2 asserts that the SDKv2 refresh
+// stored each of them as {}, so the test fails if that precondition ever stops holding.
+func testAccAnnotationsMigrationRefreshed(t *testing.T, config string, action plancheck.ResourceActionType, unsetMaps []string, target *objectVersion, preCheck func(), checkDestroy resource.TestCheckFunc) {
+	t.Helper()
+
+	refreshChecks := []resource.TestCheckFunc{target.record()}
+	stateChecks := []statecheck.StateCheck{}
+	for _, m := range unsetMaps {
+		refreshChecks = append(refreshChecks, testAccCheckEmptyMapInState(annotationsAddress, m))
+		stateChecks = append(stateChecks, statecheck.ExpectKnownValue(annotationsAddress, tfjsonpath.New(m), knownvalue.Null()))
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:     preCheck,
+		CheckDestroy: checkDestroy,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: sdkv2ExternalProviders,
+				Config:            config,
+			},
+			// A second SDKv2 apply persists the refresh. A RefreshState step cannot carry
+			// the config, so its follow-up plan would destroy the resource.
+			{
+				ExternalProviders: sdkv2ExternalProviders,
+				Config:            config,
+				Check:             resource.ComposeAggregateTestCheckFunc(refreshChecks...),
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(annotationsAddress, action),
+					},
+				},
+				ConfigStateChecks: stateChecks,
+				Check:             target.unchanged(),
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+		},
+	})
+}
+
+// testAccCheckEmptyMapInState checks that attr is stored as an empty map, not null. The
+// flatmap state holds "attr.%" = "0" for {} and omits it for null.
+func testAccCheckEmptyMapInState(address, attr string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		rs, ok := s.RootModule().Resources[address]
+		if !ok {
+			return fmt.Errorf("%s not found in state", address)
+		}
+		if v, ok := rs.Primary.Attributes[attr+".%"]; !ok || v != "0" {
+			return fmt.Errorf("%s: expected %s to be stored as {}, got %q (present: %t)", address, attr, v, ok)
+		}
+		return nil
+	}
+}
+
+// objectVersion records the resourceVersion of the annotated object in one step and
+// asserts it is unchanged in a later one, proving no write reached the API in between.
+type objectVersion struct {
+	kind, name, namespace string
+	recorded              string
+}
+
+func (o *objectVersion) get() (string, error) {
+	conn, err := testAccClientset()
+	if err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	switch o.kind {
+	case "ConfigMap":
+		cm, err := conn.CoreV1().ConfigMaps(o.namespace).Get(ctx, o.name, metav1.GetOptions{})
+		if err != nil {
+			return "", err
+		}
+		return cm.ResourceVersion, nil
+	case "Deployment":
+		d, err := conn.AppsV1().Deployments(o.namespace).Get(ctx, o.name, metav1.GetOptions{})
+		if err != nil {
+			return "", err
+		}
+		return d.ResourceVersion, nil
+	}
+	return "", fmt.Errorf("objectVersion: unsupported kind %q", o.kind)
+}
+
+func (o *objectVersion) record() resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		v, err := o.get()
+		o.recorded = v
+		return err
+	}
+}
+
+func (o *objectVersion) unchanged() resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		v, err := o.get()
+		if err != nil {
+			return err
+		}
+		if v != o.recorded {
+			return fmt.Errorf("%s %s/%s was written to: resourceVersion %s -> %s", o.kind, o.namespace, o.name, o.recorded, v)
+		}
+		return nil
+	}
 }
 
 // Upgrade from SDKv2 (v3.6.0)
@@ -223,6 +350,78 @@ func TestAccKubernetesAnnotations_UpgradeFromSDKV2_disappears(t *testing.T) {
 			},
 		},
 	})
+}
+
+// Upgrade from SDKv2 (v3.6.0) state that SDKv2 has refreshed
+
+func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_resourceOnly(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesAnnotations_basic(name)
+	preCheck := func() {
+		testAccPreCheck(t)
+		createConfigMap(t, name, namespace, nil)
+	}
+	checkDestroy := testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"test1", "test2"}, nil)
+	target := &objectVersion{kind: "ConfigMap", name: name, namespace: namespace}
+	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionUpdate, []string{"template_annotations"}, target, preCheck, checkDestroy)
+}
+
+func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_templateOnly(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesAnnotations_template_only(name)
+	preCheck := func() {
+		testAccPreCheck(t)
+		createDeployment(t, name, namespace)
+	}
+	checkDestroy := testAccCheckDeploymentAnnotationsDestroy(name, namespace, []string{"test"})
+	target := &objectVersion{kind: "Deployment", name: name, namespace: namespace}
+	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionUpdate, []string{"annotations"}, target, preCheck, checkDestroy)
+}
+
+// With metadata.namespace set there is no "" -> null normalisation, so the update comes
+// from the unset map alone.
+func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_namespace(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "kube-public"
+	config := testAccKubernetesAnnotationsConfig_namespace(name, namespace, "one")
+	preCheck := func() {
+		testAccPreCheck(t)
+		createConfigMap(t, name, namespace, nil)
+	}
+	checkDestroy := testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"test1", "test2"}, nil)
+	target := &objectVersion{kind: "ConfigMap", name: name, namespace: namespace}
+	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionUpdate, []string{"template_annotations"}, target, preCheck, checkDestroy)
+}
+
+// With both maps configured, the refreshed state matches the framework's and the plan is empty.
+func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_bothMaps(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesAnnotations_template_deployment_modified(name)
+	preCheck := func() {
+		testAccPreCheck(t)
+		createDeployment(t, name, namespace)
+	}
+	checkDestroy := testAccCheckDeploymentAnnotationsDestroy(name, namespace, []string{"test1", "test2", "test3", "test4"})
+	target := &objectVersion{kind: "Deployment", name: name, namespace: namespace}
+	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionNoop, nil, target, preCheck, checkDestroy)
+}
+
+// SDKv2 dropped a null element without storing it. The framework stores it as null, so the
+// first plan adds it to state; nothing is applied to the object.
+func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_nullValue(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesAnnotationsConfig_nullValue(name, "null")
+	preCheck := func() {
+		testAccPreCheck(t)
+		createConfigMap(t, name, namespace, nil)
+	}
+	checkDestroy := testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"keep", "test1"}, nil)
+	target := &objectVersion{kind: "ConfigMap", name: name, namespace: namespace}
+	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionUpdate, []string{"template_annotations"}, target, preCheck, checkDestroy)
 }
 
 // Upgrade from SDKv2 (v3.6.0), planned with -refresh=false

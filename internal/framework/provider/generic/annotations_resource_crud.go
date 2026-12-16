@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -377,13 +378,21 @@ func buildID(apiVersion, kind, name, namespace string) string {
 	return id
 }
 
-func expandStringMap(ctx context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
+// expandStringMap returns the map's string values. Null elements are left out, as SDKv2
+// dropped them, so they are never sent to the API.
+func expandStringMap(_ context.Context, m types.Map) (map[string]string, diag.Diagnostics) {
 	if m.IsNull() || m.IsUnknown() {
 		return nil, nil
 	}
 	out := map[string]string{}
-	diags := m.ElementsAs(ctx, &out, false)
-	return out, diags
+	for k, v := range m.Elements() {
+		s, ok := v.(types.String)
+		if !ok || s.IsNull() || s.IsUnknown() {
+			continue
+		}
+		out[k] = s.ValueString()
+	}
+	return out, nil
 }
 
 func nilIfEmpty(m map[string]string) map[string]string {
@@ -396,20 +405,27 @@ func nilIfEmpty(m map[string]string) map[string]string {
 // flattenManagedKeys keeps the live annotations or labels that the field manager owns or that
 // prior state holds. When none are left it returns null for a null prior and {} for an
 // empty one, so a configured {} does not drift to null.
-func flattenManagedKeys(ctx context.Context, live map[string]string, managed map[string]any, prior types.Map) (types.Map, diag.Diagnostics) {
+func flattenManagedKeys(_ context.Context, live map[string]string, managed map[string]any, prior types.Map) (types.Map, diag.Diagnostics) {
 	priorElems := prior.Elements()
-	out := map[string]string{}
+	out := map[string]attr.Value{}
 	for k, v := range live {
 		_, isManaged := managed["f:"+k]
 		_, inState := priorElems[k]
 		if isManaged || inState {
-			out[k] = v
+			out[k] = types.StringValue(v)
+		}
+	}
+	// A null element is never applied, so the API cannot report it. Carry it from prior
+	// state, or config and state would differ on every plan.
+	for k, v := range priorElems {
+		if v.IsNull() {
+			out[k] = types.StringNull()
 		}
 	}
 	if len(out) == 0 && prior.IsNull() {
 		return types.MapNull(types.StringType), nil
 	}
-	return types.MapValueFrom(ctx, types.StringType, out)
+	return types.MapValue(types.StringType, out)
 }
 
 // getManagedAnnotations reads the field manager metadata to discover which fields we're managing

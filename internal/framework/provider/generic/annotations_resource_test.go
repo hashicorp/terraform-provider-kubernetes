@@ -594,20 +594,70 @@ func TestAccKubernetesAnnotations_ignoreAnnotations(t *testing.T) {
 
 // Plan-time validation. The null-value check is new: SDKv2 silently dropped the entry.
 
+// As in SDKv2, a null element is accepted and never applied. The framework keeps it in state
+// as null so config and state agree and the next plan is empty. Changing it to a value
+// applies it; changing it back to null releases it, which removes it from the object.
 func TestAccKubernetesAnnotations_nullAnnotationValue(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
+		PreCheck: func() {
+			testAccPreCheck(t)
+			createConfigMap(t, name, namespace, nil)
+		},
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"keep", "test1"}, nil),
 		Steps: []resource.TestStep{
 			{
-				Config:      testAccKubernetesAnnotationsConfig_nullValue("annotations"),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)Null\s+Map\s+Value.*annotations`),
+				Config: testAccKubernetesAnnotationsConfig_nullValue(name, "null"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(annotationsAddress, tfjsonpath.New("annotations"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"keep":  knownvalue.StringExact("1"),
+						"test1": knownvalue.Null(),
+					})),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckConfigMapAnnotation(name, namespace, "keep", "1"),
+					testAccCheckConfigMapAnnotationAbsent(name, namespace, "test1"),
+				),
 			},
 			{
-				Config:      testAccKubernetesAnnotationsConfig_nullValue("template_annotations"),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)Null\s+Map\s+Value.*template_annotations`),
+				Config: testAccKubernetesAnnotationsConfig_nullValue(name, `"one"`),
+				Check:  testAccCheckConfigMapAnnotation(name, namespace, "test1", "one"),
+			},
+			{
+				Config: testAccKubernetesAnnotationsConfig_nullValue(name, "null"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckConfigMapAnnotation(name, namespace, "keep", "1"),
+					testAccCheckConfigMapAnnotationAbsent(name, namespace, "test1"),
+				),
+			},
+		},
+	})
+}
+
+func TestAccKubernetesAnnotations_nullTemplateAnnotationValue(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			createDeployment(t, name, namespace)
+		},
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckDeploymentAnnotationsDestroy(name, namespace, []string{"keep", "test1"}),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesAnnotationsConfig_nullTemplateValue(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(annotationsAddress, tfjsonpath.New("template_annotations"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"keep":  knownvalue.StringExact("1"),
+						"test1": knownvalue.Null(),
+					})),
+				},
+				Check: testAccCheckDeploymentTemplateAnnotation(name, namespace, "keep", "1"),
 			},
 		},
 	})
@@ -988,18 +1038,34 @@ resource "kubernetes_annotations" "test" {
 `, name)
 }
 
-func testAccKubernetesAnnotationsConfig_nullValue(attribute string) string {
+func testAccKubernetesAnnotationsConfig_nullValue(name, value string) string {
 	return fmt.Sprintf(`resource "kubernetes_annotations" "test" {
   api_version = "v1"
   kind        = "ConfigMap"
   metadata {
-    name = "does-not-matter"
+    name = %q
   }
-  %s = {
+  annotations = {
+    "keep"  = "1"
+    "test1" = %s
+  }
+}
+`, name, value)
+}
+
+func testAccKubernetesAnnotationsConfig_nullTemplateValue(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_annotations" "test" {
+  api_version = "apps/v1"
+  kind        = "Deployment"
+  metadata {
+    name = %q
+  }
+  template_annotations = {
+    "keep"  = "1"
     "test1" = null
   }
 }
-`, attribute)
+`, name)
 }
 
 func testAccKubernetesAnnotationsConfig_noAnnotations() string {

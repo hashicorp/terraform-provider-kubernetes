@@ -8,7 +8,6 @@ import (
 	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -50,19 +49,11 @@ func (r *Annotations) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 				MarkdownDescription: "A map of annotations to apply to the resource.",
 				ElementType:         types.StringType,
 				Optional:            true,
-				// SDKv2 silently dropped null values. The framework cannot drop them from
-				// config, so they would plan a diff on every run; reject them instead.
-				Validators: []validator.Map{
-					mapvalidator.NoNullValues(),
-				},
 			},
 			"template_annotations": schema.MapAttribute{
 				MarkdownDescription: "A map of annotations to apply to the resource template.",
 				ElementType:         types.StringType,
 				Optional:            true,
-				Validators: []validator.Map{
-					mapvalidator.NoNullValues(),
-				},
 			},
 			"force": schema.BoolAttribute{
 				MarkdownDescription: "Force overwriting annotations that were created or edited outside of Terraform.",
@@ -82,7 +73,7 @@ func (r *Annotations) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 		Blocks: map[string]schema.Block{
 			// ListNestedBlock keeps SDKv2's metadata.0.* state shape.
 			"metadata": schema.ListNestedBlock{
-				MarkdownDescription: "Exactly one metadata block is required.",
+				MarkdownDescription: "(Required) Exactly one `metadata` block must be present.",
 				Validators: []validator.List{
 					listvalidator.SizeAtLeast(1),
 					listvalidator.IsRequired(),  // SDKv2 Required: true

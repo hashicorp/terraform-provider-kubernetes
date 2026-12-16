@@ -22,7 +22,7 @@ This resource allows Terraform to manage the annotations for a resource that alr
 - `annotations` (Map of String) A map of annotations to apply to the resource.
 - `field_manager` (String) Set the name of the field manager for the specified labels.
 - `force` (Boolean) Force overwriting annotations that were created or edited outside of Terraform.
-- `metadata` (Block List) Exactly one metadata block is required. (see [below for nested schema](#nestedblock--metadata))
+- `metadata` (Block List) (Required) Exactly one `metadata` block must be present. (see [below for nested schema](#nestedblock--metadata))
 - `template_annotations` (Map of String) A map of annotations to apply to the resource template.
 
 ### Read-Only
@@ -42,8 +42,6 @@ Optional:
 
 
 
-
-~> **Note:** `null` is not accepted as a value in `annotations` or `template_annotations`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value.
 
 ## Example Usage
 

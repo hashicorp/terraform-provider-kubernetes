@@ -14,8 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
-// newConfigureProviderRequest encodes the given attribute values against the
-// provider schema. Attributes that are not supplied are null and blocks are empty.
 func newConfigureProviderRequest(t *testing.T, values map[string]tftypes.Value) *tfprotov5.ConfigureProviderRequest {
 	t.Helper()
 
@@ -51,7 +49,7 @@ func TestConfigureProvider(t *testing.T) {
 	tests := []struct {
 		name      string
 		config    map[string]tftypes.Value
-		wantError string // substring of an error diagnostic; empty means no error
+		wantError string
 	}{
 		{
 			name:   "unknown host with insecure",
@@ -75,7 +73,6 @@ func TestConfigureProvider(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: the provider reads these from the process environment.
 			for _, name := range []string{
 				"KUBE_CONFIG_PATH",
 				"KUBE_CONFIG_PATHS",

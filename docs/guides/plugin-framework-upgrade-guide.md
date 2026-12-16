@@ -42,6 +42,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Resource | `kubernetes_limit_range_v1` | v3.7.0 | [LimitRange resource](#resource-kubernetes_limit_range_v1) |
 | Resource | `kubernetes_config_map_v1` | v3.7.0 | [ConfigMap resource](#resource-kubernetes_config_map_v1) |
+| Resource | `kubernetes_config_map_v1_data` | v3.7.0 | [ConfigMap data resource](#resource-kubernetes_config_map_v1_data) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -254,6 +255,15 @@ moved {
 ```
 
 Moved state shows the same one-time update for empty maps. Verify that the plan does not replace the Config Map. See the [ConfigMap resource reference](../resources/config_map_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_config_map_v1_data
+
+Any one-time updates shown after upgrading apply to Terraform state only; they do not update or replace the ConfigMap.
+
+- **Empty data map:** Terraform now stores `data = {}` as `{}` instead of `null`. A normal plan refreshes state without planning an update. Running `terraform plan -refresh=false` immediately after upgrading shows a one-time state-only update from `null` to `{}`. Expressions using `coalesce` now return `{}` instead of the fallback.
+- **Null data entries:** Entries such as `key = null` are still left out of the ConfigMap, but Terraform now keeps them in state. The first plan after upgrading shows a one-time state-only update (`+ "key" = null`). Expressions that read `data` now see the key: `lookup` returns `null` instead of the fallback, and `keys()`, `length()` and `for` expressions include it.
+- **Failed updates:** If an update fails, for example because another field manager owns a key, Terraform keeps the previous state instead of saving the planned values. The next plan shows the change again.
+- **Destroy errors:** If Terraform cannot read the ConfigMap during destroy, for example because of a permission error or timeout, destroy now fails and the resource stays in state for retry. Earlier versions could drop the resource from state without releasing its keys. An already deleted ConfigMap is not an error.
 
 ## Data source: kubernetes_namespace_v1
 

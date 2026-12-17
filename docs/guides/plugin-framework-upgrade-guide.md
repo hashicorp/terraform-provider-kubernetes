@@ -282,6 +282,7 @@ moved {
 ```
 
 Moved state shows the same one-time updates as an upgrade. Verify that the plan does not replace the resource quota. See the [ResourceQuota resource reference](../resources/resource_quota_v1.md#behavior-notes) for its current behavior.
+
 ## Resource: kubernetes_secret_v1_data
 
 The one-time updates below change Terraform state only. They do not update or replace the Secret.

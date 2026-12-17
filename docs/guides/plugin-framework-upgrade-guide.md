@@ -258,13 +258,14 @@ Moved state shows the same one-time update for empty maps. Verify that the plan 
 
 ## Resource: kubernetes_resource_quota_v1
 
-- **Resource quota without a spec:** SDKv2 stored an omitted `spec` block as a `spec` with empty collections, and planned an update for it on every run. The first plan after upgrading shows that update once; applying it changes Terraform state only, and the next plan is empty. `spec {}` and `spec { hard = {} }`, which crashed SDKv2, now work.
 - **Empty maps and collections:** `labels = {}`, `annotations = {}`, `hard = {}`, `scopes = []` and `values = []` are kept as configured, where SDKv2 stored `null`. The first plan after upgrading can show a one-time in-place update for them that changes Terraform state only.
 - **Quantities:** Values in `spec.hard` keep the spelling you configure (for example `2048Mi`) even though the Kubernetes API returns the canonical form (`2Gi`). After upgrading, the first plan shows a one-time, state-only update for them.
+- **Scopes:** `scopes` and `scope_selector.match_expression.scope_name` now also accept `CrossNamespacePodAffinity` and `VolumeAttributesClass`, in addition to `BestEffort`, `NotBestEffort`, `Terminating`, `NotTerminating` and `PriorityClass`. `VolumeAttributesClass` needs Kubernetes 1.33 or later.
 - **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
 - **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a resource quota configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the resource quota.
 - **Null map entries:** `metadata.labels`, `metadata.annotations` and `spec.hard` entries must not be `null`. SDKv2 silently dropped such entries; they are now rejected during planning. Remove them or provide values. Omitting the whole map or setting it to `null` remains supported.
 - **Name and generated name:** Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning. Removing `generate_name` replaces the resource quota; to keep it, remove `generate_name` and add `lifecycle { ignore_changes = [metadata[0].generate_name] }`.
+- **Resource quota without a spec:** SDKv2 stored an omitted `spec` block as a `spec` with empty collections, and planned an update for it on every run. The first plan after upgrading shows that update once; applying it changes Terraform state only, and the next plan is empty. `spec {}` and `spec { hard = {} }`, which crashed SDKv2, now work.
 - **Import:** String import IDs must contain a non-empty namespace and name (`namespace/name`). Identity imports are new and require Terraform 1.12 or later; an omitted namespace defaults to `default`.
 
 ### Moving from kubernetes_resource_quota

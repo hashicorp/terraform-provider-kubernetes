@@ -18,7 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-const namespaceRequiresReplaceDescription = "Replaces the resource when namespace changes, except when SDKv2-written state holds an empty string for an unset value."
+const namespaceRequiresReplaceDescription = "Replaces the resource when namespace changes. An empty string and an unset value are the same namespace."
 
 func (r *Annotations) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
@@ -92,13 +92,12 @@ func (r *Annotations) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 							MarkdownDescription: "The namespace of the resource.",
 							Optional:            true,
 							PlanModifiers: []planmodifier.String{
-								// SDKv2 stores an unset namespace as "", the framework as null.
-								// Without this exemption, plan -refresh=false after an upgrade
-								// replaces the resource.
+								// SDKv2 stored an unset namespace as "", the framework as null, and Read
+								// keeps an explicit "". Both target the same object, so moving between
+								// them, as plan -refresh=false after an upgrade does, must not replace.
 								stringplanmodifier.RequiresReplaceIf(
 									func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-										sdkv2UnsetBecomingNull := req.StateValue.Equal(types.StringValue("")) && req.PlanValue.IsNull()
-										resp.RequiresReplace = !sdkv2UnsetBecomingNull
+										resp.RequiresReplace = req.PlanValue.IsUnknown() || req.StateValue.ValueString() != req.PlanValue.ValueString()
 									},
 									namespaceRequiresReplaceDescription,
 									namespaceRequiresReplaceDescription,

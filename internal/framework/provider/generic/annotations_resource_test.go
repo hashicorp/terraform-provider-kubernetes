@@ -434,6 +434,66 @@ func TestAccKubernetesAnnotations_namespace(t *testing.T) {
 	})
 }
 
+// TestAccKubernetesAnnotations_emptyNamespace covers `namespace = ""`, which SDKv2 kept as ""
+// and planned as empty. Read must not normalise a configured "" to null, or every plan
+// replaces the resource. Moving between "" and unset targets the same object, so it is an
+// in-place update, not a replacement.
+func TestAccKubernetesAnnotations_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	namespacePath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			createConfigMap(t, name, namespace, nil)
+		},
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"test1", "test2"}, nil),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesAnnotationsConfig_namespace(name, "", "one"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(annotationsAddress, tfjsonpath.New("id"), knownvalue.StringExact(fmt.Sprintf("apiVersion=v1,kind=ConfigMap,name=%s", name))),
+					statecheck.ExpectKnownValue(annotationsAddress, namespacePath, knownvalue.StringExact("")),
+				},
+				Check: testAccCheckConfigMapAnnotation(name, namespace, "test1", "one"),
+			},
+			{
+				Config: testAccKubernetesAnnotationsConfig_namespace(name, "", "one"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+			{
+				Config: testAccKubernetesAnnotationsConfig_noNamespace(name, "one"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(annotationsAddress, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(annotationsAddress, namespacePath, knownvalue.Null()),
+				},
+			},
+			{
+				Config: testAccKubernetesAnnotationsConfig_namespace(name, "", "one"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(annotationsAddress, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(annotationsAddress, namespacePath, knownvalue.StringExact("")),
+				},
+				Check: testAccCheckConfigMapAnnotation(name, namespace, "test1", "one"),
+			},
+		},
+	})
+}
+
 // TestAccKubernetesAnnotations_disappears covers the annotated object being deleted outside
 // Terraform. SDKv2 Read warns and keeps state rather than removing it, so the plan stays
 // empty instead of planning a create, and destroy still succeeds. A changed config then
@@ -1002,6 +1062,21 @@ func testAccKubernetesAnnotationsConfig_namespace(name, namespace, value string)
   }
 }
 `, name, namespace, value)
+}
+
+func testAccKubernetesAnnotationsConfig_noNamespace(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_annotations" "test" {
+  api_version = "v1"
+  kind        = "ConfigMap"
+  metadata {
+    name = %q
+  }
+  annotations = {
+    "test1" = %q
+    "test2" = "two"
+  }
+}
+`, name, value)
 }
 
 func testAccKubernetesAnnotationsConfig_force(name string, force bool) string {

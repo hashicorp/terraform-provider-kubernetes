@@ -61,6 +61,7 @@ func (r *Annotations) Create(ctx context.Context, req resource.CreateRequest, re
 	}
 
 	plan.ID = types.StringValue(buildID(plan.APIVersion.ValueString(), plan.Kind.ValueString(), plan.Metadata[0].Name.ValueString(), plan.Metadata[0].Namespace.ValueString()))
+	resp.Diagnostics.Append(setExplicitEmptyNamespace(ctx, resp.Private, plan.Metadata[0].Namespace)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -71,9 +72,18 @@ func (r *Annotations) Read(ctx context.Context, req resource.ReadRequest, resp *
 		return
 	}
 
-	// SDKv2 stored an unset namespace as "". Normalise it so a refreshed plan is empty.
-	if len(state.Metadata) == 1 && state.Metadata[0].Namespace.ValueString() == "" {
-		state.Metadata[0].Namespace = types.StringNull()
+	// SDKv2 stored an unset namespace as "". Normalise it so a refreshed plan is empty, but
+	// keep a "" this provider wrote from an explicit `namespace = ""`, or that config would
+	// differ from state on every plan.
+	if len(state.Metadata) == 1 && !state.Metadata[0].Namespace.IsNull() && state.Metadata[0].Namespace.ValueString() == "" {
+		explicit, diags := req.Private.GetKey(ctx, explicitEmptyNamespaceKey)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if explicit == nil {
+			state.Metadata[0].Namespace = types.StringNull()
+		}
 	}
 
 	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
@@ -199,6 +209,7 @@ func (r *Annotations) Update(ctx context.Context, req resource.UpdateRequest, re
 	}
 
 	plan.ID = state.ID
+	resp.Diagnostics.Append(setExplicitEmptyNamespace(ctx, resp.Private, plan.Metadata[0].Namespace)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -231,6 +242,21 @@ func (r *Annotations) Delete(ctx context.Context, req resource.DeleteRequest, re
 		templateAnnotations = map[string]string{}
 	}
 	target.apply(ctx, annotations, templateAnnotations, state.FieldManager.ValueString(), state.Force.ValueBool(), &resp.Diagnostics)
+}
+
+// explicitEmptyNamespaceKey marks, in private state, that metadata.namespace was configured
+// as "". SDKv2 state holds "" for an unset namespace and has no such marker.
+const explicitEmptyNamespaceKey = "explicit_empty_namespace"
+
+type privateStateSetter interface {
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+func setExplicitEmptyNamespace(ctx context.Context, private privateStateSetter, namespace types.String) diag.Diagnostics {
+	if !namespace.IsNull() && !namespace.IsUnknown() && namespace.ValueString() == "" {
+		return private.SetKey(ctx, explicitEmptyNamespaceKey, []byte("true"))
+	}
+	return private.SetKey(ctx, explicitEmptyNamespaceKey, nil)
 }
 
 // annotationsTarget is the object whose annotations the resource manages.

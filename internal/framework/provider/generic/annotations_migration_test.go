@@ -5,7 +5,9 @@ package generic_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
@@ -189,8 +191,8 @@ func testAccCheckEmptyMapInState(address, attr string) resource.TestCheckFunc {
 	}
 }
 
-// objectVersion records the resourceVersion of the annotated object in one step and
-// asserts it is unchanged in a later one, proving no write reached the API in between.
+// objectVersion records a version of the annotated object in one step and asserts it is
+// unchanged in a later one, proving no write from Terraform reached the API in between.
 type objectVersion struct {
 	kind, name, namespace string
 	recorded              string
@@ -214,7 +216,19 @@ func (o *objectVersion) get() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return d.ResourceVersion, nil
+		// The Deployment controller writes status and the revision annotation on its own
+		// schedule, so resourceVersion would not show whether Terraform wrote. Compare what
+		// Terraform can change instead: the annotation maps and every other manager's entry.
+		annotations := maps.Clone(d.Annotations)
+		delete(annotations, "deployment.kubernetes.io/revision")
+		var managedFields []metav1.ManagedFieldsEntry
+		for _, m := range d.ManagedFields {
+			if m.Manager != "kube-controller-manager" {
+				managedFields = append(managedFields, m)
+			}
+		}
+		fingerprint, err := json.Marshal([]any{annotations, d.Spec.Template.Annotations, managedFields})
+		return string(fingerprint), err
 	}
 	return "", fmt.Errorf("objectVersion: unsupported kind %q", o.kind)
 }
@@ -234,7 +248,7 @@ func (o *objectVersion) unchanged() resource.TestCheckFunc {
 			return err
 		}
 		if v != o.recorded {
-			return fmt.Errorf("%s %s/%s was written to: resourceVersion %s -> %s", o.kind, o.namespace, o.name, o.recorded, v)
+			return fmt.Errorf("%s %s/%s was written to: %s -> %s", o.kind, o.namespace, o.name, o.recorded, v)
 		}
 		return nil
 	}
@@ -420,6 +434,22 @@ func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_nullValue(t *testing
 		createConfigMap(t, name, namespace, nil)
 	}
 	checkDestroy := testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"keep", "test1"}, nil)
+	target := &objectVersion{kind: "ConfigMap", name: name, namespace: namespace}
+	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionUpdate, []string{"template_annotations"}, target, preCheck, checkDestroy)
+}
+
+// SDKv2 state from `namespace = ""` holds "" with no private-state marker, so Read treats it
+// as unset and the first plan moves it back to "" in place. That must not replace the
+// resource or write to the object, and the next plan must be empty.
+func TestAccKubernetesAnnotations_UpgradeFromSDKV2Refreshed_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesAnnotationsConfig_namespace(name, "", "one")
+	preCheck := func() {
+		testAccPreCheck(t)
+		createConfigMap(t, name, namespace, nil)
+	}
+	checkDestroy := testAccCheckConfigMapAnnotationsDestroy(name, namespace, []string{"test1", "test2"}, nil)
 	target := &objectVersion{kind: "ConfigMap", name: name, namespace: namespace}
 	testAccAnnotationsMigrationRefreshed(t, config, plancheck.ResourceActionUpdate, []string{"template_annotations"}, target, preCheck, checkDestroy)
 }

@@ -260,7 +260,6 @@ func Provider() *schema.Provider {
 			"kubernetes_config_map":                 resourceKubernetesConfigMapV1("Deprecated; use kubernetes_config_map_v1."),
 			"kubernetes_secret":                     resourceKubernetesSecretV1("Deprecated; use kubernetes_secret_v1."),
 			"kubernetes_secret_v1":                  resourceKubernetesSecretV1(""),
-			"kubernetes_secret_v1_data":             resourceKubernetesSecretV1Data(),
 			"kubernetes_pod":                        resourceKubernetesPodV1("Deprecated; use kubernetes_pod_v1."),
 			"kubernetes_pod_v1":                     resourceKubernetesPodV1(""),
 			"kubernetes_endpoints":                  resourceKubernetesEndpointsV1("Deprecated; use kubernetes_endpoints_v1."),
@@ -275,8 +274,8 @@ func Provider() *schema.Provider {
 			"kubernetes_persistent_volume_claim_v1": resourceKubernetesPersistentVolumeClaimV1(""),
 			"kubernetes_replication_controller":     resourceKubernetesReplicationControllerV1("Deprecated; use kubernetes_replication_controller_v1."),
 			"kubernetes_replication_controller_v1":  resourceKubernetesReplicationControllerV1(""),
-			"kubernetes_resource_quota":             resourceKubernetesResourceQuotaV1("Deprecated; use kubernetes_resource_quota_v1."),
-			"kubernetes_resource_quota_v1":          resourceKubernetesResourceQuotaV1(""),
+			// kubernetes_resource_quota_v1 has migrated to the Plugin Framework provider (internal/framework/provider/corev1).
+			"kubernetes_resource_quota": resourceKubernetesResourceQuotaV1("Deprecated; use kubernetes_resource_quota_v1."),
 
 			// api registration
 			"kubernetes_api_service":    resourceKubernetesAPIServiceV1("Deprecated; use kubernetes_api_service_v1."),

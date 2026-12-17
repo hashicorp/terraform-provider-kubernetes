@@ -42,6 +42,12 @@ func (r *ResourceQuotaV1) Create(ctx context.Context, req resource.CreateRequest
 
 	createTimeout, d := plan.Timeouts.Create(ctx, resourceQuotaDefaultTimeout)
 	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The timeout bounds the whole operation, the API call included, as in SDKv2.
+	ctx, cancel := context.WithTimeout(ctx, createTimeout)
+	defer cancel()
 
 	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
 	conn, err := meta.MainClientset()
@@ -176,6 +182,12 @@ func (r *ResourceQuotaV1) Update(ctx context.Context, req resource.UpdateRequest
 
 	updateTimeout, d := plan.Timeouts.Update(ctx, resourceQuotaDefaultTimeout)
 	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	// The timeout bounds the whole operation, the API calls included, as in SDKv2.
+	ctx, cancel := context.WithTimeout(ctx, updateTimeout)
+	defer cancel()
 
 	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
 	conn, err := meta.MainClientset()

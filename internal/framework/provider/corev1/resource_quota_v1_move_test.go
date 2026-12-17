@@ -4,20 +4,15 @@
 package corev1_test
 
 import (
-	"context"
-	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-testing/compare"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
-	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
-
-	k8sv1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Acceptance tests: moving state from the deprecated kubernetes_resource_quota alias, which
@@ -28,6 +23,8 @@ import (
 //
 // Cross-type moved needs Terraform 1.8+, and the destination provider must implement
 // MoveState or Terraform fails the move outright.
+
+const resourceQuotaAliasResourceName = "kubernetes_resource_quota.test"
 
 // testAccResourceQuotaMoveSource rewrites a kubernetes_resource_quota_v1 config to the
 // deprecated alias for the step that runs under the released SDKv2 provider. The namespace
@@ -56,7 +53,8 @@ func testAccResourceQuotaMoveScenario(t *testing.T, version string, s quotaScena
 
 	name := testAccResourceQuotaMigrationName()
 	config := s.config(name)
-	var before, after k8sv1.ResourceQuota
+	sameUID := statecheck.CompareValue(compare.ValuesSame())
+	sameResourceVersion := statecheck.CompareValue(compare.ValuesSame())
 	ignore := quotaConcat(s.importIgnore, quotaInternalIgnore(s.internalMetadata))
 	importStep := func(address string, sdkv2 bool) resource.TestStep {
 		step := resource.TestStep{
@@ -74,29 +72,28 @@ func testAccResourceQuotaMoveScenario(t *testing.T, version string, s quotaScena
 		return step
 	}
 
-	checks := []resource.TestCheckFunc{
-		testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &after),
-		testAccCheckResourceQuotaNotRecreated(&before, &after),
-	}
-	if s.outcome == quotaRespelled {
-		checks = append(checks, testAccCheckResourceQuotaUntouched(&before, &after))
-	}
-
+	// The move must neither replace the quota nor write to the API: every update the first
+	// plan may show is state-only. The values are compared across the two addresses.
 	steps := []resource.TestStep{
 		{
 			ExternalProviders: testAccResourceQuotaExternalProvider(version),
 			Config:            testAccResourceQuotaMoveSource(config),
-			// Captured by name: the quota is managed as kubernetes_resource_quota here.
-			Check: testAccStoreResourceQuota(&before),
 			// See quotaScenario.sourceNotIdempotent.
 			ExpectNonEmptyPlan: s.sourceNotIdempotent,
+			ConfigStateChecks: []statecheck.StateCheck{
+				sameUID.AddStateValue(resourceQuotaAliasResourceName, resourceQuotaUIDPath),
+				sameResourceVersion.AddStateValue(resourceQuotaAliasResourceName, resourceQuotaResourceVersionPath),
+			},
 		},
-		importStep("kubernetes_resource_quota.test", true),
+		importStep(resourceQuotaAliasResourceName, true),
 		{
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Config:                   testAccResourceQuotaMoveTarget(config),
 			ConfigPlanChecks:         quotaUpgradePlanChecks(s),
-			Check:                    resource.ComposeAggregateTestCheckFunc(checks...),
+			ConfigStateChecks: []statecheck.StateCheck{
+				sameUID.AddStateValue(resourceQuotaResourceName, resourceQuotaUIDPath),
+				sameResourceVersion.AddStateValue(resourceQuotaResourceName, resourceQuotaResourceVersionPath),
+			},
 		},
 		importStep(resourceQuotaResourceName, false),
 		{
@@ -115,10 +112,9 @@ func testAccResourceQuotaMoveScenario(t *testing.T, version string, s quotaScena
 					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionUpdate)},
 					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &after),
-					testAccCheckResourceQuotaNotRecreated(&before, &after),
-				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					sameUID.AddStateValue(resourceQuotaResourceName, resourceQuotaUIDPath),
+				},
 			},
 			importStep(resourceQuotaResourceName, false),
 		)
@@ -200,8 +196,8 @@ func TestAccKubernetesResourceQuotaV1_MoveStateFromUnversioned_ignoredMetadataSu
 		{ignored: "labels", managed: "annotations"},
 	} {
 		t.Run(tc.ignored, func(t *testing.T) {
-			var before, after k8sv1.ResourceQuota
 			name := testAccResourceQuotaMigrationName()
+			sameUID := statecheck.CompareValue(compare.ValuesSame())
 			beforeConfig := testAccKubernetesResourceQuotaV1Config_managedMetadata(name, tc.managed, "before")
 			afterConfig := testAccKubernetesResourceQuotaV1Config_managedMetadata(name, tc.managed, "after")
 
@@ -213,7 +209,7 @@ func TestAccKubernetesResourceQuotaV1_MoveStateFromUnversioned_ignoredMetadataSu
 					{
 						ExternalProviders: testAccResourceQuotaExternalProvider(resourceQuotaSDKv2Version),
 						Config:            testAccResourceQuotaMoveSource(beforeConfig),
-						Check:             testAccStoreResourceQuota(&before),
+						ConfigStateChecks: []statecheck.StateCheck{sameUID.AddStateValue(resourceQuotaAliasResourceName, resourceQuotaUIDPath)},
 					},
 					{
 						// Another controller writes to the map Terraform does not manage,
@@ -225,12 +221,9 @@ func TestAccKubernetesResourceQuotaV1_MoveStateFromUnversioned_ignoredMetadataSu
 							PreApply:             []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 						},
-						Check: resource.ComposeAggregateTestCheckFunc(
-							// The move itself must not recreate the quota.
-							testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &after),
-							testAccCheckResourceQuotaNotRecreated(&before, &after),
-							testAccCheckIgnoredQuotaMetadata(name, tc.ignored),
-						),
+						// The move itself must not recreate the quota.
+						ConfigStateChecks: []statecheck.StateCheck{sameUID.AddStateValue(resourceQuotaResourceName, resourceQuotaUIDPath)},
+						Check:             testAccCheckIgnoredQuotaMetadata(name, tc.ignored),
 					},
 					{
 						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -239,9 +232,8 @@ func TestAccKubernetesResourceQuotaV1_MoveStateFromUnversioned_ignoredMetadataSu
 							PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceQuotaResourceName, plancheck.ResourceActionUpdate)},
 							PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 						},
+						ConfigStateChecks: []statecheck.StateCheck{sameUID.AddStateValue(resourceQuotaResourceName, resourceQuotaUIDPath)},
 						Check: resource.ComposeAggregateTestCheckFunc(
-							testAccCheckKubernetesResourceQuotaV1Exists(resourceQuotaResourceName, &after),
-							testAccCheckResourceQuotaNotRecreated(&before, &after),
 							resource.TestCheckResourceAttr(resourceQuotaResourceName, "metadata.0."+tc.managed+".managed", "after"),
 							testAccCheckIgnoredQuotaMetadata(name, tc.ignored),
 						),
@@ -249,32 +241,5 @@ func TestAccKubernetesResourceQuotaV1_MoveStateFromUnversioned_ignoredMetadataSu
 				},
 			})
 		})
-	}
-}
-
-// Null map values: see testAccResourceQuotaNullInput for why rejecting them is the intended fix.
-func TestAccKubernetesResourceQuotaV1_MoveStateFromUnversioned_nullInput(t *testing.T) {
-	testAccResourceQuotaNullInput(t, "kubernetes_resource_quota", testAccResourceQuotaMoveTarget)
-}
-
-// testAccStoreResourceQuota records the live quota while it is still managed as the deprecated
-// alias, where the usual Exists check on the versioned address cannot run.
-func testAccStoreResourceQuota(out *k8sv1.ResourceQuota) resource.TestCheckFunc {
-	return func(s *terraform.State) error {
-		rs, ok := s.RootModule().Resources["kubernetes_resource_quota.test"]
-		if !ok {
-			return fmt.Errorf("kubernetes_resource_quota.test not in state")
-		}
-		conn, err := mainClientset()
-		if err != nil {
-			return err
-		}
-		namespace, name, _ := strings.Cut(rs.Primary.ID, "/")
-		quota, err := conn.CoreV1().ResourceQuotas(namespace).Get(context.Background(), name, metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-		*out = *quota
-		return nil
 	}
 }

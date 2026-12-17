@@ -6,6 +6,10 @@
 `resource/kubernetes_resource_quota_v1`: `null` is no longer accepted as a value in `metadata.labels`, `metadata.annotations` or `spec.hard`. Earlier versions accepted it and silently dropped the entry. Remove those entries or provide string values.
 ```
 
+```release-note:enhancement
+`resource/kubernetes_resource_quota_v1`: `scopes` and `scope_selector.match_expression.scope_name` accept `CrossNamespacePodAffinity` and `VolumeAttributesClass` (Kubernetes 1.33 or later).
+```
+
 ```release-note:bug
 `resource/kubernetes_resource_quota_v1`: Fix a provider crash when `spec` is an empty block (`spec {}`) or `spec.hard` is an empty map.
 ```

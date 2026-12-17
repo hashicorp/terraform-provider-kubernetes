@@ -68,9 +68,8 @@ const (
 // Both forms are accepted here: the id, and the identity added by this migration. Read
 // validates the id and fills in state and identity, so this only has to set "id".
 //
-// An identity without a namespace is rejected rather than defaulting to "default"
-// (K8S-MIGRATE-022): a silent default would import a different object than the one the user
-// named. The namespace attribute is OptionalForImport only to match the shared identity schema.
+// An identity without a namespace imports from the "default" namespace, as in the other
+// namespaced resources: namespace is OptionalForImport in the shared identity schema.
 func (r *ResourceQuotaV1) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	id := req.ID
 	if id == "" {
@@ -85,12 +84,16 @@ func (r *ResourceQuotaV1) ImportState(ctx context.Context, req resource.ImportSt
 					resourceQuotaKind, resourceQuotaAPIVersion, identity.Kind.ValueString(), identity.APIVersion.ValueString()))
 			return
 		}
-		if identity.Namespace.ValueString() == "" || identity.Name.ValueString() == "" {
+		if identity.Name.ValueString() == "" {
 			resp.Diagnostics.AddError("Invalid identity import",
-				"Both namespace and name are required to import a resource quota by identity.")
+				"A name is required to import a resource quota by identity.")
 			return
 		}
-		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: identity.Namespace.ValueString(), Name: identity.Name.ValueString()})
+		namespace := identity.Namespace.ValueString()
+		if namespace == "" {
+			namespace = metav1.NamespaceDefault
+		}
+		id = kubernetes.BuildId(metav1.ObjectMeta{Namespace: namespace, Name: identity.Name.ValueString()})
 	}
 
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
@@ -168,30 +171,8 @@ func (r *ResourceQuotaV1) MoveState(ctx context.Context) []resource.StateMover {
 				}
 				m := prior.Metadata[0]
 
-				var diags diag.Diagnostics
-				meta := common.NamespacedMetadataModel{
-					MetadataModel: common.MetadataModel{
-						MetadataBase: common.MetadataBase{
-							Name:            types.StringValue(m.Name),
-							Generation:      types.Int64Value(m.Generation),
-							ResourceVersion: types.StringValue(m.ResourceVersion),
-							UID:             types.StringValue(m.UID),
-						},
-					},
-					Namespace: types.StringValue(m.Namespace),
-				}
-				meta.Labels, diags = common.SDKv2MapToFramework(ctx, m.Labels)
-				resp.Diagnostics.Append(diags...)
-				meta.Annotations, diags = common.SDKv2MapToFramework(ctx, m.Annotations)
-				resp.Diagnostics.Append(diags...)
-
-				// SDKv2 writes "" for an unset generate_name, where the framework needs null.
-				// Left as "", a plan with -refresh=false compares "" against null and
-				// RequiresReplace recreates the quota.
-				meta.GenerateName = types.StringNull()
-				if m.GenerateName != "" {
-					meta.GenerateName = types.StringValue(m.GenerateName)
-				}
+				meta, metaDiags := common.SDKv2NamespacedMetadataToFramework(ctx, m)
+				resp.Diagnostics.Append(metaDiags...)
 
 				spec, specDiags := sdkv2ResourceQuotaSpecToFramework(ctx, prior.Spec)
 				resp.Diagnostics.Append(specDiags...)

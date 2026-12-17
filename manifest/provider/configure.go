@@ -575,8 +575,12 @@ func (s *RawProviderServer) ConfigureProvider(ctx context.Context, req *tfprotov
 	clientConfig, err := cc.ClientConfig()
 	if err != nil {
 		s.logger.Error("[Configure]", "Failed to load config:", dump(cc))
-		if errors.Is(err, clientcmd.ErrEmptyConfig) {
-			// this is a terrible fix for if the configuration is a calculated value
+
+		// The cluster endpoint may be unknown until apply.
+		// See: https://github.com/hashicorp/terraform-provider-kubernetes/issues/1546.
+		if errors.Is(err, clientcmd.ErrEmptyConfig) ||
+			(!providerConfig["host"].IsKnown() &&
+				err.Error() == "invalid configuration: default cluster has no server defined") {
 			return response, nil
 		}
 		response.Diagnostics = append(response.Diagnostics, &tfprotov5.Diagnostic{

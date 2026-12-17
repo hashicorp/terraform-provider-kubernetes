@@ -249,7 +249,7 @@ func (v quantityMapValidator) MarkdownDescription(_ context.Context) string {
 	return "every value must be a valid Kubernetes resource quantity"
 }
 
-func (v quantityMapValidator) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+func (v quantityMapValidator) ValidateMap(ctx context.Context, req validator.MapRequest, resp *validator.MapResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
@@ -266,7 +266,7 @@ func (v quantityMapValidator) ValidateMap(_ context.Context, req validator.MapRe
 		if !ok {
 			continue // unreachable: the schema declares a string-based element type
 		}
-		sv, diags := s.ToStringValue(context.Background())
+		sv, diags := s.ToStringValue(ctx)
 		if diags.HasError() {
 			resp.Diagnostics.Append(diags...)
 			continue

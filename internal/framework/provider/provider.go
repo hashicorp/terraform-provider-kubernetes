@@ -203,6 +203,7 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		corev1.NewConfigMapV1,
 		corev1.NewConfigMapV1Data,
 		corev1.NewNamespaceV1,
+		corev1.NewResourceQuotaV1,
 		corev1.NewSecretV1Data,
 		rbacv1.NewRoleBindingV1,
 		rbacv1.NewRoleV1,

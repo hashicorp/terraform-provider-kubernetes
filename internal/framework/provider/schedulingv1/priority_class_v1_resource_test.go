@@ -70,8 +70,8 @@ func newPriorityClassForServer(t *testing.T, server *httptest.Server) (*scheduli
 	return r, schemaResp
 }
 
-// priorityClassStateJSON is state as the upgrade from SDKv2 leaves it: generate_name is ""
-// and the maps are null.
+// priorityClassStateJSON represents upgraded state with an empty generate_name and null
+// metadata maps.
 const priorityClassStateJSON = `{
 	"id":"test", "value":100, "description":"", "global_default":false, "preemption_policy":"PreemptLowerPriority",
 	"metadata":[{"annotations":null,"labels":null,"generate_name":"",
@@ -96,11 +96,9 @@ func priorityClassIdentityValue(name string) common.ResourceIdentity {
 	}
 }
 
-// TestPriorityClassReadMissingAndErrors covers Read when the object is gone (F1). The
-// framework rejects RemoveResource without an identity, so Read must build one when the
-// prior identity is null (Terraform before 1.12) or all-null (state upgraded from SDKv2,
-// see common.UpgradeIdentity), and must keep an identity that is already set. Any other
-// API error must leave state and identity untouched.
+// TestPriorityClassReadMissingAndErrors checks that Read reconstructs a missing or all-null
+// identity on a 404 and preserves a populated one. Other API errors must leave state and
+// identity untouched.
 func TestPriorityClassReadMissingAndErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, status := range []int{http.StatusNotFound, http.StatusForbidden, http.StatusInternalServerError} {
@@ -171,10 +169,8 @@ func TestPriorityClassReadMissingAndErrors(t *testing.T) {
 	}
 }
 
-// TestAccPriorityClassV1_basic starts from the required fields only, moves to every field
-// except generate_name, and then changes the mutable fields in later steps. Every update is
-// in place (same uid), and an import after each step shows the API holds what state says.
-// It carries the assertions of the SDKv2 test it replaces.
+// TestAccPriorityClassV1_basic updates mutable fields in place and verifies the UID and
+// imported state at each step.
 func TestAccPriorityClassV1_basic(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
 	resourceName := "kubernetes_priority_class_v1.test"
@@ -536,8 +532,8 @@ func TestAccPriorityClassV1_importInvalidIdentity(t *testing.T) {
 	}
 }
 
-// TestAccPriorityClassV1_generateName ports the SDKv2 test (value 999, preemption_policy
-// omitted so the default applies), then updates the object.
+// TestAccPriorityClassV1_generateName updates a generated-name class that uses the default
+// preemption policy.
 func TestAccPriorityClassV1_generateName(t *testing.T) {
 	prefix := "tf-acc-test-"
 	resourceName := "kubernetes_priority_class_v1.test"
@@ -626,9 +622,7 @@ func TestAccPriorityClassV1_valueRequiresReplace(t *testing.T) {
 	})
 }
 
-// TestAccPriorityClassV1_preemptionPolicyRequiresReplace starts from the SDKv2 test's basic
-// configuration and assertions, then changes only preemption_policy, which replaces the
-// object. Metadata is identical in both steps, so the policy is the only possible cause.
+// Change only preemption_policy so that it is the only possible reason for replacement.
 func TestAccPriorityClassV1_preemptionPolicyRequiresReplace(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
 	resourceName := "kubernetes_priority_class_v1.test"
@@ -680,13 +674,8 @@ func TestAccPriorityClassV1_preemptionPolicyRequiresReplace(t *testing.T) {
 	})
 }
 
-// TestAccPriorityClassV1_globalDefault ports the SDKv2 test (created with
-// global_default = true and description "Foobar"), then toggles global_default in place.
-//
-// NOTE: this test is intentionally non-parallel. Setting global_default = true changes the
-// default priority for ALL pods on the cluster for the duration of the test, which can
-// corrupt scheduling behaviour in concurrently running tests. The original SDKv2 test was
-// also serial for the same reason.
+// Run serially: toggling global_default changes the default priority for every Pod on the
+// cluster and would interfere with concurrent scheduling tests.
 func TestAccPriorityClassV1_globalDefault(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandString(10))
 	resourceName := "kubernetes_priority_class_v1.test"
@@ -1183,8 +1172,8 @@ resource "kubernetes_priority_class_v1" "test" {
 `, prefix)
 }
 
-// testAccPriorityClassV1Config_sdkv2Basic is the SDKv2 test's basic configuration
-// (preemption_policy = "Never"), with the policy as a parameter so a test can change it alone.
+// Vary the preemption policy independently while keeping the rest of the basic fixture
+// unchanged.
 func testAccPriorityClassV1Config_sdkv2Basic(name, preemptionPolicy string) string {
 	return fmt.Sprintf(`
 resource "kubernetes_priority_class_v1" "test" {
@@ -1208,7 +1197,6 @@ resource "kubernetes_priority_class_v1" "test" {
 `, name, preemptionPolicy)
 }
 
-// testAccPriorityClassV1Config_generatedName is the SDKv2 test's generated-name configuration.
 func testAccPriorityClassV1Config_generatedName(prefix string) string {
 	return fmt.Sprintf(`
 resource "kubernetes_priority_class_v1" "test" {

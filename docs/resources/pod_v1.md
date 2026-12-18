@@ -77,6 +77,7 @@ Optional:
 - `restart_policy` (String) Restart policy for all containers within the pod. One of Always, OnFailure, Never. More info: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-policy.
 - `runtime_class_name` (String) RuntimeClassName is a feature for selecting the container runtime configuration. The container runtime configuration is used to run a Pod's containers. More info: https://kubernetes.io/docs/concepts/containers/runtime-class
 - `scheduler_name` (String) If specified, the pod will be dispatched by specified scheduler. If not specified, the pod will be dispatched by default scheduler.
+- `scheduling_gates` (Attributes List) Gates that keep the Pod from being scheduled until something removes them. Kubernetes accepts gates only when a Pod is created and lets them be removed afterwards, so a change replaces a Pod, while gates that another client removes from it are not drift; on a workload template a change rolls out new Pods. A gated Pod stays Pending, so kubernetes_pod_v1 needs Pending in target_state. Omission leaves gates that admission adds untracked. (see [below for nested schema](#nestedatt--spec--scheduling_gates))
 - `security_context` (Block List, Max: 1) SecurityContext holds pod-level security attributes and common container settings. Optional: Defaults to empty At most 1 item(s) are allowed. (see [below for nested schema](#nestedblock--spec--security_context))
 - `service_account_name` (String) ServiceAccountName is the name of the ServiceAccount to use to run this pod. More info: http://releases.k8s.io/HEAD/docs/design/service_accounts.md.
 - `set_hostname_as_fqdn` (Boolean) Set the Pod hostname to its fully qualified domain name. Omission uses the short hostname. Requires Linux; the resulting hostname must fit the kernel's 64-byte limit.
@@ -1792,6 +1793,14 @@ Optional:
 
 - `limits` (Map of String) Maximum amount of each resource that the containers of the Pod may use together.
 - `requests` (Map of String) Amount of each resource reserved for the Pod. When omitted for a Pod that sets limits, Kubernetes derives the requests from the container requests or from the limits.
+
+
+<a id="nestedatt--spec--scheduling_gates"></a>
+### Nested Schema for `spec.scheduling_gates`
+
+Required:
+
+- `name` (String) Name of the scheduling gate, a qualified name such as example.com/gate.
 
 
 <a id="nestedblock--spec--security_context"></a>

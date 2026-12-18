@@ -14,16 +14,12 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
-// MoveState tests: moving state from the deprecated kubernetes_cluster_role_binding
-// alias, which stays on SDKv2, to this framework resource with a moved block.
-//
-// Distinct from the migration tests, which upgrade state in place under the same
-// type name. Here MoveState translates the SDKv2 state field by field. Configs come
-// from the resource tests so both families describe the same shapes, as in the
-// namespace move tests.
+// These tests move the deprecated kubernetes_cluster_role_binding address to the versioned
+// type. Unlike a same-type upgrade, the mover maps each source field to target state. Both test
+// suites use the same resource configurations.
 
-// testAccClusterRoleBindingMoveSource rewrites a kubernetes_cluster_role_binding_v1
-// config to the deprecated alias, for the step that runs under the SDKv2 provider.
+// testAccClusterRoleBindingMoveSource rewrites the versioned resource type to the deprecated
+// alias for the initial apply.
 func testAccClusterRoleBindingMoveSource(config string) string {
 	return strings.ReplaceAll(config, `"kubernetes_cluster_role_binding_v1"`, `"kubernetes_cluster_role_binding"`)
 }
@@ -40,21 +36,16 @@ moved {
 `
 }
 
-// testAccClusterRoleBindingMoveState applies config as kubernetes_cluster_role_binding
-// under the given SDKv2 release, then re-plans it as kubernetes_cluster_role_binding_v1
-// with a moved block and asserts the move plans nothing. No attribute checks are
-// needed: an empty plan already proves the moved state matches the configuration,
-// and the test framework re-plans after the apply. Cross-type moves need
-// Terraform 1.8+.
+// testAccClusterRoleBindingMoveState creates the binding under the deprecated type and checks
+// that moving it to the versioned type plans no resource changes. Cross-type moves require
+// Terraform 1.8 or later.
 func testAccClusterRoleBindingMoveState(t *testing.T, version, config string) {
 	t.Helper()
 	testAccClusterRoleBindingMoveStateWithPlanCheck(t, version, config, plancheck.ExpectEmptyPlan())
 }
 
-// testAccClusterRoleBindingMoveStateExpectingUpdate is for shapes SDKv2 cannot store
-// exactly as configured, so the first plan after the move reconciles them. An
-// in-place update is acceptable; a replacement would delete the binding, which is
-// why the action is asserted rather than just a non-empty plan.
+// testAccClusterRoleBindingMoveStateExpectingUpdate accepts a state normalization after a move,
+// but never a replacement of the binding.
 func testAccClusterRoleBindingMoveStateExpectingUpdate(t *testing.T, version, config string) {
 	t.Helper()
 	testAccClusterRoleBindingMoveStateWithPlanCheck(t, version, config,
@@ -91,8 +82,7 @@ func TestAccMoveClusterRoleBinding_basic(t *testing.T) {
 	testAccClusterRoleBindingMoveState(t, migratedProviderVersion, testAccKubernetesClusterRoleBindingV1Config_basic(name))
 }
 
-// generate_name: metadata.name is server-assigned, and the only shape where SDKv2
-// stores a real generate_name instead of "".
+// A generated name must retain both the assigned name and its prefix.
 func TestAccMoveClusterRoleBinding_generatedName(t *testing.T) {
 	testAccClusterRoleBindingMoveState(t, migratedProviderVersion, testAccKubernetesClusterRoleBindingV1Config_generateName("tf-acc-test-gen:"))
 }
@@ -119,18 +109,15 @@ func TestAccMoveClusterRoleBinding_completeGeneratedName(t *testing.T) {
 	testAccClusterRoleBindingMoveState(t, migratedProviderVersion, testAccKubernetesClusterRoleBindingV1Config_completeGeneratedName(prefix, "one"))
 }
 
-// labels = {} and annotations = {}: SDKv2 stores null for both, so the first plan
-// after the move updates them to {}, the same one-off update the in-place upgrade
-// makes for this shape.
+// Explicitly empty metadata maps stored as null need one state update to {} after the move.
 func TestAccMoveClusterRoleBinding_emptyMetadata(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccClusterRoleBindingMoveStateExpectingUpdate(t, migratedProviderVersion,
 		testAccKubernetesClusterRoleBindingV1Config_emptyMetadata(name))
 }
 
-// api_group = "" on a User subject: SDKv2 stores the API default
-// rbac.authorization.k8s.io, so the first plan after the move updates it to the
-// configured "", the same one-off update the in-place upgrade makes.
+// A User's configured api_group = "" may have the server default in state. The first plan after
+// the move reconciles it to "" without replacing the binding.
 func TestAccMoveClusterRoleBinding_emptyUserAPIGroup(t *testing.T) {
 	name := fmt.Sprintf("tf-acc-test:%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccClusterRoleBindingMoveStateExpectingUpdate(t, migratedProviderVersion,

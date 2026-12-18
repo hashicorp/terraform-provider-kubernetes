@@ -27,6 +27,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
@@ -172,21 +173,49 @@ func TestNamespaceUpdateNoPatch(t *testing.T) {
 	}
 }
 
-// mainClientset resolves a Kubernetes client the same way the resource does at runtime:
-// through the SDKv2 provider meta that the framework provider is handed at configure
-// time. The SDKv2 test file uses the package-level testAccProvider, which does not exist
-// in this package.
+// Terraform before 1.12 sends no identity; Read must still return one when it removes a missing namespace.
+func TestNamespaceReadMissingWithoutIdentity(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Error(writer, `{"kind":"Status","apiVersion":"v1","reason":"NotFound","code":404}`, http.StatusNotFound)
+	}))
+	defer server.Close()
+	client, err := k8sclient.NewForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	namespace := &corev1.NamespaceV1{SDKv2Meta: func() any { return namespaceUpdateClientsets{client: client} }}
+	var schemaResponse fwresource.SchemaResponse
+	namespace.Schema(ctx, fwresource.SchemaRequest{}, &schemaResponse)
+	stateValue, err := tfprotov6.RawState{JSON: []byte(`{"id":"test","metadata":[{"name":"test"}]}`)}.Unmarshal(schemaResponse.Schema.Type().TerraformType(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := tfsdk.State{Schema: schemaResponse.Schema, Raw: stateValue}
+	identitySchema := common.IdentitySchema()
+	response := fwresource.ReadResponse{State: state, Identity: &tfsdk.ResourceIdentity{
+		Schema: identitySchema, Raw: tftypes.NewValue(identitySchema.Type().TerraformType(ctx), nil),
+	}}
+	namespace.Read(ctx, fwresource.ReadRequest{State: state}, &response)
+	if response.Diagnostics.HasError() || !response.State.Raw.IsNull() {
+		t.Fatalf("missing namespace was not removed: %v", response.Diagnostics)
+	}
+	var got common.ResourceIdentity
+	if diags := response.Identity.Get(ctx, &got); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if want := (common.ResourceIdentity{APIVersion: types.StringValue("v1"), Kind: types.StringValue("Namespace"), Name: types.StringValue("test")}); got != want {
+		t.Errorf("identity = %v, want %v", got, want)
+	}
+}
+
+// mainClientset obtains the client from the same provider configuration as the resource under
+// test.
 func mainClientset() (*k8sclient.Clientset, error) {
 	return sdkv2providerMeta()().(kubernetes.KubeClientsets).MainClientset()
 }
 
-// nullMetadataMap asserts that a metadata map is null rather than an empty map.
-//
-// SDKv2 could not tell the two apart, so its tests assert `metadata.0.labels.% == 0`.
-// The framework can, and an omitted map stays null — which has no "%" entry in the
-// flatmap at all, so the SDKv2 form of the assertion fails with "attribute not found"
-// rather than a value mismatch. Asserting null directly also catches a regression that
-// turns null into an empty map.
+// nullMetadataMap distinguishes null from {}, which a flat-map element count cannot do.
 func nullMetadataMap(attr string) statecheck.StateCheck {
 	return statecheck.ExpectKnownValue(
 		namespaceResourceName,
@@ -479,13 +508,8 @@ func TestAccKubernetesNamespaceV1_generatedName(t *testing.T) {
 	})
 }
 
-// Keys containing "/" require escaping: it separates tokens in an RFC 6901
-// pointer and must be written as "~1".
-//
-// The SDKv2 suite only creates such keys, and a create sends the whole object rather
-// than a patch, so the escaping was never actually exercised. The second step here
-// changes one escaped key's value, removes another, and adds a third, producing
-// Replace, Remove, and Add operations against escaped paths.
+// Exercise RFC 6901 escaping on an update: adding, replacing and removing keys containing "/"
+// must use "~1" in each patch path.
 func TestAccKubernetesNamespaceV1_withSpecialCharacters(t *testing.T) {
 	var conf k8sv1.Namespace
 	nsName := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
@@ -808,9 +832,6 @@ func testAccCheckKubernetesDefaultServiceAccountExists(n string, obj *k8sv1.Serv
 			return err
 		}
 
-		// The namespace resource ID is the namespace name; the SDKv2 test routed it
-		// through idParts, which is unexported and unnecessary for a cluster-scoped
-		// resource.
 		out, err := conn.CoreV1().ServiceAccounts(rs.Primary.ID).Get(context.TODO(), "default", metav1.GetOptions{})
 		if err != nil {
 			return err

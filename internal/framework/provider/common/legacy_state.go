@@ -11,10 +11,32 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
+
+// sdkv2ProviderAddressSuffix matches this provider on any registry host.
+const sdkv2ProviderAddressSuffix = "/hashicorp/kubernetes"
+
+// LegacyMoveSource reports whether a move request comes from schema version 0
+// of the named SDKv2 resource of this provider. Other sources are skipped, so
+// that Terraform reports the move as unsupported.
+func LegacyMoveSource(ctx context.Context, req resource.MoveStateRequest, typeName string) bool {
+	if req.SourceTypeName == typeName && req.SourceSchemaVersion == 0 &&
+		strings.HasSuffix(req.SourceProviderAddress, sdkv2ProviderAddressSuffix) {
+		return true
+	}
+	tflog.Debug(ctx, "MoveState: unsupported source, skipping", map[string]any{
+		"expected_type_name":      typeName,
+		"source_type_name":        req.SourceTypeName,
+		"source_schema_version":   req.SourceSchemaVersion,
+		"source_provider_address": req.SourceProviderAddress,
+	})
+	return false
+}
 
 // DecodeLegacyState decodes SDKv2 JSON state for UpgradeState and MoveState,
 // dropping attributes the schema no longer has. rewrite, if set, converts an

@@ -79,6 +79,7 @@ func (r *ReferenceGrantResource) Read(ctx context.Context, req resource.ReadRequ
 		resp.Diagnostics.AddError("Invalid ReferenceGrant state", err.Error())
 		return
 	}
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, referenceGrantIdentity(namespace, name))...)
 	timeout, diags := state.Timeouts.Read(ctx, defaultTimeout)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -119,7 +120,6 @@ func (r *ReferenceGrantResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, referenceGrantIdentity(namespace, name))...)
 }
 
 // Update replaces both permission lists and patches managed metadata keys

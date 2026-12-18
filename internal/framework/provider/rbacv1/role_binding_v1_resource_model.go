@@ -16,7 +16,7 @@ type RoleBindingModel struct {
 	Subject  []SubjectModel                   `tfsdk:"subject"`
 }
 
-// These raw shapes describe the frozen SDKv2 schema-version-0 state.
+// These types describe the frozen version-0 state format.
 type sdkv2RBMetadataElement struct {
 	Name            string            `json:"name"`
 	GenerateName    string            `json:"generate_name"`

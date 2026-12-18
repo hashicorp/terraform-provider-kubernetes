@@ -81,10 +81,9 @@ func (r *PriorityClassV1) Read(ctx context.Context, req resource.ReadRequest, re
 	out, err := conn.SchedulingV1().PriorityClasses().Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			// The framework requires an identity even when Read removes the resource.
-			// Terraform before 1.12 sends none (null), and state upgraded from SDKv2
-			// carries the all-null identity common.UpgradeIdentity returns; the
-			// framework rejects both, so set it from the name in state.
+			// Read must return an identity even when removing a missing object. Fill it from
+			// the stored name if the caller sent no identity or every field in the upgraded
+			// identity is null.
 			if resp.Identity != nil && (resp.Identity.Raw.IsNull() || resp.Identity.Raw.IsFullyNull()) {
 				resp.Diagnostics.Append(resp.Identity.Set(ctx, priorityClassIdentity(name))...)
 				if resp.Diagnostics.HasError() {
@@ -145,11 +144,9 @@ func (r *PriorityClassV1) Update(ctx context.Context, req resource.UpdateRequest
 
 	ops := common.MetadataPatchOps("/metadata/", state.Metadata[0], plan.Metadata[0])
 
-	// Both fields are omitempty in the API, so an empty description or a false
-	// globalDefault can be absent from the stored object: "add" sets a member whether
-	// or not it exists, where "replace" requires it to. Each op is sent only when the
-	// field changed, as SDKv2 did with d.HasChange, so an update that touches only
-	// labels does not overwrite a value changed outside Terraform after planning.
+	// Use "add" because description and globalDefault can be absent when empty or false. Patch
+	// only changed fields so a label-only update cannot overwrite a concurrent change to either
+	// value.
 	if !plan.Description.Equal(state.Description) {
 		ops = append(ops, &kubernetes.AddOperation{
 			Path:  "/description",

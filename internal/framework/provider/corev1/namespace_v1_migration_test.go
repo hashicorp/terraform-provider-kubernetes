@@ -63,29 +63,23 @@ func TestAccNamespace_UpgradeFromSDKV2(t *testing.T) {
 	testAccNamespaceMigration(t, testAccKubernetesNamespaceV1Config_basic(nsName))
 }
 
-// sdkv2ProviderVersion is the last release that served kubernetes_namespace_v1 from
-// the SDKv2 implementation. Step 1 of most migration tests runs against it.
+// Pin the release that produces the namespace state used by most upgrade tests.
 const sdkv2ProviderVersion = "3.2.1"
 
-// sdkv2PreIdentityProviderVersion predates resource identity, which shipped in 2.38.0.
-// State it writes has identity_schema_version 0 and no identity, so upgrading from it goes
-// through UpgradeIdentity rather than carrying an identity across.
+// This release predates resource identity (2.38.0), so the identity version is zero and there
+// is no stored identity to carry forward.
 const sdkv2PreIdentityProviderVersion = "2.37.1"
 
-// testAccNamespaceMigration applies config under the last released SDKv2 provider,
-// then re-plans the identical config under the local framework provider and asserts
-// the upgrade produces no changes.
-//
-// Step 2 refreshes state written by step 1 through the framework Read, so these tests
-// exercise common.FlattenMetadata and its filtering rather than Create. The two configs
-// must stay byte-identical: any difference makes a non-empty plan ambiguous.
+// testAccNamespaceMigration creates the namespace with the baseline release, then refreshes and
+// plans with the local provider. Keep the two configurations identical so any diff is
+// attributable to the upgrade.
 func testAccNamespaceMigration(t *testing.T, config string) {
 	t.Helper()
 	testAccNamespaceMigrationFrom(t, sdkv2ProviderVersion, config)
 }
 
-// testAccNamespaceMigrationFrom is testAccNamespaceMigration against a chosen SDKv2
-// release, so the same shape can be checked from before and after resource identity.
+// testAccNamespaceMigrationFrom selects the source release, including releases that predate
+// resource identity.
 func testAccNamespaceMigrationFrom(t *testing.T, sdkv2Version, config string) {
 	t.Helper()
 
@@ -182,29 +176,15 @@ func TestAccNamespace_UpgradeFromSDKV2_declaredInternalLabel(t *testing.T) {
 	testAccNamespaceMigration(t, testAccKubernetesNamespaceV1Config_declaredInternalLabel(nsName))
 }
 
-// Every optional field declared but empty. This is the one shape that does NOT migrate
-// cleanly, and the divergence is inherent rather than a defect in the framework code.
-//
-// SDKv2 writes `null` to state for a config that declares `annotations = {}`, because
-// its type system cannot represent the difference between null and a known empty map.
-// The framework can, and Read correctly preserves the null it was given. But the config
-// still says `{}`, so Terraform plans an update to reconcile the two.
-//
-// The provider cannot suppress this: the plan is derived from config and prior state,
-// and the only way to make `{}` and null compare equal again would be a plan modifier
-// that reintroduces the SDKv2 collapse — losing the ability to ever express an explicit
-// empty map.
-//
-// So the assertion is the real behaviour: one update on first plan after the upgrade.
-// It is non-destructive, and the implicit post-apply idempotency plan that every Config
-// step runs proves it settles rather than recurring.
+// The source release stored null for explicitly empty annotations and labels. The first plan
+// must reconcile null to {} in place; the follow-up plan must be empty. Treating an explicit
+// empty map as null would prevent callers from expressing that distinction.
 func TestAccNamespace_UpgradeFromSDKV2_emptyValuesName(t *testing.T) {
 	nsName := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccNamespaceMigrationExpectingUpdate(t, testAccKubernetesNamespaceV1Config_emptyValuesName(nsName))
 }
 
-// The same shape named by generate_name rather than name. Both are configs a user could
-// have written under the SDKv2 provider, so both are in scope for the upgrade contract.
+// Cover the same empty maps with a server-generated name.
 func TestAccNamespace_UpgradeFromSDKV2_emptyValuesGenerateName(t *testing.T) {
 	prefix := fmt.Sprintf("tf-migration-test-%s-", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	testAccNamespaceMigrationExpectingUpdate(t, testAccKubernetesNamespaceV1Config_emptyValuesGeneratedName(prefix))
@@ -506,16 +486,9 @@ func testAccKubernetesNamespaceV1Config_managedMetadata(nsName, field, value str
 `, field, value, nsName)
 }
 
-// Metadata written by another controller must survive the upgrade to this provider AND the
-// first update after it.
-//
-// The upgrade itself is the easy half — it plans nothing, so nothing can be destroyed. The
-// dangerous half is the update that follows: prior state written by SDKv2 has no keys for the
-// other map, so Update would diff an empty map against an empty map and, without the skip in
-// common.MetadataPatchOps, replace the live map with {}.
-//
-// Both directions are covered, since annotations and labels are separate operations built
-// from separate values.
+// Metadata added by another controller must survive both upgrade and the first update. In
+// particular, changing labels must not replace an unmanaged annotations map with {}, or vice
+// versa.
 func TestAccNamespace_UpgradeFromSDKV2_ignoredMetadataSurvivesUpdate(t *testing.T) {
 	for _, tc := range []struct{ ignored, managed string }{
 		{ignored: "annotations", managed: "labels"},
@@ -538,8 +511,7 @@ func TestAccNamespace_UpgradeFromSDKV2_ignoredMetadataSurvivesUpdate(t *testing.
 						Check:             testAccCheckKubernetesNamespaceV1Exists(namespaceResourceName, &before),
 					},
 					{
-						// Another controller writes to the map Terraform does not manage,
-						// while SDKv2 still owns the resource.
+						// Add external metadata before switching providers.
 						PreConfig:                func() { testAccInjectIgnoredNamespaceMetadata(t, nsName, tc.ignored, ignoredMetadataKey) },
 						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 						Config:                   testAccKubernetesNamespaceV1Config_managedMetadata(nsName, tc.managed, "before"),

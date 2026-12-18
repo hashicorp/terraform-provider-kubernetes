@@ -299,11 +299,10 @@ func Provider() *schema.Provider {
 			"kubernetes_certificate_signing_request_v1": resourceKubernetesCertificateSigningRequestV1(),
 
 			// rbac
-			// kubernetes_role_v1, kubernetes_role_binding_v1 and kubernetes_cluster_role_binding_v1 have migrated to the Plugin Framework provider (internal/framework/provider/rbacv1).
+			// kubernetes_role_v1, kubernetes_role_binding_v1, kubernetes_cluster_role_v1 and kubernetes_cluster_role_binding_v1 have migrated to the Plugin Framework provider (internal/framework/provider/rbacv1).
 			"kubernetes_role":                 resourceKubernetesRoleV1("Deprecated; use kubernetes_role_v1."),
 			"kubernetes_role_binding":         resourceKubernetesRoleBindingV1("Deprecated; use kubernetes_role_binding_v1."),
 			"kubernetes_cluster_role":         resourceKubernetesClusterRoleV1("Deprecated; use kubernetes_cluster_role_v1."),
-			"kubernetes_cluster_role_v1":      resourceKubernetesClusterRoleV1(""),
 			"kubernetes_cluster_role_binding": resourceKubernetesClusterRoleBindingV1("Deprecated; use kubernetes_cluster_role_binding_v1."),
 
 			// networking
@@ -318,10 +317,8 @@ func Provider() *schema.Provider {
 			"kubernetes_priority_class": resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
 
 			// admission control
-			"kubernetes_validating_webhook_configuration":    resourceKubernetesValidatingWebhookConfigurationV1Beta1("Deprecated; use kubernetes_validating_webhook_configuration_v1."),
-			"kubernetes_validating_webhook_configuration_v1": resourceKubernetesValidatingWebhookConfigurationV1(""),
-			"kubernetes_mutating_webhook_configuration":      resourceKubernetesMutatingWebhookConfiguration(),
-			"kubernetes_mutating_webhook_configuration_v1":   resourceKubernetesMutatingWebhookConfigurationV1(),
+			"kubernetes_validating_webhook_configuration": resourceKubernetesValidatingWebhookConfigurationV1Beta1("Deprecated; use kubernetes_validating_webhook_configuration_v1."),
+			"kubernetes_mutating_webhook_configuration":   resourceKubernetesMutatingWebhookConfiguration(),
 
 			// storage (kubernetes_storage_class_v1 and kubernetes_csi_driver_v1 are handled by the Plugin Framework resources)
 			"kubernetes_storage_class": resourceKubernetesStorageClassV1("Deprecated; use kubernetes_storage_class_v1."),

@@ -121,7 +121,7 @@ func (d *DeploymentV1) Create(ctx context.Context, req resource.CreateRequest, r
 	out, err := conn.AppsV1().Deployments(metadata.Namespace).Create(ctx, &obj, metav1.CreateOptions{})
 	if err != nil {
 		if apierrors.IsInvalid(err) {
-			// Preserve SDKv2's unwrapped Kubernetes validation diagnostic.
+			// Return the API server's validation error without wrapping it.
 			resp.Diagnostics.AddError(err.Error(), "")
 		} else {
 			resp.Diagnostics.AddError("Error creating deployment", err.Error())
@@ -276,8 +276,8 @@ func (d *DeploymentV1) Update(ctx context.Context, req resource.UpdateRequest, r
 			if diags := podspec.TCPHostPatchBaseline(ctx, req.State, req.Plan, path.Root("spec").AtListIndex(0).AtName("template").AtListIndex(0).AtName("spec"), &from.Template.Spec, &out.Spec.Template.Spec); diags.HasError() {
 				return fmt.Errorf("unable to prepare TCP probe host update: %v", diags)
 			}
-			// The selector is immutable and replaces on any change, so the live one is
-			// kept: state written by SDKv2 may order its set values differently.
+			// Keep the live selector: it is immutable, and set elements in state can be ordered
+			// differently.
 			from.Selector, to.Selector = out.Spec.Selector, out.Spec.Selector
 			patch, err := deploymentSpecPatch(from, to)
 			if err != nil {

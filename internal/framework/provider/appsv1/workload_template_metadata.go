@@ -94,8 +94,7 @@ func workloadTemplateMetadataMap(ctx context.Context, live map[string]string, pr
 	return types.MapValueFrom(ctx, types.StringType, live)
 }
 
-// Template namespace accepts an explicit empty string. Retain that representation
-// from SDKv2 so an unchanged configuration never replaces the workload.
+// Preserve an explicitly empty template namespace so an unchanged workload is not replaced.
 type workloadTemplateNamespace struct{}
 
 func (workloadTemplateNamespace) Description(context.Context) string {

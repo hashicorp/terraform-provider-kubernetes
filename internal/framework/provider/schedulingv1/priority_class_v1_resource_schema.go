@@ -66,9 +66,6 @@ func (r *PriorityClassV1) Schema(_ context.Context, _ resource.SchemaRequest, re
 				},
 			},
 		},
-		// metadata uses common.MetadataSchema — the framework equivalent of SDK v2's
-		// metadataSchema("priority class", true). ListNestedBlock preserves the
-		// metadata.0.* state path for full SDKv2 wire compatibility.
 		Blocks: map[string]schema.Block{
 			"metadata": common.MetadataSchema("priority class", true),
 		},

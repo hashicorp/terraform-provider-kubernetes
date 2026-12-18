@@ -20,12 +20,11 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
-// The last release that serves both resources from SDKv2.
+// Pin the release that produces the source volume and claim state.
 const persistentVolumeSDKv2Release = "3.5.0"
 
-// State written by the SDKv2 resources plans no change and keeps the volumes
-// and the claim, from the state a 3.x refresh wrote and from the state a 3.x
-// apply left, before any refresh.
+// Upgrading must plan no changes and retain the same volumes and claim, both immediately after
+// the previous release's apply and after its refresh.
 func TestAccKubernetesPersistentVolumeV1_upgradeFromSDKv2(t *testing.T) {
 	for name, refreshed := range map[string]bool{"refreshed": true, "withoutRefresh": false} {
 		t.Run(name, func(t *testing.T) {
@@ -70,8 +69,8 @@ func TestAccKubernetesPersistentVolumeV1_upgradeFromSDKv2(t *testing.T) {
 	}
 }
 
-// A moved block takes state of the deprecated types, which stay on SDKv2, to
-// the versioned types without touching the objects.
+// Moving from the deprecated resource types to the versioned types must not modify the volumes
+// or claim.
 func TestAccKubernetesPersistentVolumeV1_moveFromDeprecatedType(t *testing.T) {
 	name := acctest.RandomWithPrefix("tf-acc-test")
 	var before, after persistentVolumeUIDs

@@ -191,7 +191,7 @@ func (r *IngressV1) Update(ctx context.Context, req resource.UpdateRequest, resp
 			return
 		}
 	}
-	// SDKv2 only waits on Create, even when this flag remains true during Update.
+	// The load balancer wait applies to Create, not Update.
 	resp.Diagnostics.Append(ingressApplyResult(ctx, &plan, out)...)
 	if resp.Diagnostics.HasError() {
 		return

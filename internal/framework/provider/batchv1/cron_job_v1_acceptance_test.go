@@ -301,6 +301,7 @@ func TestAccKubernetesCronJobV1_minimalWithBackoffLimitPerIndex(t *testing.T) {
 					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.uid"),
 					resource.TestCheckResourceAttrSet(resourceName, "metadata.0.namespace"),
 					resource.TestCheckResourceAttr(resourceName, "spec.0.job_template.0.spec.0.backoff_limit_per_index", "3"),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.job_template.0.spec.0.backoff_limit", "2147483647"),
 					resource.TestCheckResourceAttr(resourceName, "spec.0.job_template.0.spec.0.max_failed_indexes", "4"),
 					resource.TestCheckResourceAttr(resourceName, "spec.0.job_template.0.spec.0.pod_failure_policy.0.rule.#", "2"),
 					resource.TestCheckResourceAttr(resourceName, "spec.0.job_template.0.spec.0.pod_failure_policy.0.rule.0.action", "FailJob"),
@@ -931,4 +932,87 @@ func testAccKubernetesCronJobV1ConfigMinimalWithJobTemplateNamespace(name, image
   }
 }
 `, name, imageName)
+}
+
+// Inserting an init container in front of a restartable sidecar must not give
+// the new container the sidecar's restart_policy: containers match by name.
+func TestAccKubernetesCronJobV1_insertInitContainer(t *testing.T) {
+	var conf batchv1.CronJob
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_cron_job_v1.test"
+	config := func(inserted string) string {
+		return fmt.Sprintf(`resource "kubernetes_cron_job_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec {
+    schedule = "0 0 1 1 *"
+    suspend  = true
+    job_template {
+      metadata {}
+      spec {
+        template {
+          metadata {}
+          spec {
+            init_container {
+              name    = "a"
+              image   = %[2]q
+              command = ["true"]
+            }
+            %[3]s
+            init_container {
+              name           = "b"
+              image          = %[2]q
+              restart_policy = "Always"
+              command        = ["sleep", "3600"]
+            }
+            container {
+              name    = "main"
+              image   = %[2]q
+              command = ["true"]
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`, name, kubetest.BusyboxImage, inserted)
+	}
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { kubetest.PreCheck(t) },
+		ProtoV6ProviderFactories: kubetest.ProviderFactories,
+		CheckDestroy:             testAccCheckKubernetesCronJobV1Destroy,
+		Steps: []resource.TestStep{
+			{Config: config("")},
+			{
+				Config: config(fmt.Sprintf(`init_container {
+              name    = "c"
+              image   = %q
+              command = ["true"]
+            }`, kubetest.BusyboxImage)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
+					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesCronJobV1Exists(resourceName, &conf),
+					func(*terraform.State) error {
+						got := ""
+						for _, c := range conf.Spec.JobTemplate.Spec.Template.Spec.InitContainers {
+							policy := ""
+							if c.RestartPolicy != nil {
+								policy = string(*c.RestartPolicy)
+							}
+							got += c.Name + "=" + policy + ","
+						}
+						if got != "a=,c=,b=Always," {
+							return fmt.Errorf("init containers: got %s, want a=,c=,b=Always,", got)
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
 }

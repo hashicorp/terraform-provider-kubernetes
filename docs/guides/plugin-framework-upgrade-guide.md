@@ -44,6 +44,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_priority_class_v1` | v3.6.0 | [PriorityClass resource](#resource-kubernetes_priority_class_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
+| Resource | `kubernetes_cluster_role_v1` | v4.0.0 | [ClusterRole resource](#resource-kubernetes_cluster_role_v1) |
 | Resource | `kubernetes_deployment_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_daemon_set_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_stateful_set_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
@@ -52,7 +53,10 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_cron_job_v1` | v4.0.0 | [v4 upgrade guide](v4-upgrade-guide.md) |
 | Resource | `kubernetes_persistent_volume_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
 | Resource | `kubernetes_persistent_volume_claim_v1` | v4.0.0 | [Persistent volumes and claims](#version-4-persistent-volumes-and-claims) |
+| Resource | `kubernetes_mutating_webhook_configuration_v1` | v4.0.0 | [Resource page](../resources/mutating_webhook_configuration_v1.md#upgrading-from-provider-3x) |
+| Resource | `kubernetes_validating_webhook_configuration_v1` | v4.0.0 | [Resource page](../resources/validating_webhook_configuration_v1.md#upgrading-from-provider-3x) |
 | Resource | `kubernetes_horizontal_pod_autoscaler_v1` | v4.0.0 | [HorizontalPodAutoscaler v1 resource](#resource-kubernetes_horizontal_pod_autoscaler_v1) |
+| Resource | `kubernetes_csi_driver_v1` | v4.0.0 | [CSIDriver resource](#resource-kubernetes_csi_driver_v1) |
 
 ## Resource: kubernetes_namespace_v1
 
@@ -187,6 +191,30 @@ moved {
 
 Moved state shows the same one-time updates for empty metadata maps and `api_group = ""`. Verify that the plan does not replace the binding. See the [ClusterRoleBinding resource reference](../resources/cluster_role_binding_v1.md#metadata-and-upgrades) for further details.
 
+## Resource: kubernetes_cluster_role_v1
+
+- **Aggregated roles:** For a ClusterRole with an `aggregation_rule`, the Kubernetes controller manager owns `.rules`. SDKv2 read them into `rule` and planned their removal if they were also configured. The Framework resource keeps `rule` empty for an aggregated role with no `rule` blocks and describes it by `aggregation_rule`. Upgrading does not plan a change for it. `rule` blocks configured next to an `aggregation_rule` are sent to the API and read back, as in SDKv2, so they plan an in-place update on every run only while the controller overwrites them, that is when the selectors match a ClusterRole. If you configure them, the first plan after upgrading, or after moving the role from `kubernetes_cluster_role`, shows a one-time in-place update that starts tracking them. Prefer to remove them and grant permissions through a ClusterRole that the `aggregation_rule` selects.
+- **Rule blocks are authoritative:** SDKv2 made `rule` `Optional` and `Computed`, so a configuration with no `rule` block left a ClusterRole's existing rules alone. A Framework block cannot be `Computed`, so omitting every `rule` block now plans removing all rules from a ClusterRole that has some, for example one imported or edited outside Terraform. Add the `rule` blocks you want to keep before you apply. A ClusterRole with an `aggregation_rule` is not affected, because its rules are owned by the Kubernetes controller manager.
+- **Rule attributes:** `api_groups`, `non_resource_urls`, `resource_names`, `resources` and `verbs` remain lists, so element order and index references such as `rule[0].verbs[0]` keep working. Terraform rejects `null` elements in these lists and in `aggregation_rule` `match_labels` and `values`; earlier versions accepted them without an error. `api_groups` must contain at least one element when it is set; omit it for a `non_resource_urls` rule. Omitted rule attributes are empty lists. A first plan with `-refresh=false` after upgrading shows an in-place update, because SDKv2 state holds `null` for an omitted `non_resource_urls` or `resource_names`. For a ClusterRole with an `aggregation_rule` and no `rule` blocks, it also drops the rules SDKv2 recorded from state, while they stay on the ClusterRole. The update changes nothing in the cluster, and a normal refresh settles it.
+- **Empty metadata maps:** Explicit `labels = {}` or `annotations = {}` can require a one-time in-place update from SDKv2's `null`. Conversely, a ClusterRole imported with an earlier provider version may have stored empty maps that now change to `null` when omitted from configuration. Neither replaces the ClusterRole.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Unset generated-name prefix:** Omitted `metadata.generate_name` changes from SDKv2's `""` to `null`. This state-only change needs no ClusterRole update or replacement.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the ClusterRole name. Identity imports require Terraform 1.12 or later. For a ClusterRole created with `generateName`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_cluster_role
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_cluster_role` resource to `kubernetes_cluster_role_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_cluster_role.example
+  to   = kubernetes_cluster_role_v1.example
+}
+```
+
+Moved state shows the same one-time update for explicitly empty metadata maps, and for `rule` blocks configured next to an `aggregation_rule`. Verify that the plan does not replace the ClusterRole. See the [ClusterRole resource reference](../resources/cluster_role_v1.md#migrating-from-kubernetes_cluster_role) for further details.
+
 ## Resource: kubernetes_priority_class_v1
 
 - **Value validation:** Plans now reject values outside the signed 32-bit range instead of silently wrapping them. User-defined classes are limited to `1000000000`.
@@ -264,6 +292,30 @@ moved {
 ```
 
 Moved state shows the same one-time updates for empty collections. Verify that the plan does not replace the storage class. See the [StorageClass resource reference](../resources/storage_class_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_csi_driver_v1
+
+- **Existing state:** Upgrading `kubernetes_csi_driver_v1` does not require re-importing objects or manually editing state. The resource still uses the `storage.k8s.io/v1` API.
+- **Drivers without a `spec` block:** Kubernetes always returns a spec, so SDKv2 planned to remove it and replaced the driver on every apply, because `attach_required` forces replacement. The driver is now updated in place, and the update sends nothing to Kubernetes. Because the configuration and the API still differ, the update appears on every plan. Add a `spec` block with the driver's current values, including the required `attach_required`, to get an empty plan.
+- **`volume_lifecycle_modes`:** The argument is now optional and computed. If you omit it, the API default (`["Persistent"]`) is kept; SDKv2 planned to remove it on every run. Removing the argument from configuration leaves the live value unchanged. Kubernetes turns `volume_lifecycle_modes = []` into `["Persistent"]`, so an empty list shows an update on every plan. Omit the argument instead.
+- **Empty metadata maps:** If you explicitly configure `labels = {}` or `annotations = {}`, the first plan shows a one-time in-place update from `null`, because SDKv2 stored them as `null`. This does not replace the driver.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a driver configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. Terraform hides the `""` to `null` change, so the plan may only show `generation` and `resource_version` as `(known after apply)`. A normal, refresh-enabled plan shows no change for it. The update does not replace the driver, and applying it does not modify the Kubernetes object.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the driver name. Identity imports are new and require Terraform 1.12 or later. For a driver created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_csi_driver
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_csi_driver` resource to `kubernetes_csi_driver_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_csi_driver.example
+  to   = kubernetes_csi_driver_v1.example
+}
+```
+
+Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the driver. See the [CSIDriver resource reference](../resources/csi_driver_v1.md#migrating-from-kubernetes_csi_driver) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

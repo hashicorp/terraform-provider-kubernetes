@@ -41,8 +41,7 @@ import (
 // builder builds the PodSpec schema for one Options value.
 type builder struct{ o Options }
 
-// replace reports whether a field with the given SDKv2 ForceNew forces
-// replacement for this owner.
+// replace reports whether changing a field replaces this owner.
 func (b builder) replace(f forceNew) bool {
 	return f == alwaysNew || (f == immutable && b.o.Immutable)
 }
@@ -82,7 +81,7 @@ func (b builder) specBlock() schema.ListNestedBlock {
 	return block
 }
 
-// Optional scalars default to zero, the value SDKv2 stored when omitted.
+// Omitted optional scalars with a declared fallback retain that value in state.
 func (b builder) str(required, computed bool, f forceNew, fallback string, validators ...validator.String) schema.StringAttribute {
 	a := schema.StringAttribute{Required: required, Optional: !required, Computed: computed, Validators: validators}
 	if !required && !computed {
@@ -96,13 +95,16 @@ func (b builder) str(required, computed bool, f forceNew, fallback string, valid
 	if keep := podSpelling(validators); keep != nil && a.Computed {
 		a.PlanModifiers = append(a.PlanModifiers, podSpellingPlanModifier{keep})
 	}
+	if computed {
+		a.PlanModifiers = append(a.PlanModifiers, podContainerStateGuard{})
+	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podStringRequiresReplace{stringplanmodifier.RequiresReplace()})
 	}
 	return a
 }
 
-// New optional fields retain absence instead of inheriting SDKv2's zero defaults.
+// These optional fields distinguish omission from an explicit zero.
 func (b builder) optionalString(f forceNew, validators ...validator.String) schema.StringAttribute {
 	a := schema.StringAttribute{Optional: true, Validators: validators}
 	if b.replace(f) {
@@ -117,7 +119,7 @@ func (b builder) boolean(computed bool, f forceNew, fallback bool) schema.BoolAt
 		a.Default = booldefault.StaticBool(fallback)
 	}
 	if computed {
-		a.PlanModifiers = append(a.PlanModifiers, boolplanmodifier.UseStateForUnknown())
+		a.PlanModifiers = append(a.PlanModifiers, boolplanmodifier.UseStateForUnknown(), podContainerStateGuard{})
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podBoolRequiresReplace{boolplanmodifier.RequiresReplace()})
@@ -139,7 +141,7 @@ func (b builder) integer(required, computed bool, f forceNew, fallback int64, va
 		a.Default = int64default.StaticInt64(fallback)
 	}
 	if computed {
-		a.PlanModifiers = append(a.PlanModifiers, int64planmodifier.UseStateForUnknown())
+		a.PlanModifiers = append(a.PlanModifiers, int64planmodifier.UseStateForUnknown(), podContainerStateGuard{})
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podInt64RequiresReplace{int64planmodifier.RequiresReplace()})
@@ -190,7 +192,7 @@ func (b builder) set(f forceNew, element attr.Type) schema.SetAttribute {
 func (b builder) mapping(computed bool, f forceNew) schema.MapAttribute {
 	a := schema.MapAttribute{Optional: true, Computed: computed, ElementType: types.StringType}
 	if computed {
-		a.PlanModifiers = append(a.PlanModifiers, mapplanmodifier.UseStateForUnknown())
+		a.PlanModifiers = append(a.PlanModifiers, mapplanmodifier.UseStateForUnknown(), podContainerStateGuard{})
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podMapRequiresReplace{mapplanmodifier.RequiresReplace()})
@@ -198,9 +200,8 @@ func (b builder) mapping(computed bool, f forceNew) schema.MapAttribute {
 	return a
 }
 
-// block mirrors an SDKv2 TypeList block. Its ForceNew governs only the number
-// of elements; adding or removing an element that holds a replace-on-change
-// value still replaces.
+// block compares list size for structural changes. Adding or removing an element can also
+// trigger replacement if that element has a replace-on-change value.
 func (b builder) block(object schema.NestedBlockObject, minimum, maximum int, f forceNew) schema.ListNestedBlock {
 	l := schema.ListNestedBlock{NestedObject: object}
 	if minimum > 0 {
@@ -247,6 +248,7 @@ func (b builder) podSpecObject() schema.NestedBlockObject {
 			"resources":                       b.podResourcesAttribute(),
 			"restart_policy":                  b.str(false, false, immutable, b.o.RestartPolicy, stringvalidator.OneOf(restartPolicy...)),
 			"runtime_class_name":              b.str(false, false, immutable, ""),
+			"scheduling_gates":                b.podSchedulingGatesAttribute(),
 			"scheduler_name":                  b.str(false, true, immutable, ""),
 			"service_account_name":            b.str(false, true, immutable, ""),
 			"set_hostname_as_fqdn": schema.BoolAttribute{
@@ -305,10 +307,15 @@ func (b builder) podResourcesAttribute() schema.SingleNestedAttribute {
 func (b builder) references(child string, f forceNew) schema.ListAttribute {
 	a := schema.ListAttribute{
 		Optional: true, Computed: true,
-		Description:   "List of reference objects. Omit or use null to retain API-populated references. When configured, supply at least one reference; an empty list is not omission.",
+		Description:   "List of reference objects. Omit or use null to retain API-populated references. Use [] to remove them.",
 		ElementType:   types.ObjectType{AttrTypes: map[string]attr.Type{child: types.StringType}},
-		Validators:    []validator.List{common.NotEmptyList(), podRequiredReference{child: child}},
+		Validators:    []validator.List{podRequiredReference{child: child}},
 		PlanModifiers: []planmodifier.List{listplanmodifier.UseStateForUnknown()},
+	}
+	if !b.o.Template {
+		// Admission can add references to a Pod, so [] could never match it.
+		a.Description = "List of reference objects. Omit or use null to retain API-populated references. When configured, supply at least one reference; an empty list is not omission."
+		a.Validators = append([]validator.List{common.NotEmptyList()}, a.Validators...)
 	}
 	if b.replace(f) {
 		a.PlanModifiers = append(a.PlanModifiers, podListRequiresReplace{listplanmodifier.RequiresReplace()})
@@ -320,7 +327,7 @@ func (b builder) podDNSConfigObject() schema.NestedBlockObject {
 	return schema.NestedBlockObject{
 		Attributes: map[string]schema.Attribute{
 			"nameservers": b.list(false, immutable, types.StringType, listvalidator.ValueStringsAre(podStringRule("ip"))),
-			// SDKv2 omitted ForceNew here, but the API rejects the change on an immutable spec.
+			// The API rejects this change on an immutable spec.
 			"searches": b.list(false, immutable, types.StringType, listvalidator.ValueStringsAre(podStringRule("dns-search"))),
 		},
 		Blocks: map[string]schema.Block{
@@ -357,10 +364,10 @@ func (b builder) podAffinityObject() schema.NestedBlockObject {
 			"values":   b.set(updatable, types.StringType),
 		}}, 0, 0, updatable),
 		"match_fields": b.block(schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
-			"key":      b.str(true, false, alwaysNew, ""),
-			"operator": b.str(true, false, alwaysNew, ""),
-			"values":   b.set(alwaysNew, types.StringType),
-		}}, 0, 0, alwaysNew),
+			"key":      b.str(true, false, immutable, ""),
+			"operator": b.str(true, false, immutable, ""),
+			"values":   b.set(immutable, types.StringType),
+		}}, 0, 0, immutable),
 	}}
 	node := schema.NestedBlockObject{Blocks: map[string]schema.Block{
 		"required_during_scheduling_ignored_during_execution": b.block(schema.NestedBlockObject{Blocks: map[string]schema.Block{

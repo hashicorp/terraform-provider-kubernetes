@@ -54,6 +54,7 @@ func (r *PodDisruptionBudgetV1) Create(ctx context.Context, req resource.CreateR
 	// a fallible follow-up GET that could orphan a successfully created object.
 	setPDBComputedMetadata(&plan, out.ObjectMeta)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, podDisruptionBudgetIdentity(out.Namespace, out.Name))...)
 }
 
 func (r *PodDisruptionBudgetV1) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -74,6 +75,12 @@ func (r *PodDisruptionBudgetV1) Read(ctx context.Context, req resource.ReadReque
 	}
 	out, err := client.PodDisruptionBudgets(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		// Terraform before 1.12 sends no identity on refresh, upgraded pre-identity
+		// state has only null fields, and the framework requires one when Read
+		// removes a missing object.
+		if resp.Identity != nil && resp.Identity.Raw.IsFullyNull() {
+			resp.Diagnostics.Append(resp.Identity.Set(ctx, podDisruptionBudgetIdentity(namespace, name))...)
+		}
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -92,6 +99,7 @@ func (r *PodDisruptionBudgetV1) Read(ctx context.Context, req resource.ReadReque
 	state.ID = types.StringValue(kubernetes.BuildId(out.ObjectMeta))
 	state.Metadata, state.Spec = metadata, spec
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, podDisruptionBudgetIdentity(out.Namespace, out.Name))...)
 }
 
 func (r *PodDisruptionBudgetV1) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -161,6 +169,7 @@ func (r *PodDisruptionBudgetV1) Update(ctx context.Context, req resource.UpdateR
 	}
 	setPDBComputedMetadata(&plan, out.ObjectMeta)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(common.SetIdentity(ctx, resp.Identity, podDisruptionBudgetIdentity(out.Namespace, out.Name))...)
 }
 
 func pdbIsJSONPatchError(err error) bool {

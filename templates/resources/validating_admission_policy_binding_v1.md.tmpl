@@ -1,0 +1,64 @@
+---
+subcategory: "admissionregistration/v1"
+page_title: "Kubernetes: kubernetes_validating_admission_policy_binding_v1"
+description: |-
+  A Validating Admission Policy Binding binds a ValidatingAdmissionPolicy to the resources it validates and sets how validation failures are enforced.
+---
+
+# {{ .Name }}
+
+{{ .Description }}
+
+{{ .SchemaMarkdown }}
+
+## Example Usage
+
+{{tffile "examples/resources/validating_admission_policy_binding_v1/example_1.tf"}}
+
+The binding puts the policy into effect for Deployments in namespaces labelled
+`environment = "test"`. Without `match_resources`, it applies to every resource
+the policy matches.
+
+### Parameter resources
+
+{{tffile "examples/resources/validating_admission_policy_binding_v1/example_2.tf"}}
+
+`param_ref` selects the objects of the policy's `param_kind` that the policy
+expressions read as `params`. Because `namespace` is not set and ConfigMaps are
+namespaced, each Deployment is checked against the `replica-limit` ConfigMap in
+its own namespace. Manage the parameter objects separately; the provider does
+not create them.
+
+## Behavior notes
+
+- **Replacement:** Changing `metadata.name` or `metadata.generate_name` replaces
+  the binding. Every `spec` attribute is updated in place.
+- **Validation actions:** `validation_actions` is a set, so the order of its
+  values is not significant. Kubernetes rejects a binding that lists both `Deny`
+  and `Warn`.
+- **Server defaults:** Inside `match_resources`, Kubernetes defaults
+  `match_policy` to `Equivalent`, `scope` to `*`, and both selectors to match
+  everything. Attributes left out of the configuration stay unset in state.
+- **Minimum version:** `admissionregistration.k8s.io/v1`
+  ValidatingAdmissionPolicyBinding is available from Kubernetes 1.30.
+
+## Import
+
+Validating Admission Policy Binding can be imported using its name, e.g.
+
+```
+$ terraform import kubernetes_validating_admission_policy_binding_v1.example replica-limit
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_validating_admission_policy_binding_v1.example
+  identity = {
+    api_version = "admissionregistration.k8s.io/v1"
+    kind        = "ValidatingAdmissionPolicyBinding"
+    name        = "replica-limit"
+  }
+}
+```

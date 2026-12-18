@@ -870,6 +870,14 @@ func expandPodSpec(p []interface{}) (*v1.PodSpec, error) {
 		}
 	}
 
+	if v, ok := in["scheduling_gates"].([]interface{}); ok {
+		for _, entry := range v {
+			gate, _ := entry.(map[string]interface{})
+			name, _ := gate["name"].(string)
+			obj.SchedulingGates = append(obj.SchedulingGates, v1.PodSchedulingGate{Name: name})
+		}
+	}
+
 	if v, ok := in["security_context"].([]interface{}); ok && len(v) > 0 {
 		ctx, err := expandPodSecurityContext(v)
 		if err != nil {
@@ -1896,6 +1904,13 @@ func FlattenPodSpec(spec v1.PodSpec) ([]interface{}, error) {
 			claims[i] = value
 		}
 		object["resource_claims"] = claims
+	}
+	if len(spec.SchedulingGates) > 0 {
+		gates := make([]interface{}, len(spec.SchedulingGates))
+		for i, gate := range spec.SchedulingGates {
+			gates[i] = map[string]interface{}{"name": gate.Name}
+		}
+		object["scheduling_gates"] = gates
 	}
 	if spec.SecurityContext != nil && (spec.SecurityContext.AppArmorProfile != nil || spec.SecurityContext.SupplementalGroupsPolicy != nil || spec.SecurityContext.SELinuxChangePolicy != nil) {
 		securityContext := map[string]interface{}{}

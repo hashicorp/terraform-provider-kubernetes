@@ -31,9 +31,9 @@ var testAccProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServe
 	"kubernetes": providerserver.NewProtocol6WithError(provider.New("test", sdkv2providerMeta())),
 }
 
-// testAccMuxProtoV6ProviderFactories serves the full muxed provider, so a provider block in
-// the test config (ignore_annotations, ignore_labels) reaches the SDKv2 meta the framework
-// resource reads. The factory above configures that meta from the environment only.
+// testAccMuxProtoV6ProviderFactories lets provider-block settings such as ignore_annotations
+// reach the shared Kubernetes clients. The other factory configures those clients from the
+// environment only.
 var testAccMuxProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
 	"kubernetes": func() (tfprotov6.ProviderServer, error) {
 		return mux.MuxServer(context.Background(), "test")
@@ -51,8 +51,8 @@ var (
 	resourceVersionPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
 )
 
-// testAccCheckPriorityClassV1Destroy matches both type names: upgrade and move tests start
-// under the SDKv2 types, and a failure before the framework step leaves state there.
+// testAccCheckPriorityClassV1Destroy checks both resource types because a failure before a move
+// can leave state under the deprecated address.
 func testAccCheckPriorityClassV1Destroy(s *terraform.State) error {
 	conn, err := sdkv2providerMeta()().(kubernetes.KubeClientsets).MainClientset()
 	if err != nil {

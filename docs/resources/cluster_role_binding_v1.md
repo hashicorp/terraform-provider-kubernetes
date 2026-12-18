@@ -60,9 +60,7 @@ Required:
 Optional:
 
 - `api_group` (String) The API group of the subject resource.
-- `namespace` (String) The Namespace of the subject resource.
-
-
+- `namespace` (String) The namespace of a `ServiceAccount` subject. Defaults to `default` for `ServiceAccount` subjects; leave it unset for `User` and `Group` subjects, which are not namespaced.
 
 
 ## Example Usage

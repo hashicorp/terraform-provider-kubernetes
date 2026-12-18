@@ -23,6 +23,8 @@ Import an existing PodDisruptionBudget using `namespace/name`:
 terraform import kubernetes_pod_disruption_budget_v1.demo default/demo
 ```
 
+Identity import requires Terraform 1.12 or later. Use `api_version = "policy/v1"`, `kind = "PodDisruptionBudget"`, and the budget's `name`; an omitted `namespace` defaults to `default`.
+
 ## Upgrading the provider
 
 `spec.selector` is now a required object. Change `selector { ... }` to

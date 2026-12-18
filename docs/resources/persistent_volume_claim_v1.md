@@ -50,11 +50,40 @@ Required:
 
 Optional:
 
+- `data_source` (Attributes) A PersistentVolumeClaim, or a VolumeSnapshot of the snapshot.storage.k8s.io group, in the same namespace to populate the volume from; Kubernetes ignores other kinds here, so use data_source_ref for them. Kubernetes keeps it equal to data_source_ref. Changing it replaces the claim. (see [below for nested schema](#nestedatt--spec--data_source))
+- `data_source_ref` (Attributes) The object to populate the volume from, which may also be a custom resource that a volume populator handles. Kubernetes keeps it equal to data_source. Changing it replaces the claim. (see [below for nested schema](#nestedatt--spec--data_source_ref))
 - `resources` (Block List) A list of the minimum resources the volume should have. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#resources Exactly 1 item(s) are allowed. (see [below for nested schema](#nestedblock--spec--resources))
 - `selector` (Block List) A label query over volumes to consider for binding. At most 1 item(s) are allowed. (see [below for nested schema](#nestedblock--spec--selector))
 - `storage_class_name` (String) Name of the storage class requested by the claim
+- `volume_attributes_class_name` (String) Name of the VolumeAttributesClass the claim requests. Kubernetes accepts a change only once the claim is bound, and then modifies the volume in place. Requires Kubernetes 1.34 or later, or the VolumeAttributesClass feature gate on Kubernetes 1.29 to 1.33.
 - `volume_mode` (String) Defines what type of volume is required by the claim.
 - `volume_name` (String) The binding reference to the PersistentVolume backing this claim.
+
+<a id="nestedatt--spec--data_source"></a>
+### Nested Schema for `spec.data_source`
+
+Required:
+
+- `kind` (String) The kind of the referenced object.
+- `name` (String) The name of the referenced object.
+
+Optional:
+
+- `api_group` (String) The API group of the referenced object. Omit it for a PersistentVolumeClaim.
+
+
+<a id="nestedatt--spec--data_source_ref"></a>
+### Nested Schema for `spec.data_source_ref`
+
+Required:
+
+- `kind` (String) The kind of the referenced object.
+- `name` (String) The name of the referenced object.
+
+Optional:
+
+- `api_group` (String) The API group of the referenced object. Omit it for a PersistentVolumeClaim.
+
 
 <a id="nestedblock--spec--resources"></a>
 ### Nested Schema for `spec.resources`
@@ -137,7 +166,7 @@ In version 4 this resource uses the Terraform Plugin Framework. The configuratio
 
 An unchanged configuration normally plans no change. An explicitly empty value that earlier versions stored as null, such as `labels = {}`, `annotations = {}`, `limits = {}` or a selector's `match_labels = {}`, can plan a one-time in-place update that changes only Terraform state.
 
-As before, only `resources.requests` can change on an existing claim: a larger storage request is applied in place, and a smaller one, or a change to any other argument of `spec`, replaces the claim. An empty string on `storage_class_name` or `volume_name` means unset, as in 3.x, and keeps the value Kubernetes assigned. Removing `resources.requests.storage` from an existing claim, or setting it to zero or less, is an error.
+Only `resources.requests` and `volume_attributes_class_name` can change on an existing claim: a larger storage request is applied in place, and a smaller one, or a change to any other argument of `spec`, replaces the claim. On an existing claim an empty string on `storage_class_name` or `volume_name` means unset, as in 3.x, and keeps the value Kubernetes assigned. A new claim, including the one that replaces an existing claim, is created with `storage_class_name = ""` as written, so it gets no storage class instead of the cluster default; set `storage_class_name` to null for the cluster default. Removing `resources.requests.storage` from an existing claim, or setting it to zero or less, is an error.
 
 Entries of `labels` and `annotations` must be non-null strings, as for the other resources on the Plugin Framework. Remove entries such as `owner = null`.
 
@@ -169,3 +198,5 @@ Persistent Volume Claim can be imported using its namespace and name, e.g.
 ```
 $ terraform import kubernetes_persistent_volume_claim_v1.example default/example-name
 ```
+
+Identity import requires Terraform 1.12 or later. Use `api_version = "v1"`, `kind = "PersistentVolumeClaim"`, and the claim's `name`; an omitted `namespace` defaults to `default`.

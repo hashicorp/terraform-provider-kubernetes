@@ -13,6 +13,7 @@ import (
 	policy "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 )
 
 type podDisruptionBudgetV1Model struct {
@@ -25,6 +26,8 @@ type podDisruptionBudgetSpecModel struct {
 	MinAvailable   types.String           `tfsdk:"min_available"`
 	MaxUnavailable types.String           `tfsdk:"max_unavailable"`
 	Selector       *pdbLabelSelectorModel `tfsdk:"selector"`
+
+	UnhealthyPodEvictionPolicy types.String `tfsdk:"unhealthy_pod_eviction_policy"`
 }
 
 type pdbLabelSelectorModel struct {
@@ -62,6 +65,9 @@ func expandPodDisruptionBudgetSpec(ctx context.Context, in []podDisruptionBudget
 	}
 	out.MinAvailable = expandThreshold(in[0].MinAvailable)
 	out.MaxUnavailable = expandThreshold(in[0].MaxUnavailable)
+	if eviction := in[0].UnhealthyPodEvictionPolicy; !eviction.IsNull() && !eviction.IsUnknown() && eviction.ValueString() != "" {
+		out.UnhealthyPodEvictionPolicy = ptr.To(policy.UnhealthyPodEvictionPolicyType(eviction.ValueString()))
+	}
 	selector := in[0].Selector
 	// An empty policy/v1 selector matches all pods; it must not become nil.
 	out.Selector = &metav1.LabelSelector{}
@@ -90,6 +96,13 @@ func flattenPodDisruptionBudgetSpec(ctx context.Context, in policy.PodDisruption
 		MinAvailable:   flattenPDBThreshold(in.MinAvailable, old.MinAvailable),
 		MaxUnavailable: flattenPDBThreshold(in.MaxUnavailable, old.MaxUnavailable),
 		Selector:       nil,
+
+		UnhealthyPodEvictionPolicy: types.StringNull(),
+	}
+	// A policy set outside Terraform is not adopted when the configuration
+	// leaves it unset; import, which has no prior spec, records it.
+	if in.UnhealthyPodEvictionPolicy != nil && (len(prior) == 0 || !old.UnhealthyPodEvictionPolicy.IsNull()) {
+		out.UnhealthyPodEvictionPolicy = types.StringValue(string(*in.UnhealthyPodEvictionPolicy))
 	}
 	if in.Selector != nil {
 		var previous pdbLabelSelectorModel

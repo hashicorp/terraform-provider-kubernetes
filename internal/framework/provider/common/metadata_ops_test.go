@@ -347,10 +347,8 @@ func TestExpandMetadata(t *testing.T) {
 			want: metav1.ObjectMeta{GenerateName: "demo-"},
 		},
 		{
-			// Divergence from SDKv2, pinned deliberately: structures.go guards with
-			// `len(v) > 0`, so an explicit empty map leaves the field nil there and
-			// non-nil-but-empty here. ObjectMeta tags both as omitempty, so the two
-			// serialise identically and the API cannot tell them apart.
+			// An empty map and a nil map serialize identically because ObjectMeta omits empty
+			// fields.
 			name: "explicit empty maps produce empty, not nil",
 			in: []MetadataModel{{MetadataBase: MetadataBase{
 				Name:        types.StringValue("demo"),
@@ -899,18 +897,8 @@ func TestFlattenNamespacedMetadata(t *testing.T) {
 	}
 }
 
-// TestFlattenDataSourceMetadataFieldsEmptyMaps pins nil → {} rather than nil → null.
-//
-// This is the default case, not an edge case: the Kubernetes API omits annotations entirely
-// for any object created without them, so every data source reading such an object hits it.
-// (Namespace labels are never empty only because the API server injects
-// kubernetes.io/metadata.name.)
-//
-// SDKv2's TypeMap has no null, so flattenMetadataFields stored a nil Go map as {}.
-// types.MapValueFrom on a nil map produces null instead, and that difference is visible to
-// anything reading the attribute — so a data source would report a change on upgrade for
-// every object with no annotations. Reverting stringMapValue to a plain MapValueFrom fails
-// this test.
+// TestFlattenDataSourceMetadataFieldsEmptyMaps verifies that a data source returns {} when
+// Kubernetes omits a metadata map, rather than exposing null to callers.
 func TestFlattenDataSourceMetadataFieldsEmptyMaps(t *testing.T) {
 	t.Parallel()
 
@@ -929,9 +917,8 @@ func TestFlattenDataSourceMetadataFieldsEmptyMaps(t *testing.T) {
 	}
 }
 
-// TestFlattenDataSourceMetadataFieldsDoesNotFilter is the guard for the other half of the data source
-// contract: SDKv2's flattenMetadataFields strips nothing, so internal keys the resource path
-// removes must survive here. Filtering would hide data practitioners read today.
+// TestFlattenDataSourceMetadataFieldsDoesNotFilter verifies that data sources return internal
+// keys even when resource reads would filter them.
 func TestFlattenDataSourceMetadataFieldsDoesNotFilter(t *testing.T) {
 	t.Parallel()
 
@@ -954,8 +941,8 @@ func TestFlattenDataSourceMetadataFieldsDoesNotFilter(t *testing.T) {
 	}
 }
 
-// TestNormalizeNotFoundMetadata pins the SDKv2 state shape for a data source read of a
-// missing object: unset fields become zero values, configured fields are left alone.
+// TestNormalizeNotFoundMetadata checks that a missing object retains configured metadata and
+// uses zero values for unset fields.
 func TestNormalizeNotFoundMetadata(t *testing.T) {
 	configured := types.MapValueMust(types.StringType, map[string]attr.Value{"k": types.StringValue("v")})
 

@@ -18,11 +18,9 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
 )
 
-// TestClusterRoleBindingMoveState exercises the ClusterRoleBinding StateMover
-// with SDKv2-shaped raw JSON, without a running cluster. It mirrors
-// TestRoleMoveState: matching sources are moved field by field, other sources
-// are skipped, and absent or malformed source state returns an error with no
-// target state or identity (never a panic).
+// TestClusterRoleBindingMoveState checks the mover with raw source JSON. Matching state is
+// converted, unrelated sources are skipped, and malformed or missing state must produce an
+// error without target state or identity.
 func TestClusterRoleBindingMoveState(t *testing.T) {
 	ctx := context.Background()
 	r := &rbacv1.ClusterRoleBindingV1{}
@@ -30,7 +28,7 @@ func TestClusterRoleBindingMoveState(t *testing.T) {
 	r.Schema(ctx, frameworkresource.SchemaRequest{}, &schema)
 	identitySchema := common.IdentitySchema()
 
-	// SDKv2 state as written by kubernetes_cluster_role_binding at schema version 0.
+	// Version-0 state of the deprecated kubernetes_cluster_role_binding resource.
 	valid := `{"id":"my-binding","metadata":[{"name":"my-binding","uid":"retained","resource_version":"7","generation":0,"labels":{},"annotations":null,"generate_name":""}],` +
 		`"role_ref":[{"api_group":"rbac.authorization.k8s.io","kind":"ClusterRole","name":"cluster-admin"}],` +
 		`"subject":[{"api_group":"rbac.authorization.k8s.io","kind":"User","name":"notauser","namespace":"default"},` +

@@ -48,7 +48,7 @@ func (b builder) podVolumeObject() schema.NestedBlockObject {
 			"azure_file": b.block(schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
 				"read_only":        b.boolean(false, updatable, false),
 				"secret_name":      b.str(true, false, updatable, ""),
-				"secret_namespace": b.str(false, false, alwaysNew, ""),
+				"secret_namespace": b.str(false, false, immutable, ""),
 				"share_name":       b.str(true, false, updatable, ""),
 			}}, 0, 1, updatable),
 			"ceph_fs": b.block(schema.NestedBlockObject{
@@ -311,34 +311,34 @@ func (b builder) podVolumeClaimTemplateObject() schema.NestedBlockObject {
 	annotations.Validators = []validator.Map{common.AnnotationsValidator()}
 	labels := b.mapping(false, updatable)
 	labels.Validators = []validator.Map{common.LabelsValidator()}
-	attributesClass := b.str(false, true, alwaysNew, "")
+	attributesClass := b.str(false, true, immutable, "")
 	attributesClass.Description = "Name of the VolumeAttributesClass requested by the claim. Requires Kubernetes 1.34 or later, or the VolumeAttributesClass feature gate on Kubernetes 1.29 to 1.33; without the feature the Pod keeps the name and Kubernetes creates the claim without the class."
 	selector := b.podLabelSelectorObject()
-	selector.Attributes["match_labels"] = b.mapping(false, alwaysNew)
+	selector.Attributes["match_labels"] = b.mapping(false, immutable)
 	selector.Blocks["match_expressions"] = b.block(schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
-		"key":      b.str(false, false, alwaysNew, ""),
-		"operator": b.str(false, false, alwaysNew, ""),
-		"values":   b.set(alwaysNew, types.StringType),
-	}}, 0, 0, alwaysNew)
+		"key":      b.str(false, false, immutable, ""),
+		"operator": b.str(false, false, immutable, ""),
+		"values":   b.set(immutable, types.StringType),
+	}}, 0, 0, immutable)
 	return schema.NestedBlockObject{Blocks: map[string]schema.Block{
 		"metadata": b.block(schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
 			"annotations": annotations, "labels": labels,
 		}}, 0, 1, updatable),
 		"spec": b.block(schema.NestedBlockObject{
 			Attributes: map[string]schema.Attribute{
-				"access_modes":       b.requiredSet(alwaysNew, setvalidator.ValueStringsAre(stringvalidator.OneOf("ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"))),
-				"volume_name":        b.str(false, true, alwaysNew, ""),
-				"storage_class_name": b.str(false, true, alwaysNew, ""),
-				"volume_mode":        b.str(false, true, alwaysNew, "", stringvalidator.OneOf("Block", "Filesystem")),
+				"access_modes":       b.requiredSet(immutable, setvalidator.ValueStringsAre(stringvalidator.OneOf("ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"))),
+				"volume_name":        b.str(false, true, immutable, ""),
+				"storage_class_name": b.str(false, true, immutable, ""),
+				"volume_mode":        b.str(false, true, immutable, "", stringvalidator.OneOf("Block", "Filesystem")),
 
 				"volume_attributes_class_name": attributesClass,
 			},
 			Blocks: map[string]schema.Block{
 				"resources": b.block(schema.NestedBlockObject{Attributes: map[string]schema.Attribute{
-					"limits":   b.quantityMap(false, alwaysNew),
+					"limits":   b.quantityMap(false, immutable),
 					"requests": b.quantityMap(false, updatable),
 				}}, 1, 1, updatable),
-				"selector": b.block(selector, 0, 1, alwaysNew),
+				"selector": b.block(selector, 0, 1, immutable),
 			},
 		}, 1, 1, updatable),
 	}}

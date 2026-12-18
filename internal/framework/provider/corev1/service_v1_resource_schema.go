@@ -50,7 +50,7 @@ func (r *ServiceV1) Schema(ctx context.Context, _ resource.SchemaRequest, resp *
 		Blocks: map[string]schema.Block{
 			"metadata": serviceMetadataSchema(),
 			"spec":     serviceSpecSchema(),
-			// SDKv2 exposes only create; delete uses its implicit 20-minute timeout.
+			// Only create has a configurable timeout. Delete uses the fixed 20-minute timeout.
 			"timeouts": timeouts.Block(ctx, timeouts.Opts{Create: true}),
 		},
 	}
@@ -156,7 +156,7 @@ func serviceSpecSchema() schema.ListNestedBlock {
 					Optional:    true,
 					Computed:    true,
 					Default:     stringdefault.StaticString(""),
-					Validators:  []validator.String{serviceIPValidator{}},
+					Validators:  []validator.String{serviceIPValidator{allowEmpty: true}},
 				},
 				"load_balancer_source_ranges": schema.SetAttribute{
 					Description: "If specified and supported by the platform, this will restrict traffic through the cloud-provider load-balancer will be restricted to the specified client IPs. This field will be ignored if the cloud-provider does not support the feature. Omitting a previously nonempty set clears it; omitted null or empty sets retain their stored representation. More info: http://kubernetes.io/docs/user-guide/services-firewalls",
@@ -235,8 +235,7 @@ func serviceSpecSchema() schema.ListNestedBlock {
 							Computed:    true,
 							Default:     stringdefault.StaticString(""),
 						},
-						// SDKv2's unnamed-port state is "", including after import.
-						// Keep that established output rather than converting it to null.
+						// An unnamed port is recorded as "", including after import.
 						"name": schema.StringAttribute{
 							Description: "The name of this port within the service. All ports within the service must have unique names. Optional if only one ServicePort is defined on this service. Defaults to an empty string for an unnamed port.",
 							Optional:    true,
@@ -274,8 +273,9 @@ func serviceSpecSchema() schema.ListNestedBlock {
 }
 
 type serviceIPValidator struct {
-	allowNone bool
-	cidr      bool
+	allowNone  bool
+	allowEmpty bool
+	cidr       bool
 }
 
 func (v serviceIPValidator) Description(context.Context) string {
@@ -284,6 +284,9 @@ func (v serviceIPValidator) Description(context.Context) string {
 	}
 	if v.allowNone {
 		return "must be a valid IP address or None"
+	}
+	if v.allowEmpty {
+		return "must be a valid IP address or empty"
 	}
 	return "must be a valid IP address"
 }
@@ -297,7 +300,7 @@ func (v serviceIPValidator) ValidateString(ctx context.Context, req validator.St
 		return
 	}
 	value := req.ConfigValue.ValueString()
-	valid := net.ParseIP(value) != nil || (v.allowNone && value == "None")
+	valid := net.ParseIP(value) != nil || (v.allowNone && value == "None") || (v.allowEmpty && value == "")
 	if v.cidr {
 		_, _, err := net.ParseCIDR(value)
 		valid = err == nil

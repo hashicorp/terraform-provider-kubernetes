@@ -71,9 +71,7 @@ Required:
 Optional:
 
 - `api_group` (String) The API group of the subject. For User and Group subjects use `rbac.authorization.k8s.io`. For ServiceAccount subjects use `""`.
-- `namespace` (String) The namespace of the referenced ServiceAccount. Defaults to `default`. Used only for `ServiceAccount` subjects.
-
-
+- `namespace` (String) The namespace of a `ServiceAccount` subject. Defaults to `default` for `ServiceAccount` subjects; leave it unset for `User` and `Group` subjects, which are not namespaced.
 
 
 ## Example Usage

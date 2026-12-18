@@ -79,9 +79,8 @@ func testAccKubernetesPodV1ConfigGeneratedName(prefix, imageName, label string) 
 `, prefix, label, imageName)
 }
 
-// An explicit "" on an API-defaulted string leaves the value to the API, as it
-// did in SDKv2: no inconsistent result on create, a refresh records the live
-// values, and configuring those values later neither changes nor replaces the Pod.
+// An explicit "" delegates an API-defaulted string to Kubernetes. Read records the live
+// spelling, and configuring that spelling later must not change or replace the Pod.
 func TestAccKubernetesPodV1_emptyAPIDefaultedStrings(t *testing.T) {
 	var before, after api.Pod
 	name := acctest.RandomWithPrefix("tf-acc-test")
@@ -219,9 +218,8 @@ func testAccKubernetesPodV1ConfigGroupedProjection(name, imageName string) strin
 `, name, imageName)
 }
 
-// Kubernetes accepts only a few Pod spec updates, such as setting or lowering
-// active_deadline_seconds. Those happen in place; any other spec change,
-// including fields SDKv2 left updatable, replaces the Pod.
+// Kubernetes permits only a few Pod spec updates, including setting or lowering
+// active_deadline_seconds. Other effective spec changes replace the Pod.
 func TestAccKubernetesPodV1_specUpdateOrReplace(t *testing.T) {
 	var previous, current api.Pod
 	name := acctest.RandomWithPrefix("tf-acc-test")

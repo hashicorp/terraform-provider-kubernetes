@@ -187,7 +187,7 @@ func ingressBackendSchema(description string) schema.SingleNestedAttribute {
 	}
 }
 
-// SDKv2's implicit scalar zero is observable even when an optional field is omitted.
+// Omitted optional scalars expose their zero values in state.
 func ingressOptionalString(description string) schema.StringAttribute {
 	return schema.StringAttribute{
 		Optional:    true,

@@ -6,8 +6,7 @@ package corev1
 import "github.com/hashicorp/terraform-plugin-framework/types"
 
 type AllNamespacesModel struct {
-	// id is the SHA-256 fingerprint computed in Read, stored as the resource
-	// identifier (d.SetId in SDKv2).
+	// The ID is the SHA-256 fingerprint computed in Read.
 	ID         types.String   `tfsdk:"id"`
 	Namespaces []types.String `tfsdk:"namespaces"`
 }

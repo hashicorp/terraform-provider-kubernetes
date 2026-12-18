@@ -25,9 +25,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	sdkterraform "github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
 	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 
@@ -1043,7 +1045,9 @@ func (c pdbStateCheck) CheckState(_ context.Context, req statecheck.CheckStateRe
 	if c.compare {
 		wantVersion = 1
 	}
-	if found == nil || found.SchemaVersion != wantVersion || len(found.IdentityValues) != 0 || found.IdentitySchemaVersion != nil {
+	// The baseline release did not record a PDB identity. The upgraded resource must record
+	// one.
+	if found == nil || found.SchemaVersion != wantVersion || (len(found.IdentityValues) != 0) != c.compare {
 		resp.Error = fmt.Errorf("PDB absent or schema/identity contract changed: %#v", found)
 		return
 	}
@@ -1071,6 +1075,15 @@ func (c pdbStateCheck) CheckState(_ context.Context, req statecheck.CheckStateRe
 	delete(fields, "resource_version")
 	if fields["generate_name"] == "" {
 		fields["generate_name"] = nil
+	}
+	if c.compare {
+		// unhealthy_pod_eviction_policy is newer than the released schemas.
+		spec := values["spec"].([]any)[0].(map[string]any)
+		if spec["unhealthy_pod_eviction_policy"] != nil {
+			resp.Error = fmt.Errorf("unexpected unhealthy_pod_eviction_policy after upgrade: %v", spec["unhealthy_pod_eviction_policy"])
+			return
+		}
+		delete(spec, "unhealthy_pod_eviction_policy")
 	}
 	if !c.compare {
 		// Compare the approved selector shape change separately from its values.
@@ -1322,4 +1335,70 @@ func pdbFactories(writes *pdbWriteTracker) map[string]func() (tfprotov6.Provider
 			return mux.MuxServerWithProvider(context.Background(), "test", p)
 		},
 	}
+}
+
+// TestAccPodDisruptionBudgetV1_evictionPolicyAndIdentity sets
+// unhealthy_pod_eviction_policy, imports the budget by resource identity, and
+// replaces it when the policy changes, as for any spec change.
+func TestAccPodDisruptionBudgetV1_evictionPolicyAndIdentity(t *testing.T) {
+	p := kubernetes.Provider()
+	name := "tf-pdb-" + acctest.RandString(10)
+	config := func(policy string) string {
+		return fmt.Sprintf(`resource "kubernetes_pod_disruption_budget_v1" "test" {
+  metadata {
+    name      = %q
+    namespace = %q
+  }
+  spec {
+    max_unavailable               = "1"
+    unhealthy_pod_eviction_policy = %q
+    selector = {
+      match_labels = { app = %q }
+    }
+  }
+}
+`, name, pdbNamespace(), policy, name)
+	}
+	livePolicy := func(want string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			client, err := p.Meta().(kubernetes.KubeClientsets).MainClientset()
+			if err != nil {
+				return err
+			}
+			out, err := client.PolicyV1().PodDisruptionBudgets(pdbNamespace()).Get(context.Background(), name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			if out.Spec.UnhealthyPodEvictionPolicy == nil || string(*out.Spec.UnhealthyPodEvictionPolicy) != want {
+				return fmt.Errorf("unhealthyPodEvictionPolicy = %v, want %s", out.Spec.UnhealthyPodEvictionPolicy, want)
+			}
+			return nil
+		}
+	}
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { pdbPreCheck(t, p) },
+		ProtoV6ProviderFactories: pdbFactories(nil),
+		CheckDestroy:             testAccCheckKubernetesPodDisruptionBudgetV1Destroy(p),
+		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)},
+		Steps: []resource.TestStep{
+			{
+				Config: config("AlwaysAllow"),
+				Check:  livePolicy("AlwaysAllow"),
+				ConfigStateChecks: []statecheck.StateCheck{statecheck.ExpectIdentity(pdbAddress, map[string]knownvalue.Check{
+					"api_version": knownvalue.StringExact("policy/v1"),
+					"kind":        knownvalue.StringExact("PodDisruptionBudget"),
+					"name":        knownvalue.StringExact(name),
+					"namespace":   knownvalue.StringExact(pdbNamespace()),
+				})},
+			},
+			{ResourceName: pdbAddress, ImportState: true, ImportStateKind: resource.ImportBlockWithResourceIdentity},
+			{
+				Config: config("IfHealthyBudget"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(pdbAddress, plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+				Check: livePolicy("IfHealthyBudget"),
+			},
+		},
+	})
 }

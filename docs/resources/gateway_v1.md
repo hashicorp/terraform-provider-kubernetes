@@ -534,8 +534,9 @@ Gateway from missing CRDs.
   conflict if the Gateway changed after Terraform last read it. Run
   `terraform apply` again to refresh and retry.
 - **Metadata ownership:** The provider manages only the labels and annotations
-  set in configuration. Keys added by controllers or other clients stay on the
-  object and are not shown in state.
+  set in configuration. Keys that controllers or other clients add later stay on
+  the object and are not shown in state. An import records every key, so
+  keys that the configuration does not set are removed by the next apply.
 
 ## Timeouts
 

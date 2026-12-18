@@ -18,9 +18,7 @@ var (
 // NamespaceV1DataSource is the framework implementation of the
 // kubernetes_namespace_v1 data source.
 type NamespaceV1DataSource struct {
-	// SDKv2Meta is a function that returns the provider meta struct initialised
-	// by the SDKv2 codebase. All migrated resources and data sources in this
-	// provider use this pattern while the mux migration is in progress.
+	// Resolve the configured Kubernetes clients when the data source is read.
 	SDKv2Meta func() any
 }
 
@@ -36,8 +34,6 @@ func (d *NamespaceV1DataSource) Metadata(
 	resp.TypeName = req.ProviderTypeName + "_namespace_v1"
 }
 
-// Configure receives the provider-level Kubernetes client.
-// req.ProviderData is the SDKv2Meta func set in provider_configure.go.
 func (d *NamespaceV1DataSource) Configure(
 	_ context.Context,
 	req datasource.ConfigureRequest,

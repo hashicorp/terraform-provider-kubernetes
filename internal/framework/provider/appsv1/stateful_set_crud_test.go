@@ -16,8 +16,8 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-// State written by SDKv2 holds null where the configuration holds {}; the API
-// sees no difference, so Update must not patch the spec.
+// Null in state and {} in configuration represent the same API value. Update must not patch the
+// spec.
 func TestStatefulSetPatchSpecsSkipsNoOpChanges(t *testing.T) {
 	one := int32(1)
 	base := appsv1.StatefulSetSpec{

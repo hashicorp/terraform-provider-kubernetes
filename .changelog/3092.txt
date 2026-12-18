@@ -1,0 +1,15 @@
+```release-note:note
+`resource/kubernetes_certificate_signing_request_v1`: Migrate from SDKv2 to the Plugin Framework with unchanged HCL and support for SDKv2-written state without re-importing or re-issuing certificates. The first plan can contain a state-only update for legacy null, empty, or zero representations; real metadata and spec changes continue to replace the logical resource. Failed certificate issuance now cleans up its temporary CertificateSigningRequest. The deprecated `kubernetes_certificate_signing_request` remains on SDKv2 because its `v1beta1` API and schema are incompatible, so no `moved` block is available.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_certificate_signing_request_v1`: `spec.expiration_seconds` must be between 600 and 2147483647. Earlier versions accepted smaller or larger values, stored them in state, and never sent them, so the certificate got the signer's default lifetime. Remove the attribute or set a value of at least 600.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_certificate_signing_request_v1`: `null` is no longer accepted as a value in `metadata.labels` or `metadata.annotations`. Earlier versions accepted it and silently dropped the entry. Remove those entries or provide string values.
+```
+
+```release-note:bug
+`resource/kubernetes_certificate_signing_request_v1`: Changing `metadata.labels` or `metadata.annotations` now replaces the resource and issues a new certificate. Earlier versions planned an in-place update that always failed with `doesn't support update`.
+```

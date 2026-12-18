@@ -5,19 +5,27 @@ description: |-
   Use this resource to generate TLS certificates using Kubernetes.
 ---
 
-{{/* This template serves as a starting point for documentation generation, and can be customized with hardcoded values and/or doc gen templates.
-
-For example, the {{ .SchemaMarkdown }} template can be used to replace manual schema documentation if descriptions of schema attributes are added in the provider source code. */ -}}
-
 # {{ .Name }}
 
 {{ .Description }}
+
+Exactly one `metadata` block and exactly one `spec` block are required. Changing any argument other than `timeouts` replaces the resource, which requests and issues a new certificate.
+
+For state written by earlier provider versions, see the [Plugin Framework upgrade guide](../guides/plugin-framework-upgrade-guide.md#resource-kubernetes_certificate_signing_request_v1) before upgrading.
 
 {{ .SchemaMarkdown }}
 
 ## Example Usage
 
 {{tffile "examples/resources/certificate_signing_request_v1/example_1.tf"}}
+
+### Timeouts
+
+`kubernetes_certificate_signing_request_v1` provides the following [Timeouts](/docs/configuration/resources.html#timeouts) configuration options:
+
+- `create` - Default `5 minutes`. Covers creating the CertificateSigningRequest, approving it when `auto_approve` is true, and waiting for the certificate to be issued.
+
+If the certificate is not issued in time, for example because nothing approves the request when `auto_approve = false`, the apply fails with `Waiting for certificate to be issued`. The provider deletes the pending CertificateSigningRequest. A subsequent refresh removes the incomplete logical resource from state, so it can be requested again without manually deleting the Kubernetes object.
 
 ## Generating a New Certificate
 
@@ -30,3 +38,36 @@ terraform taint kubernetes_certificate_signing_request_v1.example
 ```
 
 A new certificate will then be generated on the next `terraform apply`.
+
+## Updates
+
+The CertificateSigningRequest is deleted from Kubernetes as soon as the certificate is issued, so there is no Kubernetes object to update.
+
+- **Labels and annotations:** Changing the keys or values of `metadata.labels` or `metadata.annotations` replaces the resource and issues a new certificate. Earlier provider versions planned an in-place update that always failed with `doesn't support update`.
+- **Empty labels and annotations:** Adding or removing an empty `labels = {}` or `annotations = {}` plans an in-place update that changes only Terraform state. Nothing is sent to Kubernetes and the certificate is not re-issued. Earlier provider versions planned no change.
+- **Timeouts:** Adding, changing or removing `timeouts.create` plans an in-place update that changes only Terraform state. Nothing is sent to Kubernetes and the certificate is not re-issued. Earlier provider versions planned no change and kept the previous value in state.
+- **Generated names:** With `metadata.generate_name`, the generated CertificateSigningRequest name is stored in `id`, and `metadata.name` stays empty.
+
+## Migration to Plugin Framework
+
+`kubernetes_certificate_signing_request_v1` is implemented using the Terraform Plugin Framework. Existing state written by the SDKv2 implementation is supported without re-importing, re-issuing certificates, or editing state, and the configuration syntax is unchanged. Before upgrading, run `terraform plan` with your current provider version and confirm it reports no changes.
+
+Review the following notes. The one-time in-place updates described here change only Terraform state; they do not replace the resource or issue a new certificate, and the next plan is empty.
+
+- **Empty metadata maps:** Earlier versions did not distinguish an omitted `labels` or `annotations` map from an empty one. The first plan after upgrading can show a one-time in-place update that stores the Framework representation (`{}` when configured, `null` when omitted).
+- **Stale timeouts:** Earlier versions ignored a change to `timeouts.create` or the removal of the `timeouts` block, so the stored value can differ from the configuration. The first plan after upgrading then shows a one-time in-place update that stores the configured value.
+- **Legacy zero values:** The first plan after upgrading can show a one-time in-place update from SDKv2's `""` for an omitted `metadata.generate_name` to `null`, or from its `0` for an omitted `spec.expiration_seconds` to `null`. State written before v2.32.0 already lacks `expiration_seconds`, so that historical shape can plan without this normalization. These transitions never replace the resource or issue a new certificate.
+- **Computed metadata:** During these updates, `metadata[0].generation` and `metadata[0].resource_version` can show as `(known after apply)`. They keep their stored values.
+- **Expiration seconds:** `spec.expiration_seconds` must be between 600 and 2147483647; other values are rejected during validation. Earlier versions accepted them, kept them in state and never sent them, so the certificate got the signer's default lifetime. Remove the attribute or set at least 600.
+- **Null map entries:** Label and annotation values must be non-null strings. Entries such as `labels = { app = null }` are now rejected during validation; earlier versions silently dropped them. Remove these entries or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Deprecated unversioned resource:** `kubernetes_certificate_signing_request` remains on SDKv2 and cannot be moved to `_v1` with a `moved` block. It uses the removed `certificates/v1beta1` API and has a different schema, including optional `signer_name` and no `expiration_seconds`. There is no compatible state move. To switch, remove the `kubernetes_certificate_signing_request` block and add a `kubernetes_certificate_signing_request_v1` block with `spec.signer_name` set; the next apply issues a new certificate.
+
+## Import
+
+A certificate signing request can be imported by its name, for example:
+
+```
+$ terraform import kubernetes_certificate_signing_request_v1.example example
+```
+
+The CertificateSigningRequest no longer exists in Kubernetes once the certificate is issued, so import recovers only `id`. The next plan replaces the resource and requests a new certificate. Earlier provider versions behave the same way.

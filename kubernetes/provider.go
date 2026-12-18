@@ -302,8 +302,8 @@ func Provider() *schema.Provider {
 			"kubernetes_horizontal_pod_autoscaler_v2":      resourceKubernetesHorizontalPodAutoscalerV2(),
 
 			// certificates
-			"kubernetes_certificate_signing_request":    resourceKubernetesCertificateSigningRequest(),
-			"kubernetes_certificate_signing_request_v1": resourceKubernetesCertificateSigningRequestV1(),
+			// kubernetes_certificate_signing_request_v1 has migrated to the Plugin Framework provider (internal/framework/provider/certificatesv1).
+			"kubernetes_certificate_signing_request": resourceKubernetesCertificateSigningRequest(),
 
 			// rbac
 			// kubernetes_role_v1, kubernetes_role_binding_v1 and kubernetes_cluster_role_binding_v1 have migrated to the Plugin Framework provider (internal/framework/provider/rbacv1).

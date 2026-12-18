@@ -58,7 +58,6 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
-	"k8s.io/apimachinery/pkg/util/version"
 	"k8s.io/apimachinery/pkg/util/wait"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
@@ -1160,25 +1159,6 @@ func serviceClusterCloud() (string, error) {
 		}
 	}
 	return "", nil
-}
-
-func skipIfClusterVersionLessThan(t *testing.T, minimum string) {
-	t.Helper()
-	client, err := mainClientset()
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverVersion, err := client.Discovery().ServerVersion()
-	if err != nil {
-		t.Fatal(err)
-	}
-	current, err := version.ParseGeneric(serverVersion.GitVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if current.LessThan(version.MustParseGeneric(minimum)) {
-		t.Skipf("requires Kubernetes %s or newer", minimum)
-	}
 }
 
 func testAccKubernetesConfig_ignoreAnnotations() string {

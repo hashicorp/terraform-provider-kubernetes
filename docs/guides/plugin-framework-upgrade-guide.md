@@ -56,6 +56,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_mutating_webhook_configuration_v1` | v4.0.0 | [Resource page](../resources/mutating_webhook_configuration_v1.md#upgrading-from-provider-3x) |
 | Resource | `kubernetes_validating_webhook_configuration_v1` | v4.0.0 | [Resource page](../resources/validating_webhook_configuration_v1.md#upgrading-from-provider-3x) |
 | Resource | `kubernetes_horizontal_pod_autoscaler_v1` | v4.0.0 | [HorizontalPodAutoscaler v1 resource](#resource-kubernetes_horizontal_pod_autoscaler_v1) |
+| Resource | `kubernetes_csi_driver_v1` | v4.0.0 | [CSIDriver resource](#resource-kubernetes_csi_driver_v1) |
 
 ## Resource: kubernetes_namespace_v1
 
@@ -291,6 +292,30 @@ moved {
 ```
 
 Moved state shows the same one-time updates for empty collections. Verify that the plan does not replace the storage class. See the [StorageClass resource reference](../resources/storage_class_v1.md#metadata-and-upgrades) for further details.
+
+## Resource: kubernetes_csi_driver_v1
+
+- **Existing state:** Upgrading `kubernetes_csi_driver_v1` does not require re-importing objects or manually editing state. The resource still uses the `storage.k8s.io/v1` API.
+- **Drivers without a `spec` block:** Kubernetes always returns a spec, so SDKv2 planned to remove it and replaced the driver on every apply, because `attach_required` forces replacement. The driver is now updated in place, and the update sends nothing to Kubernetes. Because the configuration and the API still differ, the update appears on every plan. Add a `spec` block with the driver's current values, including the required `attach_required`, to get an empty plan.
+- **`volume_lifecycle_modes`:** The argument is now optional and computed. If you omit it, the API default (`["Persistent"]`) is kept; SDKv2 planned to remove it on every run. Removing the argument from configuration leaves the live value unchanged. Kubernetes turns `volume_lifecycle_modes = []` into `["Persistent"]`, so an empty list shows an update on every plan. Omit the argument instead.
+- **Empty metadata maps:** If you explicitly configure `labels = {}` or `annotations = {}`, the first plan shows a one-time in-place update from `null`, because SDKv2 stored them as `null`. This does not replace the driver.
+- **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement.
+- **Plans without refresh:** Immediately after upgrading, `terraform plan -refresh=false` shows a one-time in-place update for a driver configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. Terraform hides the `""` to `null` change, so the plan may only show `generation` and `resource_version` as `(known after apply)`. A normal, refresh-enabled plan shows no change for it. The update does not replace the driver, and applying it does not modify the Kubernetes object.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `owner = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Import IDs are the driver name. Identity imports are new and require Terraform 1.12 or later. For a driver created with `generate_name`, configure `generate_name` with the original prefix and omit `name` to avoid a replacement plan after import.
+
+### Moving from kubernetes_csi_driver
+
+Terraform 1.8 or later supports moving from the deprecated `kubernetes_csi_driver` resource to `kubernetes_csi_driver_v1`. Change the resource type, update references, and add a `moved` block:
+
+```terraform
+moved {
+  from = kubernetes_csi_driver.example
+  to   = kubernetes_csi_driver_v1.example
+}
+```
+
+Moved state shows the same one-time update for empty metadata maps. Verify that the plan does not replace the driver. See the [CSIDriver resource reference](../resources/csi_driver_v1.md#migrating-from-kubernetes_csi_driver) for further details.
 
 ## Data source: kubernetes_namespace_v1
 

@@ -5,10 +5,14 @@ package storagev1_test
 
 import (
 	"context"
+	"fmt"
+	"testing"
 
+	gversion "github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	k8sclient "k8s.io/client-go/kubernetes"
 
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/mux"
@@ -46,3 +50,31 @@ var (
 	uidPath             = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("uid")
 	resourceVersionPath = tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("resource_version")
 )
+
+// testAccClientset returns a client configured the same way as the provider under test,
+// for checking the live object independently of Terraform state.
+func testAccClientset() (*k8sclient.Clientset, error) {
+	p := kubernetes.Provider()
+	if diags := p.Configure(context.Background(), sdkv2.NewResourceConfigRaw(nil)); diags.HasError() {
+		return nil, fmt.Errorf("configuring Kubernetes provider: %v", diags)
+	}
+	return p.Meta().(kubernetes.KubeClientsets).MainClientset()
+}
+
+// testAccClusterVersionAtLeast reports whether the test cluster runs at least version.
+func testAccClusterVersionAtLeast(t *testing.T, version string) bool {
+	t.Helper()
+	conn, err := testAccClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverVersion, err := conn.ServerVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterVersion, err := gversion.NewVersion(serverVersion.GitVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clusterVersion.GreaterThanOrEqual(gversion.Must(gversion.NewVersion(version)))
+}

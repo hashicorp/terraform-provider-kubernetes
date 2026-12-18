@@ -11,8 +11,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-validators/helpers/validatordiag"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
-	k8sresource "k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	apiValidation "k8s.io/apimachinery/pkg/api/validation"
 	utilValidation "k8s.io/apimachinery/pkg/util/validation"
@@ -243,34 +244,49 @@ func (v emptyListValidator) ValidateList(_ context.Context, req validator.ListRe
 		"[]"))
 }
 
-// QuantityMapValidator returns a validator that checks every value of a map is
-// a Kubernetes quantity. Ports validateResourceList from kubernetes/validators.go.
+// QuantityMapValidator ports validateResourceList from kubernetes/validators.go: every
+// element of the map must parse as a Kubernetes resource quantity. Unknown elements are
+// deferred to apply. A null element is rejected, like the metadata map validators do, because
+// it has no quantity to send and Create would otherwise fail with a conversion error.
 func QuantityMapValidator() validator.Map {
 	return quantityMapValidator{}
 }
 
 type quantityMapValidator struct{}
 
-func (quantityMapValidator) Description(context.Context) string {
-	return "every value must be a Kubernetes quantity"
+func (v quantityMapValidator) Description(ctx context.Context) string {
+	return v.MarkdownDescription(ctx)
 }
 
-func (v quantityMapValidator) MarkdownDescription(ctx context.Context) string {
-	return v.Description(ctx)
+func (v quantityMapValidator) MarkdownDescription(_ context.Context) string {
+	return "every value must be a valid Kubernetes resource quantity"
 }
 
 func (v quantityMapValidator) ValidateMap(ctx context.Context, req validator.MapRequest, resp *validator.MapResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	for key, element := range req.ConfigValue.Elements() {
-		value, ok := element.(types.String)
-		if !ok || value.IsNull() || value.IsUnknown() {
+	for k, raw := range req.ConfigValue.Elements() {
+		if raw.IsUnknown() {
 			continue
 		}
-		if _, err := k8sresource.ParseQuantity(value.ValueString()); err != nil {
+		if raw.IsNull() {
 			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
-				req.Path.AtMapKey(key), "must be a Kubernetes quantity: "+err.Error(), value.String()))
+				req.Path.AtMapKey(k), "value must be a quantity string", raw.String()))
+			continue
+		}
+		s, ok := raw.(basetypes.StringValuable)
+		if !ok {
+			continue // unreachable: the schema declares a string-based element type
+		}
+		sv, diags := s.ToStringValue(ctx)
+		if diags.HasError() {
+			resp.Diagnostics.Append(diags...)
+			continue
+		}
+		if _, err := resource.ParseQuantity(sv.ValueString()); err != nil {
+			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
+				req.Path.AtMapKey(k), err.Error(), fmt.Sprintf("%q", sv.ValueString())))
 		}
 	}
 }

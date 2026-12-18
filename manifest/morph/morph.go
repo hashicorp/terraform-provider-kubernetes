@@ -272,7 +272,7 @@ func morphListToType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePath) 
 		}
 		return newValue(t, svals, p)
 	case t.Is(tftypes.DynamicPseudoType):
-		return v, diags
+		return normalizeDynamic(v), diags
 	}
 	diags = append(diags, &tfprotov5.Diagnostic{
 		Attribute: p,
@@ -385,7 +385,7 @@ func morphTupleIntoType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePat
 		}
 		return newValue(t, svals, p)
 	case t.Is(tftypes.DynamicPseudoType):
-		return v, diags
+		return normalizeDynamic(v), diags
 	}
 	diags = append(diags, &tfprotov5.Diagnostic{
 		Attribute: p,
@@ -486,7 +486,7 @@ func morphSetToType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePath) (
 		}
 		return newValue(t, tvals, p)
 	case t.Is(tftypes.DynamicPseudoType):
-		return v, diags
+		return normalizeDynamic(v), diags
 	}
 	diags = append(diags, &tfprotov5.Diagnostic{
 		Attribute: p,
@@ -495,6 +495,136 @@ func morphSetToType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePath) (
 		Detail:    fmt.Sprintf("Required type %s, but got %s\n...at attribute:\n%s", typeNameNoPrefix(t), typeNameNoPrefix(v.Type()), attributePathSummary(p)),
 	})
 	return tftypes.Value{}, diags
+}
+
+// ContainsDynamicPseudoType reports whether t is DynamicPseudoType or is a
+// collection/structural type that carries DynamicPseudoType somewhere inside
+// it. Open (schemaless) CRD fields translate to DynamicPseudoType, and they
+// can be nested: a CRD declaring
+// `additionalProperties: {additionalProperties: {x-kubernetes-preserve-unknown-fields: true}}`
+// translates to Map[Map[DynamicPseudoType]]. Values under any such type may
+// legitimately differ in shape between keys/elements, so the conversion has
+// to fall back to the structural Object/Tuple equivalents rather than
+// reporting a type conflict.
+func ContainsDynamicPseudoType(t tftypes.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch {
+	case t.Is(tftypes.DynamicPseudoType):
+		return true
+	case t.Is(tftypes.Map{}):
+		return ContainsDynamicPseudoType(t.(tftypes.Map).ElementType)
+	case t.Is(tftypes.List{}):
+		return ContainsDynamicPseudoType(t.(tftypes.List).ElementType)
+	case t.Is(tftypes.Set{}):
+		return ContainsDynamicPseudoType(t.(tftypes.Set).ElementType)
+	case t.Is(tftypes.Tuple{}):
+		for _, et := range t.(tftypes.Tuple).ElementTypes {
+			if ContainsDynamicPseudoType(et) {
+				return true
+			}
+		}
+	case t.Is(tftypes.Object{}):
+		for _, at := range t.(tftypes.Object).AttributeTypes {
+			if ContainsDynamicPseudoType(at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// normalizeDynamic rewrites a value that lands under a DynamicPseudoType
+// position into the canonical structural form the provider produces when it
+// decodes the API response in manifest/payload: maps become objects and
+// lists/sets become tuples, recursively.
+//
+// Plan and apply have to agree on the type at every DynamicPseudoType
+// position. During plan the configuration value is used as-is, so
+// `tomap({...})` stays a Map and `tolist([...])` stays a List. During apply
+// payload.ToTFValue decodes the JSON returned by the API server and always
+// produces Object for a JSON object and Tuple for a JSON array, because that
+// is the only representation that can hold heterogeneous elements. Without
+// this normalization Terraform compares Map[Map[String]] (planned) against
+// Object[...] (applied) and fails the apply with "Provider produced
+// inconsistent result after apply", tainting the resource.
+func normalizeDynamic(v tftypes.Value) tftypes.Value {
+	if !v.IsKnown() || v.IsNull() {
+		return v
+	}
+	switch {
+	case v.Type().Is(tftypes.Map{}), v.Type().Is(tftypes.Object{}):
+		var vals map[string]tftypes.Value
+		if err := v.As(&vals); err != nil {
+			return v
+		}
+		nvals := make(map[string]tftypes.Value, len(vals))
+		ntypes := make(map[string]tftypes.Type, len(vals))
+		for k, ev := range vals {
+			nv := normalizeDynamic(ev)
+			nvals[k] = nv
+			ntypes[k] = nv.Type()
+		}
+		return tftypes.NewValue(tftypes.Object{AttributeTypes: ntypes}, nvals)
+	case v.Type().Is(tftypes.List{}), v.Type().Is(tftypes.Set{}), v.Type().Is(tftypes.Tuple{}):
+		var vals []tftypes.Value
+		if err := v.As(&vals); err != nil {
+			return v
+		}
+		nvals := make([]tftypes.Value, len(vals))
+		ntypes := make([]tftypes.Type, len(vals))
+		for i, ev := range vals {
+			nv := normalizeDynamic(ev)
+			nvals[i] = nv
+			ntypes[i] = nv.Type()
+		}
+		return tftypes.NewValue(tftypes.Tuple{ElementTypes: ntypes}, nvals)
+	}
+	return v
+}
+
+// mapOrObjectType determines the type to use for a Map-typed value built
+// from the given elements. If the elements all share the same type, the Map
+// is kept as-is. A declared element type that carries DynamicPseudoType
+// (directly, or nested inside it) can legitimately be populated with
+// differently-shaped values per key (e.g. Karpenter's EC2NodeClass
+// spec.kubelet), which tftypes.Map cannot represent, so the result falls
+// back to an Object in that case. Any other declared element type is
+// expected to produce homogeneous elements; a mismatch there is left as a
+// Map of the declared element type, so the usual type-mismatch diagnostic is
+// reported deterministically instead of depending on map iteration order.
+func mapOrObjectType(elements map[string]tftypes.Value, elementType tftypes.Type) tftypes.Type {
+	var oType tftypes.Type
+	homogeneous := true
+	for _, ev := range elements {
+		if oType == tftypes.Type(nil) {
+			oType = ev.Type()
+		} else if !oType.Equal(ev.Type()) {
+			homogeneous = false
+			break
+		}
+	}
+	if !homogeneous {
+		if ContainsDynamicPseudoType(elementType) {
+			otypes := make(map[string]tftypes.Type, len(elements))
+			for k, ev := range elements {
+				otypes[k] = ev.Type()
+			}
+			return tftypes.Object{AttributeTypes: otypes}
+		}
+		return tftypes.Map{ElementType: elementType}
+	}
+	if oType == tftypes.Type(nil) {
+		oType = elementType
+	}
+	return tftypes.Map{ElementType: oType}
+}
+
+// mapOrObjectValue builds a tftypes.Value using the type determined by
+// mapOrObjectType (see its documentation for the Map vs Object decision).
+func mapOrObjectValue(elements map[string]tftypes.Value, elementType tftypes.Type, p *tftypes.AttributePath) (tftypes.Value, []*tfprotov5.Diagnostic) {
+	return newValue(mapOrObjectType(elements, elementType), elements, p)
 }
 
 func morphMapToType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePath) (tftypes.Value, []*tfprotov5.Diagnostic) {
@@ -564,9 +694,9 @@ func morphMapToType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePath) (
 			}
 			nmvals[k] = nv
 		}
-		return newValue(t, nmvals, p)
+		return mapOrObjectValue(nmvals, t.(tftypes.Map).ElementType, p)
 	case t.Is(tftypes.DynamicPseudoType):
-		return v, diags
+		return normalizeDynamic(v), diags
 	}
 	diags = append(diags, &tfprotov5.Diagnostic{
 		Attribute: p,
@@ -660,9 +790,9 @@ func morphObjectToType(v tftypes.Value, t tftypes.Type, p *tftypes.AttributePath
 			}
 			mvals[k] = nv
 		}
-		return newValue(t, mvals, p)
+		return mapOrObjectValue(mvals, t.(tftypes.Map).ElementType, p)
 	case t.Is(tftypes.DynamicPseudoType):
-		return v, diags
+		return normalizeDynamic(v), diags
 	}
 	diags = append(diags, &tfprotov5.Diagnostic{
 		Attribute: p,

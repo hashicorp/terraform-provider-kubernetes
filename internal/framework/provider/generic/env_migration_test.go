@@ -22,9 +22,9 @@ import (
 // also use SDKv2 resources (kubernetes_secret_v1, kubernetes_config_map_v1).
 
 // testAccEnvMigration applies config under the SDKv2 release, then plans the same config
-// under the framework provider and asserts the action. The resource has no importer, so the
-// last step re-plans to show the migrated state is stable.
-func testAccEnvMigration(t *testing.T, address, config string, action plancheck.ResourceActionType, preCheck func(), checkDestroy resource.TestCheckFunc) {
+// under the framework provider and asserts the action and any stateChecks. The resource has
+// no importer, so the last step re-plans to show the migrated state is stable.
+func testAccEnvMigration(t *testing.T, address, config string, action plancheck.ResourceActionType, preCheck func(), checkDestroy resource.TestCheckFunc, stateChecks ...statecheck.StateCheck) {
 	t.Helper()
 
 	resource.ParallelTest(t, resource.TestCase{
@@ -43,6 +43,7 @@ func testAccEnvMigration(t *testing.T, address, config string, action plancheck.
 						plancheck.ExpectResourceAction(address, action),
 					},
 				},
+				ConfigStateChecks: stateChecks,
 			},
 			{
 				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
@@ -58,13 +59,10 @@ func testAccEnvMigration(t *testing.T, address, config string, action plancheck.
 }
 
 // testAccEnvMigrationNoRefresh is the upgrade as `terraform plan -refresh=false` sees it; a
-// refreshing plan rewrites state through Read first and hides it.
-//
-// SDKv2 stored an unset metadata.namespace as "", which the framework holds as null. Step 2
-// is a PlanOnly step directly after the SDKv2 step, and NoRefresh applies to every plan in
-// the test case, so both of its plans compare config with the upgraded state itself.
-// Without the RequiresReplaceIf exemption on namespace, this plans a replacement, which
-// removes and re-applies the environment variables. Step 3 applies the planned action.
+// refreshing plan rewrites state through Read first and could hide a difference between the
+// upgraded state and the framework plan. Step 2 is a PlanOnly step directly after the SDKv2
+// step, and NoRefresh applies to every plan in the test case, so both of its plans compare
+// config with the upgraded state itself. Step 3 applies the planned action.
 func testAccEnvMigrationNoRefresh(t *testing.T, config string, action plancheck.ResourceActionType, preCheck func(), checkDestroy resource.TestCheckFunc) {
 	t.Helper()
 
@@ -164,6 +162,24 @@ func TestAccKubernetesEnv_UpgradeFromSDKV2_noNamespace(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
 	config := testAccKubernetesEnvConfig_oneEnv(name)
+	preCheck := func() {
+		testAccPreCheck(t)
+		if err := createEnv(t, name, namespace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkDestroy := testAccCheckDeploymentEnvDestroy(name, namespace, []string{"ONE"})
+	// SDKv2 stored the unset namespace as ""; it must stay "" so references to it keep working.
+	testAccEnvMigration(t, envAddress, config, plancheck.ResourceActionNoop, preCheck, checkDestroy,
+		statecheck.ExpectKnownValue(envAddress, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace"), knownvalue.StringExact("")),
+	)
+}
+
+// An explicit namespace = "" stored "" under SDKv2 as well; the upgrade must not replace.
+func TestAccKubernetesEnv_UpgradeFromSDKV2_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesEnvConfig_namespace(name, "")
 	preCheck := func() {
 		testAccPreCheck(t)
 		if err := createEnv(t, name, namespace); err != nil {
@@ -290,55 +306,32 @@ func TestAccKubernetesEnv_UpgradeFromSDKV2NoRefresh_noNamespace(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"
 	config := testAccKubernetesEnvConfig_oneEnv(name)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() {
-			testAccPreCheck(t)
-			if err := createEnv(t, name, namespace); err != nil {
-				t.Fatal(err)
-			}
-		},
-		CheckDestroy: testAccCheckDeploymentEnvDestroy(name, namespace, []string{"ONE"}),
-		AdditionalCLIOptions: &resource.AdditionalCLIOptions{
-			Plan: resource.PlanOptions{NoRefresh: true},
-		},
-		Steps: []resource.TestStep{
-			{
-				ExternalProviders: sdkv2ExternalProviders,
-				Config:            config,
-			},
-			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-				Config:                   config,
-				PlanOnly:                 true,
-				ExpectNonEmptyPlan:       true,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PostApplyPreRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(envAddress, plancheck.ResourceActionUpdate),
-					},
-					PostApplyPostRefresh: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(envAddress, plancheck.ResourceActionUpdate),
-					},
-				},
-			},
-			{
-				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
-				Config:                   config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(envAddress, plancheck.ResourceActionUpdate),
-					},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(envAddress, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace"), knownvalue.Null()),
-				},
-			},
-		},
-	})
+	preCheck := func() {
+		testAccPreCheck(t)
+		if err := createEnv(t, name, namespace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkDestroy := testAccCheckDeploymentEnvDestroy(name, namespace, []string{"ONE"})
+	testAccEnvMigrationNoRefresh(t, config, plancheck.ResourceActionNoop, preCheck, checkDestroy)
 }
 
 // With metadata.namespace set, the defaults for value, key, name and optional match what
 // SDKv2 stored, so even a non-refreshing plan is empty.
+func TestAccKubernetesEnv_UpgradeFromSDKV2NoRefresh_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesEnvConfig_namespace(name, "")
+	preCheck := func() {
+		testAccPreCheck(t)
+		if err := createEnv(t, name, namespace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkDestroy := testAccCheckDeploymentEnvDestroy(name, namespace, []string{"ONE"})
+	testAccEnvMigrationNoRefresh(t, config, plancheck.ResourceActionNoop, preCheck, checkDestroy)
+}
+
 func TestAccKubernetesEnv_UpgradeFromSDKV2NoRefresh_emptyValues(t *testing.T) {
 	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	namespace := "default"

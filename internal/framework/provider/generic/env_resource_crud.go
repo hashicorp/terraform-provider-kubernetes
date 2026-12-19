@@ -60,11 +60,6 @@ func (r *Env) Read(ctx context.Context, req resource.ReadRequest, resp *resource
 		return
 	}
 
-	// SDKv2 stored an unset namespace as "". Normalise it so a refreshed plan is empty.
-	if len(state.Metadata) == 1 && state.Metadata[0].Namespace.ValueString() == "" {
-		state.Metadata[0].Namespace = types.StringNull()
-	}
-
 	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
 	conn, err := meta.DynamicClient()
 	if err != nil {

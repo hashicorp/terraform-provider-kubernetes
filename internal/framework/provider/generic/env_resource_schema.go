@@ -16,7 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
-	"github.com/hashicorp/terraform-plugin-framework/types"
 	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -113,18 +112,12 @@ func (r *Env) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource
 						"namespace": schema.StringAttribute{
 							MarkdownDescription: "The namespace of the resource.",
 							Optional:            true,
+							Computed:            true,
+							// SDKv2 stored an unset namespace as "". Keeping it means upgraded
+							// state plans no change and references to it never become null.
+							Default: stringdefault.StaticString(""),
 							PlanModifiers: []planmodifier.String{
-								// SDKv2 stores an unset namespace as "", the framework as null.
-								// Without this exemption, plan -refresh=false after an upgrade
-								// replaces the resource.
-								stringplanmodifier.RequiresReplaceIf(
-									func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-										sdkv2UnsetBecomingNull := req.StateValue.Equal(types.StringValue("")) && req.PlanValue.IsNull()
-										resp.RequiresReplace = !sdkv2UnsetBecomingNull
-									},
-									namespaceRequiresReplaceDescription,
-									namespaceRequiresReplaceDescription,
-								),
+								stringplanmodifier.RequiresReplace(),
 							},
 						},
 					},

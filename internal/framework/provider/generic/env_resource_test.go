@@ -11,8 +11,11 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
@@ -278,6 +281,10 @@ func TestAccKubernetesEnv_emptyValues(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config: testAccKubernetesEnvConfig_emptyValues(name),
+				ConfigStateChecks: []statecheck.StateCheck{
+					// As in SDKv2, an unset namespace is stored as "".
+					statecheck.ExpectKnownValue(envAddress, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace"), knownvalue.StringExact("")),
+				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(envAddress, "env.#", "3"),
 					resource.TestCheckResourceAttr(envAddress, "env.0.name", "EMPTY"),
@@ -290,7 +297,6 @@ func TestAccKubernetesEnv_emptyValues(t *testing.T) {
 					resource.TestCheckResourceAttr(envAddress, "env.2.value_from.0.secret_key_ref.0.key", "k"),
 					resource.TestCheckResourceAttr(envAddress, "env.2.value_from.0.secret_key_ref.0.name", "missing-secret"),
 					resource.TestCheckResourceAttr(envAddress, "env.2.value_from.0.secret_key_ref.0.optional", "false"),
-					resource.TestCheckNoResourceAttr(envAddress, "metadata.0.namespace"),
 					resource.TestCheckNoResourceAttr(envAddress, "force"),
 					resource.TestCheckResourceAttr(envAddress, "field_manager", "Terraform"),
 					testAccCheckDeploymentEnvVar(name, namespace, v1.EnvVar{Name: "NAME_ONLY"}),
@@ -456,6 +462,42 @@ func TestAccKubernetesEnv_namespace(t *testing.T) {
 					resource.TestCheckResourceAttr(envAddress, "env.0.value", "1"),
 					testAccCheckDeploymentEnvVar(name, namespace, v1.EnvVar{Name: "ONE", Value: "1"}),
 				),
+			},
+		},
+	})
+}
+
+// An explicit namespace = "" targets the default namespace. Read must keep the configured ""
+// in state, or every later plan replaces the resource.
+func TestAccKubernetesEnv_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesEnvConfig_namespace(name, "")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			if err := createEnv(t, name, namespace); err != nil {
+				t.Fatal(err)
+			}
+		},
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckDeploymentEnvDestroy(name, namespace, []string{"ONE"}),
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(envAddress, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace"), knownvalue.StringExact("")),
+				},
+				Check: testAccCheckDeploymentEnvVar(name, namespace, v1.EnvVar{Name: "ONE", Value: "1"}),
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
 			},
 		},
 	})

@@ -186,6 +186,55 @@ func TestAccKubernetesResourceNodeTaint_UpgradeFromSDKV2_taintsRemovedOutOfBand(
 	})
 }
 
+// SDKv2 stored force=false once force was removed from a configuration that had set it. The
+// framework must plan that state as unchanged, not as false -> null.
+func TestAccKubernetesResourceNodeTaint_UpgradeFromSDKV2_forceRemoved(t *testing.T) {
+	testAccNodeTaintMigrationForceRemoved(t, false)
+}
+
+func TestAccKubernetesResourceNodeTaint_UpgradeFromSDKV2NoRefresh_forceRemoved(t *testing.T) {
+	testAccNodeTaintMigrationForceRemoved(t, true)
+}
+
+func testAccNodeTaintMigrationForceRemoved(t *testing.T, noRefresh bool) {
+	t.Helper()
+
+	var cliOptions *resource.AdditionalCLIOptions
+	if noRefresh {
+		cliOptions = &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}}
+	}
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:             func() { testAccPreCheck(t) },
+		CheckDestroy:         testAccKubernetesNodeTaintDestroy,
+		AdditionalCLIOptions: cliOptions,
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: nodeTaintSDKv2ExternalProviders,
+				Config:            testAccKubernetesNodeTaintConfig_basicUpdated(),
+			},
+			{
+				ExternalProviders: nodeTaintSDKv2ExternalProviders,
+				Config:            testAccKubernetesNodeTaintConfig_basicUpdatedOmitForce(),
+				Check:             resource.TestCheckResourceAttr(nodeTaintAddress, "force", "false"),
+			},
+			{
+				ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+				Config:                   testAccKubernetesNodeTaintConfig_basicUpdatedOmitForce(),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccKubernetesNodeTaintExists(nodeTaintAddress),
+					resource.TestCheckResourceAttr(nodeTaintAddress, "force", "false"),
+				),
+			},
+		},
+	})
+}
+
 // Upgrade from SDKv2 (v3.6.0), planned with -refresh=false
 
 func TestAccKubernetesResourceNodeTaint_UpgradeFromSDKV2NoRefresh_basic(t *testing.T) {

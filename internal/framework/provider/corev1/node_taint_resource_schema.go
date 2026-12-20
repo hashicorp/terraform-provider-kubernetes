@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 func (r *NodeTaint) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
@@ -39,6 +40,11 @@ func (r *NodeTaint) Schema(_ context.Context, _ resource.SchemaRequest, resp *re
 			"force": schema.BoolAttribute{
 				MarkdownDescription: "Force overwriting annotations that were created or edited outside of Terraform.",
 				Optional:            true,
+				// Computed only so forceOmittedKeepsFalse can plan a value the config omits.
+				Computed: true,
+				PlanModifiers: []planmodifier.Bool{
+					forceOmittedKeepsFalse{},
+				},
 			},
 		},
 		Blocks: map[string]schema.Block{
@@ -87,4 +93,28 @@ func (r *NodeTaint) Schema(_ context.Context, _ resource.SchemaRequest, resp *re
 			},
 		},
 	}
+}
+
+// forceOmittedKeepsFalse plans an omitted force as null, except that it keeps a prior false.
+// SDKv2 stored false once force was removed from the configuration, and both send
+// force=false, so the upgraded state must not plan false -> null.
+type forceOmittedKeepsFalse struct{}
+
+func (forceOmittedKeepsFalse) Description(context.Context) string {
+	return "Plans an omitted force as null, keeping a false stored by the SDKv2 implementation."
+}
+
+func (m forceOmittedKeepsFalse) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (forceOmittedKeepsFalse) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if !req.ConfigValue.IsNull() {
+		return
+	}
+	if !req.State.Raw.IsNull() && !req.StateValue.IsNull() && !req.StateValue.IsUnknown() && !req.StateValue.ValueBool() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+	resp.PlanValue = types.BoolNull()
 }

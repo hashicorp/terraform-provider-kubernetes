@@ -126,6 +126,19 @@ func TestAccKubernetesResourceNodeTaint_basic(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "force", "false"),
 				),
 			},
+			// Omitting force after it was false keeps false: both send force=false.
+			{
+				Config: testAccKubernetesNodeTaintConfig_basicUpdatedOmitForce(),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckNodeTaintLive(resourceName, taintKey, "false", "NoSchedule"),
+					resource.TestCheckResourceAttr(resourceName, "force", "false"),
+				),
+			},
 		},
 	})
 }
@@ -667,6 +680,23 @@ resource "kubernetes_node_taint" "test" {
   }
   field_manager = %q
   force         = false
+}
+`, taintKey, fieldManager)
+}
+
+func testAccKubernetesNodeTaintConfig_basicUpdatedOmitForce() string {
+	return fmt.Sprintf(`data "kubernetes_nodes" "test" {}
+
+resource "kubernetes_node_taint" "test" {
+  metadata {
+    name = data.kubernetes_nodes.test.nodes.0.metadata.0.name
+  }
+  taint {
+    key    = %q
+    value  = "false"
+    effect = "NoSchedule"
+  }
+  field_manager = %q
 }
 `, taintKey, fieldManager)
 }

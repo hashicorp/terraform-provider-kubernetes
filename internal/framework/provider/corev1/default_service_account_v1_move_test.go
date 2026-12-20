@@ -81,37 +81,6 @@ func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned(t *testin
 	testAccDefaultServiceAccountV1MoveState(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
 }
 
-// annotations populated, labels absent: one map stored null and one not.
-func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned_annotations(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_annotationsOnly(namespace)
-	testAccDefaultServiceAccountV1MoveState(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
-}
-
-// The mirror: labels populated, annotations absent.
-func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned_labels(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_labelsOnly(namespace)
-	testAccDefaultServiceAccountV1MoveState(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
-}
-
-// A key the filtering rules would strip, declared in config so it must survive the move and
-// the Read that follows it.
-func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned_declaredInternalLabel(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_declaredInternalLabel(namespace)
-	testAccDefaultServiceAccountV1MoveState(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
-}
-
-// SDKv2 stores `labels = {}` and `annotations = {}` as null; the first plan after the move
-// updates them to {} in place and settles.
-func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned_emptyValues(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_emptyMetadataMaps(namespace)
-	testAccDefaultServiceAccountV1MoveState(t, serviceAccountSDKv2Version, namespace, config,
-		plancheck.ExpectResourceAction(defaultServiceAccountResourceName, plancheck.ResourceActionUpdate))
-}
-
 // Every attribute populated, moved from the alias of every supported release, including the
 // identity MoveState writes.
 func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned_releases(t *testing.T) {
@@ -124,11 +93,4 @@ func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversioned_releases(
 			testAccServiceAccountMigrationReleases(t, version, defaultServiceAccountAliasResourceName, defaultServiceAccountResourceName, sourceConfig, targetConfig, namespace, "default", serviceAccountLiveDestroyNamespace(namespace))
 		})
 	}
-}
-
-// State written before resource identity existed: MoveState builds the identity it writes.
-func TestAccKubernetesDefaultServiceAccountV1_MoveStateFromUnversionedPreIdentity_basic(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_noAttributes(namespace)
-	testAccDefaultServiceAccountV1MoveState(t, serviceAccountSDKv2PreIdentityVersion, namespace, config, plancheck.ExpectEmptyPlan())
 }

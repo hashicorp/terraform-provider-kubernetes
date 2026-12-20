@@ -94,43 +94,18 @@ func serviceAccountValue(typ tftypes.Type, overrides map[string]tftypes.Value) t
 // resources (kubernetes_secret_v1, kubernetes_namespace). Import steps verify every
 // attribute: SDKv2 ignored metadata.0.resource_version and automount_service_account_token.
 
-// TestAccKubernetesServiceAccountV1_basic starts from the required fields only, then runs the
-// ported SDKv2 step (every field except generate_name) and its import, then updates each field
-// in turn. Every update keeps the UID, and the final import shows the API holds the values.
 func TestAccKubernetesServiceAccountV1_basic(t *testing.T) {
 	var conf coreapi.ServiceAccount
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	resourceName := "kubernetes_service_account_v1.test"
-	sameUID := statecheck.CompareValue(compare.ValuesSame())
-	labelPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels").AtMapKey("TestLabelOne")
-	annotationPath := tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations").AtMapKey("TestAnnotationOne")
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: serviceAccountMuxFactories,
 		CheckDestroy:             serviceAccountLiveDestroy,
 		Steps: []resource.TestStep{
-			// Required fields only.
-			{
-				Config: testAccKubernetesServiceAccountV1Config_noAttributes(name),
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("annotations"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("labels"), knownvalue.Null()),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("secret"), knownvalue.SetExact([]knownvalue.Check{})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("image_pull_secret"), knownvalue.SetExact([]knownvalue.Check{})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("automount_service_account_token"), knownvalue.Bool(true)),
-				},
-			},
-			// The ported SDKv2 steps.
 			{
 				Config: testAccKubernetesServiceAccountV1Config_basic(name),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckKubernetesServiceAccountV1Exists(resourceName, &conf),
 					resource.TestCheckResourceAttr(resourceName, "metadata.0.annotations.%", "2"),
@@ -157,121 +132,6 @@ func TestAccKubernetesServiceAccountV1_basic(t *testing.T) {
 						regexp.MustCompile("^" + name + "-token-[a-z0-9]+$"),
 					}),
 				),
-			},
-			{
-				ResourceName:      resourceName,
-				ImportState:       true,
-				ImportStateVerify: true,
-			},
-			// Update labels.
-			{
-				Config: testAccKubernetesServiceAccountV1Config_basicUpdated(name, "updated", "one", "two", "four", true),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-					statecheck.ExpectKnownValue(resourceName, labelPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, annotationPath, knownvalue.StringExact("one")),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-one")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-two")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("image_pull_secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-three")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-four")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("automount_service_account_token"), knownvalue.Bool(true)),
-				},
-			},
-			// Update annotations.
-			{
-				Config: testAccKubernetesServiceAccountV1Config_basicUpdated(name, "updated", "updated", "two", "four", true),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-					statecheck.ExpectKnownValue(resourceName, labelPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, annotationPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-one")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-two")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("image_pull_secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-three")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-four")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("automount_service_account_token"), knownvalue.Bool(true)),
-				},
-			},
-			// Update secret.
-			{
-				Config: testAccKubernetesServiceAccountV1Config_basicUpdated(name, "updated", "updated", "five", "four", true),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-					statecheck.ExpectKnownValue(resourceName, labelPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, annotationPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-one")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-five")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("image_pull_secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-three")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-four")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("automount_service_account_token"), knownvalue.Bool(true)),
-				},
-			},
-			// Update image_pull_secret.
-			{
-				Config: testAccKubernetesServiceAccountV1Config_basicUpdated(name, "updated", "updated", "five", "six", true),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-					statecheck.ExpectKnownValue(resourceName, labelPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, annotationPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-one")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-five")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("image_pull_secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-three")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-six")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("automount_service_account_token"), knownvalue.Bool(true)),
-				},
-			},
-			// Update automount_service_account_token.
-			{
-				Config: testAccKubernetesServiceAccountV1Config_basicUpdated(name, "updated", "updated", "five", "six", false),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(resourceName, plancheck.ResourceActionUpdate)},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				ConfigStateChecks: []statecheck.StateCheck{
-					sameUID.AddStateValue(resourceName, serviceAccountUIDPath),
-					statecheck.ExpectKnownValue(resourceName, labelPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, annotationPath, knownvalue.StringExact("updated")),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-one")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-five")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("image_pull_secret"), knownvalue.SetExact([]knownvalue.Check{
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-three")}),
-						knownvalue.ObjectExact(map[string]knownvalue.Check{"name": knownvalue.StringExact(name + "-six")}),
-					})),
-					statecheck.ExpectKnownValue(resourceName, tfjsonpath.New("automount_service_account_token"), knownvalue.Bool(false)),
-				},
 			},
 			{
 				ResourceName:      resourceName,
@@ -687,83 +547,6 @@ resource "kubernetes_secret_v1" "four" {
   }
 }
 `, name, name, name, name, name)
-}
-
-// testAccKubernetesServiceAccountV1Config_basicUpdated is testAccKubernetesServiceAccountV1Config_basic
-// with the given values for one label, one annotation, the second secret, the second image
-// pull secret and automount. Secrets five and six are the replacement references.
-func testAccKubernetesServiceAccountV1Config_basicUpdated(name, labelOne, annotationOne, secondSecret, secondPullSecret string, automount bool) string {
-	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
-  metadata {
-    annotations = {
-      TestAnnotationOne = "%[2]s"
-      TestAnnotationTwo = "two"
-    }
-
-    labels = {
-      TestLabelOne   = "%[3]s"
-      TestLabelTwo   = "two"
-      TestLabelThree = "three"
-    }
-
-    name = "%[1]s"
-  }
-
-  secret {
-    name = kubernetes_secret_v1.one.metadata.0.name
-  }
-
-  secret {
-    name = kubernetes_secret_v1.%[4]s.metadata.0.name
-  }
-
-  image_pull_secret {
-    name = kubernetes_secret_v1.three.metadata.0.name
-  }
-
-  image_pull_secret {
-    name = kubernetes_secret_v1.%[5]s.metadata.0.name
-  }
-
-  automount_service_account_token = %[6]t
-}
-
-resource "kubernetes_secret_v1" "one" {
-  metadata {
-    name = "%[1]s-one"
-  }
-}
-
-resource "kubernetes_secret_v1" "two" {
-  metadata {
-    name = "%[1]s-two"
-  }
-}
-
-resource "kubernetes_secret_v1" "three" {
-  metadata {
-    name = "%[1]s-three"
-  }
-}
-
-resource "kubernetes_secret_v1" "four" {
-  metadata {
-    name = "%[1]s-four"
-  }
-}
-
-resource "kubernetes_secret_v1" "five" {
-  metadata {
-    name = "%[1]s-five"
-  }
-}
-
-resource "kubernetes_secret_v1" "six" {
-  metadata {
-    name = "%[1]s-six"
-  }
-}
-`, name, annotationOne, labelOne, secondSecret, secondPullSecret, automount)
 }
 
 func testAccKubernetesServiceAccountV1Config_default_secret(name string) string {

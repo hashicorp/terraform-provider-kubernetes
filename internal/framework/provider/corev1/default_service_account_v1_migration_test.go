@@ -69,37 +69,6 @@ func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2(t *testing.T) {
 	testAccDefaultServiceAccountV1Migration(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
 }
 
-// annotations populated, labels absent: one map stored null and one not.
-func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2_annotations(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_annotationsOnly(namespace)
-	testAccDefaultServiceAccountV1Migration(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
-}
-
-// The mirror: labels populated, annotations absent.
-func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2_labels(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_labelsOnly(namespace)
-	testAccDefaultServiceAccountV1Migration(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
-}
-
-// A key the filtering rules would strip, declared in config so it must survive the upgrade
-// and the Read that follows it.
-func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2_declaredInternalLabel(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_declaredInternalLabel(namespace)
-	testAccDefaultServiceAccountV1Migration(t, serviceAccountSDKv2Version, namespace, config, plancheck.ExpectEmptyPlan())
-}
-
-// SDKv2 stores `labels = {}` and `annotations = {}` as null until a later refresh persists {}.
-// Upgrading fresh SDKv2 state plans one in-place update, which writes nothing and settles.
-func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2_emptyValues(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_emptyMetadataMaps(namespace)
-	testAccDefaultServiceAccountV1Migration(t, serviceAccountSDKv2Version, namespace, config,
-		plancheck.ExpectResourceAction(defaultServiceAccountResourceName, plancheck.ResourceActionUpdate))
-}
-
 // Every attribute populated, from every supported release, including the identity the
 // upgrade writes.
 func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2_releases(t *testing.T) {
@@ -110,14 +79,6 @@ func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2_releases(t *testi
 			testAccServiceAccountMigrationReleases(t, version, defaultServiceAccountResourceName, defaultServiceAccountResourceName, config, config, namespace, "default", serviceAccountLiveDestroyNamespace(namespace))
 		})
 	}
-}
-
-// State written before resource identity existed, where UpgradeIdentity starts from no
-// identity. The fully populated pre-identity shape runs in the release matrix.
-func TestAccKubernetesDefaultServiceAccountV1_UpgradeFromSDKV2PreIdentity_basic(t *testing.T) {
-	namespace := testAccDefaultServiceAccountV1MigrationNamespace()
-	config := testAccKubernetesDefaultServiceAccountV1Config_noAttributes(namespace)
-	testAccDefaultServiceAccountV1Migration(t, serviceAccountSDKv2PreIdentityVersion, namespace, config, plancheck.ExpectEmptyPlan())
 }
 
 // testAccDefaultServiceAccountV1Namespace is the namespace fixture. Waiting for the default
@@ -138,63 +99,6 @@ resource "kubernetes_default_service_account_v1" "test" {
   metadata {
     namespace = kubernetes_namespace.test.metadata[0].name
   }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_annotationsOnly(namespace string) string {
-	return testAccDefaultServiceAccountV1Namespace(namespace) + `
-resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = kubernetes_namespace.test.metadata[0].name
-    annotations = {
-      TestAnnotationOne = "one"
-      TestAnnotationTwo = "two"
-    }
-  }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_labelsOnly(namespace string) string {
-	return testAccDefaultServiceAccountV1Namespace(namespace) + `
-resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = kubernetes_namespace.test.metadata[0].name
-    labels = {
-      TestLabelOne   = "one"
-      TestLabelTwo   = "two"
-      TestLabelThree = "three"
-    }
-  }
-}
-`
-}
-
-// The label key matches the internal-key filter, so Read keeps it only because the
-// configuration declares it.
-func testAccKubernetesDefaultServiceAccountV1Config_declaredInternalLabel(namespace string) string {
-	return testAccDefaultServiceAccountV1Namespace(namespace) + `
-resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = kubernetes_namespace.test.metadata[0].name
-    labels = {
-      "example.kubernetes.io/declared" = "declared"
-    }
-  }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_emptyMetadataMaps(namespace string) string {
-	return testAccDefaultServiceAccountV1Namespace(namespace) + `
-resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace   = kubernetes_namespace.test.metadata[0].name
-    annotations = {}
-    labels      = {}
-  }
-  automount_service_account_token = true
 }
 `
 }

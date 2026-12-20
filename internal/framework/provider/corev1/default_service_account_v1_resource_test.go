@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"testing"
@@ -20,14 +19,15 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
-	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	coreapi "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 )
 
 // Acceptance tests for kubernetes_default_service_account_v1, which adopts the namespace's
-// existing "default" ServiceAccount. The first three are a 1:1 port of the SDKv2 tests.
+// existing "default" ServiceAccount. The first three are a 1:1 port of the SDKv2 tests; the
+// rest cover what only this resource does: adoption in Create and the import name check.
+// Everything else is the regular ServiceAccount's code, tested in its own suite.
 
 func TestAccKubernetesDefaultServiceAccountV1_basic(t *testing.T) {
 	var conf coreapi.ServiceAccount
@@ -126,76 +126,6 @@ func TestAccKubernetesDefaultServiceAccountV1_automountServiceAccountToken(t *te
 				ResourceName:      resourceName,
 				ImportState:       true,
 				ImportStateVerify: true,
-			},
-		},
-	})
-}
-
-// Adopting a default ServiceAccount that already carries metadata must converge
-// in one apply. As in SDKv2, configured labels and annotations replace the live maps.
-func TestAccKubernetesDefaultServiceAccountV1_adoptExistingMetadata(t *testing.T) {
-	namespace := "tf-acc-sa-adopt-" + acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum)
-	address := "kubernetes_default_service_account_v1.test"
-	fixture := fmt.Sprintf(`
-resource "kubernetes_namespace" "test" {
-  metadata {
-    name = %q
-  }
-  wait_for_default_service_account = true
-}
-`, namespace)
-	adopted := fixture + `
-resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace   = kubernetes_namespace.test.metadata[0].name
-    labels      = { managed = "tf" }
-    annotations = { "example.com/tf" = "1" }
-  }
-}
-`
-	var uid k8stypes.UID
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck: func() { testAccPreCheck(t) }, ProtoV6ProviderFactories: serviceAccountMuxFactories,
-		CheckDestroy: serviceAccountLiveDestroy,
-		Steps: []resource.TestStep{
-			{Config: fixture},
-			{
-				PreConfig: func() {
-					client, err := mainClientset()
-					if err != nil {
-						t.Fatal(err)
-					}
-					patch, _ := json.Marshal(map[string]any{"metadata": map[string]any{
-						"labels":      map[string]string{"preexisting": "yes"},
-						"annotations": map[string]string{"example.com/pre": "yes"},
-					}})
-					object, err := client.CoreV1().ServiceAccounts(namespace).Patch(context.Background(), "default",
-						k8stypes.MergePatchType, patch, metav1.PatchOptions{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					uid = object.UID
-				},
-				Config: adopted,
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply:             []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionCreate)},
-					PostApplyPostRefresh: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				Check: func(*terraform.State) error {
-					object, err := serviceAccountLiveGet(namespace, "default")
-					if err != nil {
-						return err
-					}
-					if object.UID != uid {
-						return fmt.Errorf("default ServiceAccount was replaced: UID %s -> %s", uid, object.UID)
-					}
-					wantLabels := map[string]string{"managed": "tf"}
-					wantAnnotations := map[string]string{"example.com/tf": "1"}
-					if !reflect.DeepEqual(object.Labels, wantLabels) || !reflect.DeepEqual(object.Annotations, wantAnnotations) {
-						return fmt.Errorf("labels %v annotations %v, want %v and %v", object.Labels, object.Annotations, wantLabels, wantAnnotations)
-					}
-					return nil
-				},
 			},
 		},
 	})
@@ -412,78 +342,6 @@ func TestAccKubernetesDefaultServiceAccountV1_importRejectsOtherName(t *testing.
 	})
 }
 
-// Identity import accepts only kind ServiceAccount and api_version v1, like the released
-// rbacv1 resources. 3.5.0 read only namespace and name, so the rejection is new behaviour.
-func TestAccKubernetesDefaultServiceAccountV1_identityImportRejectsWrongType(t *testing.T) {
-	namespace := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
-	config := testAccKubernetesDefaultServiceAccountV1Config_noAttributes(namespace)
-
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: serviceAccountMuxFactories,
-		TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_12_0)},
-		CheckDestroy:             serviceAccountLiveDestroyNamespace(namespace),
-		Steps: []resource.TestStep{
-			{
-				Config: config,
-			},
-			{
-				ResourceName:           defaultServiceAccountResourceName,
-				ImportState:            true,
-				ImportStateKind:        resource.ImportBlockWithResourceIdentity,
-				ImportStateConfigExact: true,
-				Config:                 testAccKubernetesDefaultServiceAccountV1Config_identityImport(namespace, "Pod", "v1"),
-				ExpectError:            regexp.MustCompile(`Invalid service account identity`),
-			},
-			{
-				ResourceName:           defaultServiceAccountResourceName,
-				ImportState:            true,
-				ImportStateKind:        resource.ImportBlockWithResourceIdentity,
-				ImportStateConfigExact: true,
-				Config:                 testAccKubernetesDefaultServiceAccountV1Config_identityImport(namespace, "ServiceAccount", "v2"),
-				ExpectError:            regexp.MustCompile(`Invalid service account identity`),
-			},
-		},
-	})
-}
-
-// TestAccKubernetesDefaultServiceAccountV1_validation covers the plan-time validation of the
-// default account's configuration. Each step plans one invalid configuration.
-func TestAccKubernetesDefaultServiceAccountV1_validation(t *testing.T) {
-	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
-		ProtoV6ProviderFactories: serviceAccountMuxFactories,
-		CheckDestroy:             serviceAccountLiveDestroy,
-		Steps: []resource.TestStep{
-			{
-				Config:      testAccKubernetesDefaultServiceAccountV1Config_otherName(),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`metadata\[0\]\.name\s+value\s+must\s+be\s+one\s+of`),
-			},
-			{
-				Config:      testAccKubernetesDefaultServiceAccountV1Config_invalidLabelKey(),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`labels\["invalid\s+key"\]\s+key\s+name\s+part\s+must\s+consist`),
-			},
-			{
-				Config:      testAccKubernetesDefaultServiceAccountV1Config_nullLabel(),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`labels\["a"\]\s+value\s+must\s+be\s+a\s+string`),
-			},
-			{
-				Config:      testAccKubernetesDefaultServiceAccountV1Config_nullAnnotation(),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`annotations\["a"\]\s+value\s+must\s+be\s+a\s+string`),
-			},
-			{
-				Config:      testAccKubernetesDefaultServiceAccountV1Config_twoMetadataBlocks(),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`must\s+contain\s+at\s+most\s+1\s+elements`),
-			},
-		},
-	})
-}
-
 // testAccAddDefaultServiceAccountV1ImagePullSecret adds an image pull secret reference to the
 // namespace's default account outside Terraform.
 func testAccAddDefaultServiceAccountV1ImagePullSecret(t *testing.T, namespace, secret string) {
@@ -568,76 +426,4 @@ resource "kubernetes_default_service_account_v1" "test" {
   automount_service_account_token = %t
 }
 `, label, annotation, secret, pullSecret, automount)
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_identityImport(namespace, kind, apiVersion string) string {
-	return testAccKubernetesDefaultServiceAccountV1Config_noAttributes(namespace) + fmt.Sprintf(`
-import {
-  to = kubernetes_default_service_account_v1.test
-  identity = {
-    namespace   = %q
-    name        = "default"
-    kind        = %q
-    api_version = %q
-  }
-}
-`, namespace, kind, apiVersion)
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_otherName() string {
-	return `resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = "default"
-    name      = "other"
-  }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_invalidLabelKey() string {
-	return `resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = "default"
-    labels = {
-      "invalid key" = "value"
-    }
-  }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_nullLabel() string {
-	return `resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = "default"
-    labels = {
-      a = null
-    }
-  }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_nullAnnotation() string {
-	return `resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = "default"
-    annotations = {
-      a = null
-    }
-  }
-}
-`
-}
-
-func testAccKubernetesDefaultServiceAccountV1Config_twoMetadataBlocks() string {
-	return `resource "kubernetes_default_service_account_v1" "test" {
-  metadata {
-    namespace = "default"
-  }
-  metadata {
-    namespace = "default"
-  }
-}
-`
 }

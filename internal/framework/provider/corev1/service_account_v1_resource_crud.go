@@ -46,8 +46,11 @@ func (r *ServiceAccountV1) Create(ctx context.Context, req resource.CreateReques
 	// shares one deadline.
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	conn, _, diags := serviceAccountClient(r.SDKv2Meta)
-	resp.Diagnostics.Append(diags...)
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
+		return
+	}
 	metadata, diags := common.ExpandNamespacedMetadata(ctx, plan.Metadata)
 	resp.Diagnostics.Append(diags...)
 	secretNames, diags := serviceAccountReferenceNames(ctx, plan.Secret)
@@ -64,7 +67,6 @@ func (r *ServiceAccountV1) Create(ctx context.Context, req resource.CreateReques
 		ImagePullSecrets: serviceAccountImageSecrets(imageNames),
 	}
 	var out *corev1.ServiceAccount
-	var err error
 	if r.defaultAccount {
 		if metadata.Name != "default" {
 			resp.Diagnostics.AddError("Invalid default service account", "The default service account must be named \"default\".")
@@ -144,13 +146,14 @@ func (r *ServiceAccountV1) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// Token generation may have changed resource_version after the POST.
-	out, err = conn.CoreV1().ServiceAccounts(out.Namespace).Get(ctx, out.Name, metav1.GetOptions{})
+	// Token generation may have changed resource_version after the POST. A failed GET
+	// returns an empty object, so the error names the account from the create response.
+	latest, err := conn.CoreV1().ServiceAccounts(out.Namespace).Get(ctx, out.Name, metav1.GetOptions{})
 	if err != nil {
 		serviceAccountAPIError(&resp.Diagnostics, "Error reading service account after creation", "read", serviceAccountRef(out.ObjectMeta), err)
 		return
 	}
-	serviceAccountSetComputed(&plan, out)
+	serviceAccountSetComputed(&plan, latest)
 	resp.Diagnostics.Append(serviceAccountWriteModel(ctx, &resp.State, plan, false)...)
 }
 
@@ -173,9 +176,9 @@ func (r *ServiceAccountV1) Read(ctx context.Context, req resource.ReadRequest, r
 			return
 		}
 	}
-	conn, filters, diags := serviceAccountClient(r.SDKv2Meta)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
 	}
 	out, err := conn.CoreV1().ServiceAccounts(namespace).Get(ctx, name, metav1.GetOptions{})
@@ -187,6 +190,7 @@ func (r *ServiceAccountV1) Read(ctx context.Context, req resource.ReadRequest, r
 		serviceAccountAPIError(&resp.Diagnostics, "Error reading service account", "read", namespace+"/"+name, err)
 		return
 	}
+	filters := r.SDKv2Meta().(kubernetes.MetadataFilters)
 	// A recorded legacy token remains the excluded/default reference even after
 	// the cluster upgrades past 1.24. Only undiscovered state needs discovery.
 	if state.DefaultSecretName.IsNull() || state.DefaultSecretName.IsUnknown() {
@@ -224,9 +228,9 @@ func (r *ServiceAccountV1) Update(ctx context.Context, req resource.UpdateReques
 		resp.Diagnostics.AddError("Invalid service account identifier", err.Error())
 		return
 	}
-	conn, _, diags := serviceAccountClient(r.SDKv2Meta)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
 	}
 	out, err := conn.CoreV1().ServiceAccounts(namespace).Get(ctx, name, metav1.GetOptions{})
@@ -270,9 +274,9 @@ func (r *ServiceAccountV1) Delete(ctx context.Context, req resource.DeleteReques
 		resp.Diagnostics.AddError("Invalid service account identifier", err.Error())
 		return
 	}
-	conn, _, diags := serviceAccountClient(r.SDKv2Meta)
-	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
+	conn, err := r.SDKv2Meta().(kubernetes.KubeClientsets).MainClientset()
+	if err != nil {
+		resp.Diagnostics.AddError("Kubernetes client error", err.Error())
 		return
 	}
 	err = conn.CoreV1().ServiceAccounts(namespace).Delete(ctx, name, metav1.DeleteOptions{})

@@ -1,21 +1,9 @@
-```release-note:enhancement
-`resource/kubernetes_service_account_v1`: Support `moved` blocks from the deprecated `kubernetes_service_account` resource without recreating the ServiceAccount. Cross-type moves require Terraform 1.8 or later.
-```
-
-```release-note:enhancement
-`resource/kubernetes_default_service_account_v1`: Support `moved` blocks from the deprecated `kubernetes_default_service_account` resource without recreating or re-adopting the default ServiceAccount. Cross-type moves require Terraform 1.8 or later.
-```
-
 ```release-note:note
-`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Migrate to Plugin Framework. Existing versioned resources upgrade at the same address without a `moved` block or re-import. After upgrading, omitted or explicitly empty `labels` and `annotations` may show a one-time in-place update between `{}` and `null`; it does not modify or replace the ServiceAccount. Immediately after upgrading or moving, `terraform plan -refresh=false` may also show a one-time in-place update that normalizes an unset `generate_name` from `""` to null; this does not replace the ServiceAccount.
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing resource addresses and configuration syntax. You do not need to re-import existing accounts. The first plan may show one-time updates to Terraform state that do not change the ServiceAccount. Terraform 1.8 or later supports `moved` blocks from the deprecated `kubernetes_service_account` and `kubernetes_default_service_account` resources. See the [Plugin Framework upgrade guide](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/guides/plugin-framework-upgrade-guide#resource-kubernetes_service_account_v1-and-kubernetes_default_service_account_v1) for details.
 ```
 
 ```release-note:note
 `resource/kubernetes_default_service_account_v1`: Import and `moved` blocks now reject identifiers that do not name the `default` ServiceAccount, instead of importing another account that the next plan would replace. Existing state that refers to another account still refreshes and plans as before.
-```
-
-```release-note:note
-`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Importing by resource identity without a `namespace` now uses the `default` namespace. Previously such an import failed.
 ```
 
 ```release-note:breaking-change
@@ -27,5 +15,5 @@
 ```
 
 ```release-note:bug
-`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: An unset `automountServiceAccountToken` on the ServiceAccount is now read as `true`, as Kubernetes treats it. Previously it was read as `false`, so importing an account created outside Terraform with `automount_service_account_token = false` planned no change while the token was still mounted. Such state now shows a one-time in-place update that writes `false`.
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Fix imports that planned no changes with `automount_service_account_token = false` even though Kubernetes mounts the token by default when the API field is unset. Terraform now plans an in-place update to disable automounting on the ServiceAccount. See [#3093](https://github.com/hashicorp/terraform-provider-kubernetes/issues/3093).
 ```

@@ -208,17 +208,16 @@ Moved state shows the same one-time update for empty metadata maps. Verify that 
 
 ## Resource: kubernetes_service_account_v1 and kubernetes_default_service_account_v1
 
-Both resources retain block syntax and existing resource addresses. No `moved` block or re-import is needed for the same address.
+If you already use either `_v1` resource, keep its existing address and block syntax. You do not need a `moved` block or to re-import the account.
 
-- **Empty metadata maps:** SDKv2 could store explicitly configured `annotations = {}` or `labels = {}` as `null` until a later refresh. Upgrading such state can produce a one-time in-place update to `{}`. Conversely, maps stored as `{}` by an earlier import can change to `null` when omitted from configuration. These updates do not modify or replace the ServiceAccount and settle after applying.
+- **Empty metadata maps:** The first plan after upgrading may change explicitly empty `labels` or `annotations` from `null` to `{}`, or omitted maps from `{}` to `null`. After importing, maps configured as `{}` can also show a one-time update from `null` to `{}`. These updates change Terraform state only.
 - **Computed metadata:** During updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)` until read from the API. This does not itself indicate replacement; review downstream changes that depend on these values.
 - **Null map entries:** Annotation and label values must be non-null strings. Previously accepted entries such as `annotations = { owner = null }` are now rejected during validation. Remove these entries or provide string values before planning, applying, or destroying. Omitting the whole map or setting it to `null` remains supported.
 - **Ignored metadata:** As with SDKv2, adding the first managed label or annotation can replace the entire live map, removing existing keys, including those matched by `ignore_labels` or `ignore_annotations`. This can also happen when adopting a default ServiceAccount with labels or annotations configured. Check existing metadata before applying.
 - **Metadata after apply:** Right after create or update, `labels` and `annotations` that are not set in configuration are stored as `null` rather than the live values, for example when `kubernetes_default_service_account_v1` adopts an account that already has annotations. The next refresh records the live values, and plans are the same as before.
-- **Default ServiceAccount import:** Importing `kubernetes_default_service_account_v1`, or moving `kubernetes_default_service_account` to it, now fails unless the identifier names the `default` account, for example `my-namespace/default`. Previously, importing another account succeeded and the next plan replaced that account. Existing state that refers to another account still refreshes and plans as before.
-- **Name and generate_name:** Setting both `metadata.name` and `metadata.generate_name` on `kubernetes_service_account_v1` is now rejected during planning, including `generate_name = ""`. See "Configurations with both name and generate_name" below.
-- **Plans without refresh:** Immediately after upgrading or moving, `terraform plan -refresh=false` shows a one-time in-place update for a ServiceAccount configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the ServiceAccount, and applying it does not modify the Kubernetes object.
-- **Identity import without namespace:** Importing either resource by resource identity without `namespace` now uses the `default` namespace. Previously such an import failed.
+- **Import:** Use `namespace/name` for a string import ID. For an identity import, use `kind = "ServiceAccount"` and `api_version = "v1"`. An omitted `namespace` now uses `default`.
+- **Default ServiceAccount import and moves:** When importing `kubernetes_default_service_account_v1` or moving state from `kubernetes_default_service_account`, the ID must name the `default` account, for example `my-namespace/default`. SDKv2 let you import another account, then planned to replace it. Existing state that refers to another account still refreshes and plans as before.
+- **Plans without refresh:** After an in-place upgrade, `terraform plan -refresh=false` may show a one-time change from `""` to `null` for an omitted `generate_name`. This updates Terraform state only. A normal plan refreshes the value first, and a cross-type move converts it as part of the move.
 - **Legacy token Secrets:** Import does not require access to legacy token Secrets. If a referenced Secret cannot be read, import succeeds with a warning and an empty `default_secret_name`. Accounts without token Secrets import without a token-discovery warning.
 - **Unset automountServiceAccountToken:** A ServiceAccount without `automountServiceAccountToken`, such as one created with `kubectl create serviceaccount`, is now read as `automount_service_account_token = true`, as Kubernetes treats it. If you imported such an account with `automount_service_account_token = false`, the first plan after upgrading shows an in-place update that writes `false`; earlier versions never wrote it, and the token was still mounted.
 
@@ -226,7 +225,7 @@ To move from the deprecated `kubernetes_service_account` or `kubernetes_default_
 
 ### Configurations with both name and generate_name
 
-Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning, including `generate_name = ""`. For an existing ServiceAccount previously managed with both arguments:
+For `kubernetes_service_account_v1`, setting both `metadata.name` and `metadata.generate_name` is now rejected during planning, even if `generate_name` is `""`. SDKv2 accepted both, but Kubernetes uses `name` when it is set. If you already manage an account with both arguments:
 
 - If `generate_name = ""`, remove `generate_name` and keep `name`.
 - If `generate_name` is non-empty, remove `name` and keep the original `generate_name`. The current ServiceAccount keeps its name; a future replacement can receive a new name generated from that prefix.

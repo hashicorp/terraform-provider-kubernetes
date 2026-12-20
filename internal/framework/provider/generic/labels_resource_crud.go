@@ -54,6 +54,7 @@ func (r *Labels) Create(ctx context.Context, req resource.CreateRequest, resp *r
 	}
 
 	plan.ID = types.StringValue(buildID(plan.APIVersion.ValueString(), plan.Kind.ValueString(), plan.Metadata[0].Name.ValueString(), plan.Metadata[0].Namespace.ValueString()))
+	resp.Diagnostics.Append(setExplicitEmptyNamespace(ctx, resp.Private, plan.Metadata[0].Namespace)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -64,9 +65,18 @@ func (r *Labels) Read(ctx context.Context, req resource.ReadRequest, resp *resou
 		return
 	}
 
-	// SDKv2 stored an unset namespace as "". Normalise it so a refreshed plan is empty.
-	if len(state.Metadata) == 1 && state.Metadata[0].Namespace.ValueString() == "" {
-		state.Metadata[0].Namespace = types.StringNull()
+	// SDKv2 stored an unset namespace as "". Normalise it so a refreshed plan is empty, but
+	// keep a "" this provider wrote from an explicit `namespace = ""`, or that config would
+	// differ from state on every plan.
+	if len(state.Metadata) == 1 && !state.Metadata[0].Namespace.IsNull() && state.Metadata[0].Namespace.ValueString() == "" {
+		explicit, diags := req.Private.GetKey(ctx, explicitEmptyNamespaceKey)
+		resp.Diagnostics.Append(diags...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if explicit == nil {
+			state.Metadata[0].Namespace = types.StringNull()
+		}
 	}
 
 	meta := r.SDKv2Meta().(kubernetes.KubeClientsets)
@@ -169,6 +179,7 @@ func (r *Labels) Update(ctx context.Context, req resource.UpdateRequest, resp *r
 	}
 
 	plan.ID = state.ID
+	resp.Diagnostics.Append(setExplicitEmptyNamespace(ctx, resp.Private, plan.Metadata[0].Namespace)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 

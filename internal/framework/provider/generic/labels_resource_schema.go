@@ -8,7 +8,6 @@ import (
 	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -48,11 +47,6 @@ func (r *Labels) Schema(_ context.Context, _ resource.SchemaRequest, resp *resou
 				MarkdownDescription: "A map of labels to apply to the resource.",
 				ElementType:         types.StringType,
 				Required:            true,
-				// SDKv2 silently dropped null values. The framework cannot drop them from
-				// config, so they would plan a diff on every run; reject them instead.
-				Validators: []validator.Map{
-					mapvalidator.NoNullValues(),
-				},
 			},
 			"force": schema.BoolAttribute{
 				MarkdownDescription: "Force overwriting labels that were created or edited outside of Terraform.",
@@ -91,13 +85,12 @@ func (r *Labels) Schema(_ context.Context, _ resource.SchemaRequest, resp *resou
 							MarkdownDescription: "The namespace of the resource.",
 							Optional:            true,
 							PlanModifiers: []planmodifier.String{
-								// SDKv2 stores an unset namespace as "", the framework as null.
-								// Without this exemption, plan -refresh=false after an upgrade
-								// replaces the resource.
+								// SDKv2 stored an unset namespace as "", the framework as null, and Read
+								// keeps an explicit "". Both target the same object, so moving between
+								// them, as plan -refresh=false after an upgrade does, must not replace.
 								stringplanmodifier.RequiresReplaceIf(
 									func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-										sdkv2UnsetBecomingNull := req.StateValue.Equal(types.StringValue("")) && req.PlanValue.IsNull()
-										resp.RequiresReplace = !sdkv2UnsetBecomingNull
+										resp.RequiresReplace = req.PlanValue.IsUnknown() || req.StateValue.ValueString() != req.PlanValue.ValueString()
 									},
 									namespaceRequiresReplaceDescription,
 									namespaceRequiresReplaceDescription,

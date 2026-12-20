@@ -143,6 +143,74 @@ func TestAccKubernetesLabels_UpgradeFromSDKV2_namespace(t *testing.T) {
 	testAccLabelsMigration(t, config, plancheck.ResourceActionNoop, preCheck, checkDestroy)
 }
 
+// SDKv2 state from `namespace = ""` holds "" with no private-state marker, so Read treats it
+// as unset and the first plan moves it back to "" in place. That must not replace the
+// resource or write to the object, and the next plan must be empty.
+func TestAccKubernetesLabels_UpgradeFromSDKV2_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesLabelsConfig_namespace(name, "", "one")
+	preCheck := func() {
+		testAccPreCheck(t)
+		createConfigMapWithLabels(t, name, namespace, nil)
+	}
+	checkDestroy := testAccCheckConfigMapLabelsDestroy(name, namespace, []string{"test1"}, nil)
+	testAccLabelsMigration(t, config, plancheck.ResourceActionUpdate, preCheck, checkDestroy)
+}
+
+// SDKv2 dropped a null element and stored the map without it. The framework keeps it as
+// null, so the first framework plan is a one-time in-place update. Update must not write to
+// the labelled object, and the next plan must be empty.
+func TestAccKubernetesLabels_UpgradeFromSDKV2_nullValue(t *testing.T) {
+	name := fmt.Sprintf("tf-migration-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+	config := testAccKubernetesLabelsConfig_nullValue(name, "null")
+	target := &objectVersion{kind: "ConfigMap", name: name, namespace: namespace}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			createConfigMapWithLabels(t, name, namespace, nil)
+		},
+		CheckDestroy: testAccCheckConfigMapLabelsDestroy(name, namespace, []string{"keep", "test1"}, nil),
+		Steps: []resource.TestStep{
+			{
+				ExternalProviders: sdkv2ExternalProviders,
+				Config:            config,
+				Check:             target.record(),
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(labelsAddress, plancheck.ResourceActionUpdate),
+					},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(labelsAddress, tfjsonpath.New("labels"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"keep":  knownvalue.StringExact("1"),
+						"test1": knownvalue.Null(),
+					})),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					target.unchanged(),
+					testAccCheckConfigMapLabelAbsent(name, namespace, "test1"),
+				),
+			},
+			{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectEmptyPlan(),
+					},
+				},
+			},
+		},
+	})
+}
+
 // SDKv2 stored `labels = {}` as null; the framework keeps the configured {}, so the first
 // framework plan is a one-time in-place update. Update sends nothing for it.
 func TestAccKubernetesLabels_UpgradeFromSDKV2_emptyLabels(t *testing.T) {

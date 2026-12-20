@@ -229,6 +229,41 @@ func TestAccKubernetesLabels_namespace(t *testing.T) {
 	})
 }
 
+// TestAccKubernetesLabels_emptyNamespace covers an explicit `namespace = ""`, which SDKv2
+// accepted as the default namespace without a diff. Read must keep the configured "" rather
+// than normalising it to null, or every plan replaces the resource.
+func TestAccKubernetesLabels_emptyNamespace(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck: func() {
+			testAccPreCheck(t)
+			createConfigMapWithLabels(t, name, namespace, nil)
+		},
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckConfigMapLabelsDestroy(name, namespace, []string{"test1"}, nil),
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesLabelsConfig_namespace(name, "", "one"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(labelsAddress, tfjsonpath.New("metadata").AtSliceIndex(0).AtMapKey("namespace"), knownvalue.StringExact("")),
+				},
+				Check: testAccCheckConfigMapLabel(name, namespace, "test1", "one"),
+			},
+			{
+				Config: testAccKubernetesLabelsConfig_namespace(name, "", "uno"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(labelsAddress, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: testAccCheckConfigMapLabel(name, namespace, "test1", "uno"),
+			},
+		},
+	})
+}
+
 // TestAccKubernetesLabels_disappears covers the labelled object being deleted outside
 // Terraform. SDKv2 Read warns and keeps state rather than removing it, so the plan stays
 // empty instead of planning a create, and destroy still succeeds. A changed config then
@@ -387,21 +422,50 @@ func TestAccKubernetesLabels_ignoreLabels(t *testing.T) {
 	})
 }
 
-// Plan-time validation. The null-value check is new: SDKv2 silently dropped the entry.
-
+// As in SDKv2, a null element is accepted and never applied. The framework keeps it in state
+// as null so config and state agree and the next plan is empty. Changing it to a value
+// applies it; changing it back to null releases it, which removes it from the object.
 func TestAccKubernetesLabels_nullLabelValue(t *testing.T) {
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	namespace := "default"
+
 	resource.ParallelTest(t, resource.TestCase{
-		PreCheck:                 func() { testAccPreCheck(t) },
+		PreCheck: func() {
+			testAccPreCheck(t)
+			createConfigMapWithLabels(t, name, namespace, nil)
+		},
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckConfigMapLabelsDestroy(name, namespace, []string{"keep", "test1"}, nil),
 		Steps: []resource.TestStep{
 			{
-				Config:      testAccKubernetesLabelsConfig_nullValue(),
-				PlanOnly:    true,
-				ExpectError: regexp.MustCompile(`(?s)Null\s+Map\s+Value.*labels`),
+				Config: testAccKubernetesLabelsConfig_nullValue(name, "null"),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(labelsAddress, tfjsonpath.New("labels"), knownvalue.MapExact(map[string]knownvalue.Check{
+						"keep":  knownvalue.StringExact("1"),
+						"test1": knownvalue.Null(),
+					})),
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckConfigMapLabel(name, namespace, "keep", "1"),
+					testAccCheckConfigMapLabelAbsent(name, namespace, "test1"),
+				),
+			},
+			{
+				Config: testAccKubernetesLabelsConfig_nullValue(name, `"one"`),
+				Check:  testAccCheckConfigMapLabel(name, namespace, "test1", "one"),
+			},
+			{
+				Config: testAccKubernetesLabelsConfig_nullValue(name, "null"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckConfigMapLabel(name, namespace, "keep", "1"),
+					testAccCheckConfigMapLabelAbsent(name, namespace, "test1"),
+				),
 			},
 		},
 	})
 }
+
+// Plan-time validation.
 
 func TestAccKubernetesLabels_missingMetadata(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
@@ -611,18 +675,19 @@ resource "kubernetes_labels" "test" {
 `, name)
 }
 
-func testAccKubernetesLabelsConfig_nullValue() string {
-	return `resource "kubernetes_labels" "test" {
+func testAccKubernetesLabelsConfig_nullValue(name, value string) string {
+	return fmt.Sprintf(`resource "kubernetes_labels" "test" {
   api_version = "v1"
   kind        = "ConfigMap"
   metadata {
-    name = "does-not-matter"
+    name = %q
   }
   labels = {
-    "test1" = null
+    "keep"  = "1"
+    "test1" = %s
   }
 }
-`
+`, name, value)
 }
 
 func testAccKubernetesLabelsConfig_missingMetadata() string {

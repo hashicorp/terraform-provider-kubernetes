@@ -42,8 +42,6 @@ Optional:
 
 
 
-~> **Note:** `null` is not accepted as a value in `labels`. Earlier versions accepted it and silently dropped the entry. Remove the entry or provide a string value.
-
 ## Example Usage
 
 ```terraform

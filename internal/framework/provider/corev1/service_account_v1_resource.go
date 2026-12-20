@@ -11,14 +11,11 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework-timeouts/resource/timeouts"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
-	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
-	"github.com/hashicorp/terraform-provider-kubernetes/kubernetes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clientset "k8s.io/client-go/kubernetes"
 )
 
 var (
@@ -54,26 +51,7 @@ func (r *ServiceAccountV1) Configure(_ context.Context, req resource.ConfigureRe
 	if req.ProviderData == nil {
 		return
 	}
-	callback, ok := req.ProviderData.(func() any)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected provider data", fmt.Sprintf("Expected func() any, got %T. This is a bug in the provider.", req.ProviderData))
-		return
-	}
-	r.SDKv2Meta = callback
-}
-
-func serviceAccountClient(callback func() any) (*clientset.Clientset, kubernetes.MetadataFilters, diag.Diagnostics) {
-	clients, filters, diags := common.ResolveSDKv2Meta(callback)
-	if diags.HasError() {
-		return nil, nil, diags
-	}
-	conn, err := clients.MainClientset()
-	if err != nil {
-		diags.AddError("Kubernetes client error", err.Error())
-	} else if conn == nil {
-		diags.AddError("Kubernetes client error", "The main clientset is unavailable.")
-	}
-	return conn, filters, diags
+	r.SDKv2Meta = req.ProviderData.(func() any)
 }
 
 func (r *ServiceAccountV1) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
@@ -155,14 +133,18 @@ func (r *ServiceAccountV1) MoveState(ctx context.Context) []resource.StateMover 
 			resp.Diagnostics.AddError(summary, "Default service account state must not contain generate_name.")
 			return
 		}
+		// SDKv2 writes "" for an unset generate_name, where the framework needs null.
+		generateName := types.StringNull()
+		if m.GenerateName != "" {
+			generateName = types.StringValue(m.GenerateName)
+		}
 		metadata := common.NamespacedMetadataModel{
 			MetadataModel: common.MetadataModel{
 				MetadataBase: common.MetadataBase{
 					Name: types.StringValue(m.Name), Generation: types.Int64Value(m.Generation),
 					UID: types.StringValue(m.UID), ResourceVersion: types.StringValue(m.ResourceVersion),
 				},
-				// SDKv2 stores an unset prefix as "", which this schema keeps.
-				GenerateName: types.StringValue(m.GenerateName),
+				GenerateName: generateName,
 			},
 			Namespace: types.StringValue(m.Namespace),
 		}

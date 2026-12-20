@@ -7,15 +7,11 @@
 ```
 
 ```release-note:note
-`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Migrate to Plugin Framework. Existing versioned resources upgrade at the same address without a `moved` block or re-import. After upgrading, omitted or explicitly empty `labels` and `annotations` may show a one-time in-place update between `{}` and `null`; it does not modify or replace the ServiceAccount.
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Migrate to Plugin Framework. Existing versioned resources upgrade at the same address without a `moved` block or re-import. After upgrading, omitted or explicitly empty `labels` and `annotations` may show a one-time in-place update between `{}` and `null`; it does not modify or replace the ServiceAccount. Immediately after upgrading or moving, `terraform plan -refresh=false` may also show a one-time in-place update that normalizes an unset `generate_name` from `""` to null; this does not replace the ServiceAccount.
 ```
 
 ```release-note:note
 `resource/kubernetes_default_service_account_v1`: Import and `moved` blocks now reject identifiers that do not name the `default` ServiceAccount, instead of importing another account that the next plan would replace. Existing state that refers to another account still refreshes and plans as before.
-```
-
-```release-note:note
-`resource/kubernetes_service_account_v1`: Setting both `metadata.name` and `metadata.generate_name` now produces a warning, because Kubernetes ignores `generate_name` when `name` is set. The configuration is still accepted.
 ```
 
 ```release-note:note
@@ -24,4 +20,12 @@
 
 ```release-note:breaking-change
 `resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Validate that `metadata.labels` and `metadata.annotations` entries contain non-null strings. Previously accepted null entries are now rejected during planning; omit those entries or provide string values. Entire maps may still be omitted or set to `null`.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_service_account_v1`: Setting both `metadata.name` and `metadata.generate_name` is now rejected during plan, including `generate_name = ""`. Earlier versions allowed it, but the Kubernetes API ignores `generate_name` whenever `name` is set. To keep the existing ServiceAccount, remove `generate_name` if it is `""`; otherwise remove `name` and keep the original `generate_name`, because removing a non-empty `generate_name` replaces the ServiceAccount.
+```
+
+```release-note:bug
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: An unset `automountServiceAccountToken` on the ServiceAccount is now read as `true`, as Kubernetes treats it. Previously it was read as `false`, so importing an account created outside Terraform with `automount_service_account_token = false` planned no change while the token was still mounted. Such state now shows a one-time in-place update that writes `false`.
 ```

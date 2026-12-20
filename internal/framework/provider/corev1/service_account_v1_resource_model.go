@@ -151,13 +151,11 @@ func serviceAccountReferenceSet(ctx context.Context, names []string, prior types
 
 func serviceAccountFlatten(ctx context.Context, model *ServiceAccountV1Model, account *corev1.ServiceAccount, filters kubernetes.MetadataFilters) diag.Diagnostics {
 	metadata, diags := common.FlattenNamespacedMetadata(ctx, account.ObjectMeta, model.Metadata, filters.GetIgnoreAnnotations(), filters.GetIgnoreLabels())
-	if len(metadata) == 1 {
-		metadata[0].GenerateName = types.StringValue(account.GenerateName)
-	}
 	model.Metadata = metadata
 	model.ID = types.StringValue(kubernetes.BuildId(account.ObjectMeta))
-	// Unlike the schema's default, an omitted API field historically reads false.
-	model.AutomountServiceAccountToken = types.BoolValue(account.AutomountServiceAccountToken != nil && *account.AutomountServiceAccountToken)
+	// Kubernetes mounts the token when the field is unset, as on an account made by
+	// `kubectl create serviceaccount`.
+	model.AutomountServiceAccountToken = types.BoolValue(account.AutomountServiceAccountToken == nil || *account.AutomountServiceAccountToken)
 	var names []string
 	for _, reference := range account.Secrets {
 		if reference.Name != model.DefaultSecretName.ValueString() {

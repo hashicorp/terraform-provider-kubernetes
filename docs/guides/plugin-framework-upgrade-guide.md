@@ -216,11 +216,22 @@ Both resources retain block syntax and existing resource addresses. No `moved` b
 - **Ignored metadata:** As with SDKv2, adding the first managed label or annotation can replace the entire live map, removing existing keys, including those matched by `ignore_labels` or `ignore_annotations`. This can also happen when adopting a default ServiceAccount with labels or annotations configured. Check existing metadata before applying.
 - **Metadata after apply:** Right after create or update, `labels` and `annotations` that are not set in configuration are stored as `null` rather than the live values, for example when `kubernetes_default_service_account_v1` adopts an account that already has annotations. The next refresh records the live values, and plans are the same as before.
 - **Default ServiceAccount import:** Importing `kubernetes_default_service_account_v1`, or moving `kubernetes_default_service_account` to it, now fails unless the identifier names the `default` account, for example `my-namespace/default`. Previously, importing another account succeeded and the next plan replaced that account. Existing state that refers to another account still refreshes and plans as before.
-- **Name and generate_name:** Setting both `metadata.name` and `metadata.generate_name` on `kubernetes_service_account_v1` now produces a warning, because Kubernetes ignores `generate_name` when `name` is set. The configuration is still accepted, as before.
+- **Name and generate_name:** Setting both `metadata.name` and `metadata.generate_name` on `kubernetes_service_account_v1` is now rejected during planning, including `generate_name = ""`. See "Configurations with both name and generate_name" below.
+- **Plans without refresh:** Immediately after upgrading or moving, `terraform plan -refresh=false` shows a one-time in-place update for a ServiceAccount configured with `name`, because SDKv2 stored the unset `generate_name` as `""` and it is now `null`. A normal, refresh-enabled plan shows no change for it. Neither replaces the ServiceAccount, and applying it does not modify the Kubernetes object.
 - **Identity import without namespace:** Importing either resource by resource identity without `namespace` now uses the `default` namespace. Previously such an import failed.
 - **Legacy token Secrets:** Import does not require access to legacy token Secrets. If a referenced Secret cannot be read, import succeeds with a warning and an empty `default_secret_name`. Accounts without token Secrets import without a token-discovery warning.
+- **Unset automountServiceAccountToken:** A ServiceAccount without `automountServiceAccountToken`, such as one created with `kubectl create serviceaccount`, is now read as `automount_service_account_token = true`, as Kubernetes treats it. If you imported such an account with `automount_service_account_token = false`, the first plan after upgrading shows an in-place update that writes `false`; earlier versions never wrote it, and the token was still mounted.
 
 To move from the deprecated `kubernetes_service_account` or `kubernetes_default_service_account` resource types, follow the [ServiceAccount](../resources/service_account_v1.md) and [default ServiceAccount](../resources/default_service_account_v1.md) migration notes. Cross-type moves require Terraform 1.8 or later.
+
+### Configurations with both name and generate_name
+
+Setting both `metadata.name` and `metadata.generate_name` is now rejected during planning, including `generate_name = ""`. For an existing ServiceAccount previously managed with both arguments:
+
+- If `generate_name = ""`, remove `generate_name` and keep `name`.
+- If `generate_name` is non-empty, remove `name` and keep the original `generate_name`. The current ServiceAccount keeps its name; a future replacement can receive a new name generated from that prefix.
+
+Removing or changing a stored non-empty `generate_name` replaces the ServiceAccount. Review the plan before applying either correction.
 
 ## Resource: kubernetes_limit_range_v1
 

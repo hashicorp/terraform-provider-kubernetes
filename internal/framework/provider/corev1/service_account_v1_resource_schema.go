@@ -15,7 +15,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
-	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/common"
 )
 
@@ -28,12 +27,6 @@ func (r *ServiceAccountV1) Schema(ctx context.Context, _ resource.SchemaRequest,
 		name.Default = stringdefault.StaticString("default")
 		name.Validators = []validator.String{stringvalidator.OneOf("default")}
 		metadata.NestedObject.Attributes["name"] = name
-	} else {
-		generateName := metadata.NestedObject.Attributes["generate_name"].(schema.StringAttribute)
-		// SDKv2 exposes an omitted prefix as "", including in downstream outputs.
-		generateName.Computed = true
-		generateName.PlanModifiers = append([]planmodifier.String{serviceAccountGenerateNamePlanModifier{}}, generateName.PlanModifiers...)
-		metadata.NestedObject.Attributes["generate_name"] = generateName
 	}
 	resp.Schema = schema.Schema{
 		Description: "A service account provides an identity for processes that run in a Pod. More info: https://kubernetes.io/docs/reference/access-authn-authz/service-accounts-admin/.",
@@ -71,25 +64,5 @@ func serviceAccountReferenceBlock(description string) schema.SetNestedBlock {
 				Optional: true, Computed: true, Default: stringdefault.StaticString(""),
 			},
 		}},
-	}
-}
-
-type serviceAccountGenerateNamePlanModifier struct{}
-
-func (serviceAccountGenerateNamePlanModifier) Description(context.Context) string {
-	return "Preserves an unset name prefix while requiring replacement when a configured prefix is removed."
-}
-
-func (m serviceAccountGenerateNamePlanModifier) MarkdownDescription(ctx context.Context) string {
-	return m.Description(ctx)
-}
-
-func (serviceAccountGenerateNamePlanModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if !req.ConfigValue.IsNull() || req.Plan.Raw.IsNull() {
-		return
-	}
-	resp.PlanValue = types.StringValue("")
-	if !req.State.Raw.IsNull() && req.StateValue.IsNull() {
-		resp.PlanValue = req.StateValue
 	}
 }

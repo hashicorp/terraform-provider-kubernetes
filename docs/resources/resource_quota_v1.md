@@ -101,6 +101,18 @@ resource "kubernetes_resource_quota_v1" "example" {
 }
 ```
 
+## Behavior notes
+
+- **Quantities:** Kubernetes stores each value in `spec[0].hard` in a canonical form, for example `2048Mi` as `2Gi`. State keeps the spelling in your configuration. Changing a value to an equivalent spelling only updates Terraform state.
+- **Scopes:** `scopes` and `scope_selector.match_expression.scope_name` accept `BestEffort`, `NotBestEffort`, `Terminating`, `NotTerminating`, `PriorityClass`, `CrossNamespacePodAffinity` and `VolumeAttributesClass`. `VolumeAttributesClass` needs Kubernetes 1.33 or later. Changing `scopes` replaces the resource quota.
+- **Empty values:** An omitted `spec` block or map stays `null` in state, and an explicitly empty value such as `spec {}`, `hard = {}` or `labels = {}` is kept as configured.
+- **Null map entries:** Entries in `metadata[0].labels`, `metadata[0].annotations` and `spec[0].hard` must not be `null`. Omit the entry instead. Omitting the whole map or setting it to `null` is supported.
+- **Name and generated name:** Set either `metadata[0].name` or `metadata[0].generate_name`, not both.
+
+## Upgrading and migrating
+
+`kubernetes_resource_quota_v1` is implemented with the Terraform Plugin Framework. To upgrade from an earlier provider version, or to move from the deprecated `kubernetes_resource_quota` resource, see the [Plugin Framework upgrade guide](../guides/plugin-framework-upgrade-guide.md#resource-kubernetes_resource_quota_v1).
+
 ## Import
 
 Resource Quota can be imported using its namespace and name, e.g.
@@ -108,3 +120,7 @@ Resource Quota can be imported using its namespace and name, e.g.
 ```
 $ terraform import kubernetes_resource_quota_v1.example default/terraform-example
 ```
+
+With Terraform 1.12 or later, an `import` block can also use the resource's identity (`namespace`, `name`, `api_version` and `kind`) instead of an ID string. When `namespace` is omitted from the identity, the `default` namespace is used.
+
+After an import, a configuration with a `timeouts` block shows a one-time in-place update that only records the timeouts in Terraform state.

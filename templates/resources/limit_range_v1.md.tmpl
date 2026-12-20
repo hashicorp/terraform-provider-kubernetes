@@ -15,10 +15,49 @@ description: |-
 
 {{tffile "examples/resources/limit_range_v1/example_1.tf"}}
 
+## Metadata and upgrades
+
+Set either `name` or `generate_name` in `metadata`, not both. Label and annotation
+values must be non-null strings, and limit map values must be valid quantities; omit an
+entry to remove it.
+
+After upgrading from SDKv2, the first plan may show one-time in-place updates that change
+Terraform state only: `null` to `{}` for an explicitly empty map, `{}` to `null` for an
+omitted map that SDKv2 stored as empty, an empty `spec {}` block that is now kept in state
+(`length(spec)` is `1`), and quantities that keep the spelling you configure. None of these
+replaces the limit range.
+
+With Terraform 1.8 or later, migrate the deprecated resource name without recreating the
+limit range:
+
+```terraform
+moved {
+  from = kubernetes_limit_range.example
+  to   = kubernetes_limit_range_v1.example
+}
+```
+
+Change the corresponding resource declaration to `kubernetes_limit_range_v1` and retain its
+configuration.
+
 ## Import
 
 Limit Range can be imported using its namespace and name, e.g.
 
 ```
 $ terraform import kubernetes_limit_range_v1.example default/terraform-example
+```
+
+With Terraform 1.12 or later, it can also be imported by resource identity:
+
+```terraform
+import {
+  to = kubernetes_limit_range_v1.example
+  identity = {
+    api_version = "v1"
+    kind        = "LimitRange"
+    name        = "terraform-example"
+    namespace   = "default"
+  }
+}
 ```

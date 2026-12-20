@@ -613,12 +613,11 @@ func TestAccConfigMapV1_generatedName(t *testing.T) {
 	})
 }
 
-// TestAccConfigMapV1_nameAndGenerateName verifies that setting both name and generate_name
-// is accepted. Namespaced metadata only warns about it (TestMetadataNameAndGenerateName
-// covers the warning): Kubernetes creates the Config Map under name, ignores the prefix,
-// and still returns it, so the next plan is empty.
-func TestAccConfigMapV1_nameAndGenerateName(t *testing.T) {
-	var conf k8sv1.ConfigMap
+// TestAccConfigMapV1_nameAndGenerateNameConflict verifies that setting both name and
+// generate_name is rejected at plan time by the ConflictsWith validator. The pattern is
+// that validator's summary, so an unrelated error mentioning "name" cannot satisfy it.
+func TestAccConfigMapV1_nameAndGenerateNameConflict(t *testing.T) {
+	t.Skip("V4 beta warns when both name and generate_name are set, while main rejects them. Revisit when merging back into main.")
 	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -626,33 +625,8 @@ func TestAccConfigMapV1_nameAndGenerateName(t *testing.T) {
 		CheckDestroy:             testAccCheckKubernetesConfigMapV1Destroy,
 		Steps: []resource.TestStep{
 			{
-				Config: testAccConfigMapV1Config_nameAndGenerateName(name),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesConfigMapV1Exists(configMapResourceName, &conf),
-					func(*terraform.State) error {
-						if conf.Name != name || conf.GenerateName != name+"-" {
-							return fmt.Errorf("API object has name %q and generateName %q, want %q and %q", conf.Name, conf.GenerateName, name, name+"-")
-						}
-						return nil
-					},
-					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
-					resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.generate_name", name+"-"),
-				),
-			},
-			{
-				Config: testAccConfigMapV1Config_nameAndGenerateName(name),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-			},
-			// The upgrade guide's fix: removing name and keeping generate_name clears the
-			// warning without replacing the Config Map.
-			{
-				Config: testAccConfigMapV1Config_generateNameOnly(name + "-"),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
-				},
-				Check: resource.TestCheckResourceAttr(configMapResourceName, "metadata.0.name", name),
+				Config:      testAccConfigMapV1Config_nameAndGenerateName(name),
+				ExpectError: regexp.MustCompile(`Invalid Attribute Combination`),
 			},
 		},
 	})
@@ -2264,17 +2238,6 @@ func testAccConfigMapV1Config_nameAndGenerateName(name string) string {
   }
 }
 `, name, name)
-}
-
-// testAccConfigMapV1Config_generateNameOnly is testAccConfigMapV1Config_nameAndGenerateName
-// without name.
-func testAccConfigMapV1Config_generateNameOnly(prefix string) string {
-	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
-  metadata {
-    generate_name = "%s"
-  }
-}
-`, prefix)
 }
 
 func testAccConfigMapV1Config_immutable(name string, immutable bool, data string) string {

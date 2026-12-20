@@ -13,7 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
-	"k8s.io/apimachinery/pkg/api/resource"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	apiValidation "k8s.io/apimachinery/pkg/api/validation"
 	utilValidation "k8s.io/apimachinery/pkg/util/validation"
@@ -284,9 +284,9 @@ func (v quantityMapValidator) ValidateMap(ctx context.Context, req validator.Map
 			resp.Diagnostics.Append(diags...)
 			continue
 		}
-		if _, err := resource.ParseQuantity(sv.ValueString()); err != nil {
+		if _, err := k8sresource.ParseQuantity(sv.ValueString()); err != nil {
 			resp.Diagnostics.Append(validatordiag.InvalidAttributeValueDiagnostic(
-				req.Path.AtMapKey(k), err.Error(), fmt.Sprintf("%q", sv.ValueString())))
+				req.Path.AtMapKey(k), "must be a Kubernetes quantity: "+err.Error(), fmt.Sprintf("%q", sv.ValueString())))
 		}
 	}
 }

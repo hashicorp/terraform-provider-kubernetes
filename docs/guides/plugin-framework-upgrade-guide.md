@@ -47,6 +47,7 @@ The version below is the first release containing each migration.
 | Resource | `kubernetes_resource_quota_v1` | v3.7.0 | [ResourceQuota resource](#resource-kubernetes_resource_quota_v1) |
 | Resource | `kubernetes_secret_v1_data` | v3.7.0 | [Secret data resource](#resource-kubernetes_secret_v1_data) |
 | Resource | `kubernetes_config_map_v1_data` | v3.7.0 | [ConfigMap data resource](#resource-kubernetes_config_map_v1_data) |
+| Resource | `kubernetes_certificate_signing_request_v1` | v3.7.0 | [CertificateSigningRequest resource](#resource-kubernetes_certificate_signing_request_v1) |
 | Data source | `kubernetes_namespace_v1` | v3.3.0 | [Namespace data source](#data-source-kubernetes_namespace_v1) |
 | Data source | `kubernetes_all_namespaces` | v3.3.0 | [All namespaces data source](#data-source-kubernetes_all_namespaces) |
 
@@ -329,6 +330,21 @@ Any one-time updates shown after upgrading apply to Terraform state only; they d
 - **Null data entries:** Entries such as `key = null` are still left out of the ConfigMap, but Terraform now keeps them in state. The first plan after upgrading shows a one-time state-only update (`+ "key" = null`). Expressions that read `data` now see the key: `lookup` returns `null` instead of the fallback, and `keys()`, `length()` and `for` expressions include it.
 - **Failed updates:** If an update fails, for example because another field manager owns a key, Terraform keeps the previous state instead of saving the planned values. The next plan shows the change again.
 - **Destroy errors:** If Terraform cannot read the ConfigMap during destroy, for example because of a permission error or timeout, destroy now fails and the resource stays in state for retry. Earlier versions could drop the resource from state without releasing its keys. An already deleted ConfigMap is not an error.
+
+## Resource: kubernetes_certificate_signing_request_v1
+
+This is a logical resource: the CertificateSigningRequest is deleted from Kubernetes once the certificate is issued, and only Terraform state holds the result. The one-time updates below change only Terraform state. They do not replace the resource or issue a new certificate, and the next plan is empty.
+
+- **Existing state:** Upgrading does not require re-importing, re-issuing certificates, or editing state. The stored `certificate` and `id` are kept.
+- **Timeouts:** Adding, changing or removing `timeouts.create` now plans an in-place update that stores the configured value. SDKv2 planned no change and kept the previous value. State written by an earlier version whose stored `timeouts.create` no longer matches the configuration shows this as a one-time in-place update after upgrading.
+- **Empty metadata maps:** An explicit `labels = {}` or `annotations = {}` can require a one-time in-place update that stores the configured `{}`. Omitted maps can similarly normalize from `{}` to `null`. These updates change only state.
+- **Legacy zero values:** The first plan after upgrading can show a one-time in-place update from SDKv2's `""` for an omitted `metadata.generate_name` to `null`, or from its `0` for an omitted `spec.expiration_seconds` to `null`. State from before v2.32.0 lacks `expiration_seconds`, so that older shape can plan without this normalization. These transitions never replace the resource or issue a new certificate.
+- **Computed metadata:** During these updates, `metadata[0].generation` and `metadata[0].resource_version` can be `(known after apply)`. They keep their stored values.
+- **Labels and annotations changes:** Changing the keys or values of `metadata.labels` or `metadata.annotations` now replaces the resource and issues a new certificate. Earlier versions planned an in-place update that always failed with `doesn't support update`. Other metadata and spec changes replace the resource, as before.
+- **Expiration seconds:** `spec.expiration_seconds` must be between 600 (the Kubernetes minimum) and 2147483647. Earlier versions accepted smaller or larger values, kept them in state and never sent them, so the certificate got the signer's default lifetime. Remove the attribute or set at least 600; the change replaces the resource and issues a certificate with the requested lifetime.
+- **Null map entries:** `metadata.labels` and `metadata.annotations` entries must contain non-null strings. Remove entries such as `app = null` or provide string values. Omitting the whole map or setting it to `null` remains supported.
+- **Import:** Unchanged from SDKv2. Import IDs are the CertificateSigningRequest name, and import recovers only `id` because the CertificateSigningRequest no longer exists, so the next plan replaces the resource.
+- **Deprecated alias:** `kubernetes_certificate_signing_request` remains on SDKv2 because it uses the removed `certificates/v1beta1` API and has an incompatible schema. It cannot be moved to `_v1` with a `moved` block. To switch, remove the `kubernetes_certificate_signing_request` block and add a `kubernetes_certificate_signing_request_v1` block with `spec.signer_name` set; the next apply issues a new certificate.
 
 ## Data source: kubernetes_namespace_v1
 

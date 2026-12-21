@@ -1,0 +1,7 @@
+```release-note:bug
+manifest: Fix a panic and a plan error for "open" (schemaless) attributes whose sub-keys hold differently-shaped values, such as Karpenter v1.15's `EC2NodeClass` `spec.kubelet`. Such attributes now convert to an object instead of failing with "maps must only contain one type of element", including when the open attribute is nested inside another map.
+```
+
+```release-note:bug
+manifest: Fix "Provider produced inconsistent result after apply" for "open" (schemaless) attributes populated with `tomap()` or `tolist()` values. Plan now normalizes values at these positions to the same object/tuple representation the API response decodes to, so the resource is no longer replaced on every apply.
+```

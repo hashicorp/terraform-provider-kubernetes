@@ -462,7 +462,7 @@ func getManagedAnnotations(managedFields []metav1.ManagedFieldsEntry, manager st
 			continue
 		}
 		var mm map[string]any
-		err := json.Unmarshal(m.FieldsV1.Raw, &mm)
+		err := json.Unmarshal(m.FieldsV1.GetRawBytes(), &mm)
 		if err != nil {
 			return nil, err
 		}
@@ -485,7 +485,7 @@ func getTemplateManagedAnnotations(managedFields []metav1.ManagedFieldsEntry, ma
 			continue
 		}
 		var mm map[string]any
-		err := json.Unmarshal(m.FieldsV1.Raw, &mm)
+		err := json.Unmarshal(m.FieldsV1.GetRawBytes(), &mm)
 		if err != nil {
 			return nil, err
 		}

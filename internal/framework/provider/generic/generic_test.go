@@ -410,7 +410,7 @@ func testAccCheckConfigMapFieldManagerOwnsLabel(name, namespace, manager, key st
 				continue
 			}
 			var fields map[string]any
-			if err := json.Unmarshal(mf.FieldsV1.Raw, &fields); err != nil {
+			if err := json.Unmarshal(mf.FieldsV1.GetRawBytes(), &fields); err != nil {
 				return err
 			}
 			md, _ := fields["f:metadata"].(map[string]any)

@@ -1,3 +1,0 @@
-```release-note:note
-`resource/kubernetes_labels`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. After upgrading, `labels = {}` may show a one-time in-place update from `null` to `{}`, a `null` value in `labels` a one-time in-place update that keeps it as `null`, and an explicit `metadata.namespace = ""` a one-time in-place update from `null` to `""`. An unset `metadata.namespace` is normalized from `""` to `null`, which a first plan with `-refresh=false` may show as an update. None of these changes replaces the resource or writes to the labelled object.
-```

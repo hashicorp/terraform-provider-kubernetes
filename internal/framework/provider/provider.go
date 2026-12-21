@@ -24,6 +24,7 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
 	pfunctions "github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/functions"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/gatewaynetworkingv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/generic"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/manifestv2"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/networkingv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/policyv1"
@@ -233,6 +234,10 @@ func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Re
 		networkingv1.NewNetworkPolicyV1,
 		policyv1.NewPodDisruptionBudgetV1,
 		rbacv1.NewClusterRoleBindingV1,
+		corev1.NewNodeTaint,
+		generic.NewAnnotations,
+		generic.NewLabels,
+		generic.NewEnv,
 		rbacv1.NewRoleBindingV1,
 		storagev1.NewStorageClassV1,
 		rbacv1.NewRoleV1,

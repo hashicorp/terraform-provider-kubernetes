@@ -1,0 +1,19 @@
+```release-note:note
+`resource/kubernetes_annotations`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. The first plan after upgrading may show one-time in-place updates that only rewrite Terraform state; none of them replaces the resource or writes to the annotated object. An unset `annotations` or `template_annotations` map, which earlier versions stored as `{}` after any refresh, changes from `{}` to `null`. A map configured as `{}`, which earlier versions could store as `null`, changes from `null` to `{}`. An unset `metadata.namespace`, which earlier versions stored as `""`, changes to `null`: during refresh, or as an in-place update when planning with `-refresh=false`. A `metadata.namespace` configured as `""` stays `""`, and may show a one-time in-place update on the first refreshing plan. Expressions and outputs that read these attributes see `null` instead of `{}` or `""` after the upgrade.
+```
+
+```release-note:note
+`resource/kubernetes_env`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import.
+```
+
+```release-note:bug
+`resource/kubernetes_env`: `value_from.field_ref` and `value_from.resource_field_ref` now work. Earlier versions did not send `field_path`, `resource` or `divisor` to the API, so every apply that used them failed.
+```
+
+```release-note:note
+`resource/kubernetes_labels`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. After upgrading, `labels = {}` may show a one-time in-place update from `null` to `{}`, a `null` value in `labels` a one-time in-place update that keeps it as `null`, and an explicit `metadata.namespace = ""` a one-time in-place update from `null` to `""`. An unset `metadata.namespace` is normalized from `""` to `null`, which a first plan with `-refresh=false` may show as an update. None of these changes replaces the resource or writes to the labelled object.
+```
+
+```release-note:note
+`resource/kubernetes_node_taint`: Migrated from SDKv2 to the Plugin Framework, keeping the existing configuration syntax and supporting existing state without re-import. Upgrading plans no changes, including with `-refresh=false`. Duplicate taint keys are now rejected when the configuration is validated, so `terraform validate` reports them, rather than only at plan time.
+```

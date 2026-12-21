@@ -16,13 +16,13 @@ This resource allows Terraform to manage the annotations for a resource that alr
 
 - `api_version` (String) The apiVersion of the resource to annotate.
 - `kind` (String) The kind of the resource to annotate.
-- `metadata` (Block List, Min: 1, Max: 1) (see [below for nested schema](#nestedblock--metadata))
 
 ### Optional
 
 - `annotations` (Map of String) A map of annotations to apply to the resource.
 - `field_manager` (String) Set the name of the field manager for the specified labels.
 - `force` (Boolean) Force overwriting annotations that were created or edited outside of Terraform.
+- `metadata` (Block List) (Required) Exactly one `metadata` block must be present. (see [below for nested schema](#nestedblock--metadata))
 - `template_annotations` (Map of String) A map of annotations to apply to the resource template.
 
 ### Read-Only

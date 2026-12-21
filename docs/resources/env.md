@@ -15,16 +15,16 @@ This resource provides a way to manage environment variables in resources that w
 ### Required
 
 - `api_version` (String) Resource API version
-- `env` (Block List, Min: 1) List of custom values used to represent environment variables (see [below for nested schema](#nestedblock--env))
 - `kind` (String) Resource Kind
-- `metadata` (Block List, Min: 1, Max: 1) (see [below for nested schema](#nestedblock--metadata))
 
 ### Optional
 
 - `container` (String) Name of the container for which we are updating the environment variables.
+- `env` (Block List) List of custom values used to represent environment variables. At least one env block is required. (see [below for nested schema](#nestedblock--env))
 - `field_manager` (String) Set the name of the field manager for the specified environment variables.
 - `force` (Boolean) Force overwriting environments that were created or edited outside of Terraform.
 - `init_container` (String) Name of the initContainer for which we are updating the environment variables.
+- `metadata` (Block List) Exactly one metadata block is required. (see [below for nested schema](#nestedblock--metadata))
 
 ### Read-Only
 
@@ -40,17 +40,17 @@ Required:
 Optional:
 
 - `value` (String) Variable references $(VAR_NAME) are expanded using the previous defined environment variables in the container and any service environment variables. If a variable cannot be resolved, the reference in the input string will be unchanged. The $(VAR_NAME) syntax can be escaped with a double $$, ie: $$(VAR_NAME). Escaped references will never be expanded, regardless of whether the variable exists or not. Defaults to "".
-- `value_from` (Block List, Max: 1) Source for the environment variable's value (see [below for nested schema](#nestedblock--env--value_from))
+- `value_from` (Block List) Source for the environment variable's value (see [below for nested schema](#nestedblock--env--value_from))
 
 <a id="nestedblock--env--value_from"></a>
 ### Nested Schema for `env.value_from`
 
 Optional:
 
-- `config_map_key_ref` (Block List, Max: 1) Selects a key of a ConfigMap. (see [below for nested schema](#nestedblock--env--value_from--config_map_key_ref))
-- `field_ref` (Block List, Max: 1) Selects a field of the pod: supports metadata.name, metadata.namespace, metadata.labels, metadata.annotations, spec.nodeName, spec.serviceAccountName, status.podIP. (see [below for nested schema](#nestedblock--env--value_from--field_ref))
-- `resource_field_ref` (Block List, Max: 1) Selects a resource of the container: only resources limits and requests (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported. (see [below for nested schema](#nestedblock--env--value_from--resource_field_ref))
-- `secret_key_ref` (Block List, Max: 1) Selects a key of a secret in the pod's namespace. (see [below for nested schema](#nestedblock--env--value_from--secret_key_ref))
+- `config_map_key_ref` (Block List) Selects a key of a ConfigMap. (see [below for nested schema](#nestedblock--env--value_from--config_map_key_ref))
+- `field_ref` (Block List) Selects a field of the pod: supports metadata.name, metadata.namespace, metadata.labels, metadata.annotations, spec.nodeName, spec.serviceAccountName, status.podIP. (see [below for nested schema](#nestedblock--env--value_from--field_ref))
+- `resource_field_ref` (Block List) Selects a resource of the container: only resources limits and requests (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported. (see [below for nested schema](#nestedblock--env--value_from--resource_field_ref))
+- `secret_key_ref` (Block List) Selects a key of a secret in the pod's namespace. (see [below for nested schema](#nestedblock--env--value_from--secret_key_ref))
 
 <a id="nestedblock--env--value_from--config_map_key_ref"></a>
 ### Nested Schema for `env.value_from.config_map_key_ref`

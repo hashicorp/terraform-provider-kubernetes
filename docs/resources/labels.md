@@ -17,12 +17,12 @@ This resource allows Terraform to manage the labels for a resource that already 
 - `api_version` (String) The apiVersion of the resource to label.
 - `kind` (String) The kind of the resource to label.
 - `labels` (Map of String) A map of labels to apply to the resource.
-- `metadata` (Block List, Min: 1, Max: 1) (see [below for nested schema](#nestedblock--metadata))
 
 ### Optional
 
 - `field_manager` (String) Set the name of the field manager for the specified labels.
 - `force` (Boolean) Force overwriting labels that were created or edited outside of Terraform.
+- `metadata` (Block List) Exactly one metadata block is required. (see [below for nested schema](#nestedblock--metadata))
 
 ### Read-Only
 

@@ -1141,7 +1141,7 @@ func TestAccKubernetesPodV1_config_with_automount_service_account_token(t *testi
 			{
 				Config: testAccKubernetesPodV1ConfigWithAutomountServiceAccountToken(saName, podName, imageName),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					testAccCheckKubernetesServiceAccountV1Exists("kubernetes_service_account_v1.test", &confSA),
+					testAccCheckKubernetesServiceAccountV1Exists("kubernetes_service_account.test", &confSA),
 					testAccCheckKubernetesPodV1Exists(resourceName, &confPod),
 					resource.TestCheckResourceAttr(resourceName, "spec.0.automount_service_account_token", "true"),
 				),
@@ -1837,7 +1837,7 @@ resource "kubernetes_secret_v1" "test_from" {
   }
 }
 
-resource "kubernetes_config_map_v1" "test" {
+resource "kubernetes_config_map" "test" {
   metadata {
     name = "%s"
   }
@@ -1847,7 +1847,7 @@ resource "kubernetes_config_map_v1" "test" {
   }
 }
 
-resource "kubernetes_config_map_v1" "test_from" {
+resource "kubernetes_config_map" "test_from" {
   metadata {
     name = "%s-from"
   }
@@ -1888,7 +1888,7 @@ resource "kubernetes_pod_v1" "test" {
         name = "EXPORTED_VARIABLE_FROM_CONFIG_MAP"
         value_from {
           config_map_key_ref {
-            name     = "${kubernetes_config_map_v1.test.metadata.0.name}"
+            name     = "${kubernetes_config_map.test.metadata.0.name}"
             key      = "one"
             optional = true
           }
@@ -1897,7 +1897,7 @@ resource "kubernetes_pod_v1" "test" {
 
       env_from {
         config_map_ref {
-          name     = "${kubernetes_config_map_v1.test_from.metadata.0.name}"
+          name     = "${kubernetes_config_map.test_from.metadata.0.name}"
           optional = true
         }
         prefix = "FROM_CM_"
@@ -2415,7 +2415,7 @@ resource "kubernetes_pod_v1" "test" {
 }
 
 func testAccKubernetesPodV1ConfigWithConfigMapVolume(secretName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_config_map" "test" {
   metadata {
     name = "%s"
   }
@@ -2471,7 +2471,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "cfg"
 
       config_map {
-        name         = "${kubernetes_config_map_v1.test.metadata.0.name}"
+        name         = "${kubernetes_config_map.test.metadata.0.name}"
         default_mode = "0777"
       }
     }
@@ -2480,7 +2480,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "cfg-item"
 
       config_map {
-        name = "${kubernetes_config_map_v1.test.metadata.0.name}"
+        name = "${kubernetes_config_map.test.metadata.0.name}"
 
         items {
           key  = "one"
@@ -2493,7 +2493,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "cfg-item-with-mode"
 
       config_map {
-        name = "${kubernetes_config_map_v1.test.metadata.0.name}"
+        name = "${kubernetes_config_map.test.metadata.0.name}"
 
         items {
           key  = "one"
@@ -2507,7 +2507,7 @@ resource "kubernetes_pod_v1" "test" {
       name = "cfg-binary"
 
       config_map {
-        name = "${kubernetes_config_map_v1.test.metadata.0.name}"
+        name = "${kubernetes_config_map.test.metadata.0.name}"
 
         items {
           key  = "raw"
@@ -2570,7 +2570,7 @@ resource "kubernetes_pod_v1" "test" {
 }
 
 func testAccKubernetesPodV1ProjectedVolume(cfgMapName, cfgMap2Name, secretName, podName, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_config_map_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_config_map" "test" {
   metadata {
     name = "%s"
   }
@@ -2584,7 +2584,7 @@ func testAccKubernetesPodV1ProjectedVolume(cfgMapName, cfgMap2Name, secretName, 
   }
 }
 
-resource "kubernetes_config_map_v1" "test2" {
+resource "kubernetes_config_map" "test2" {
   metadata {
     name = "%s"
   }
@@ -2647,7 +2647,7 @@ resource "kubernetes_pod_v1" "test" {
         default_mode = "0777"
         sources {
           config_map {
-            name = "${kubernetes_config_map_v1.test.metadata.0.name}"
+            name = "${kubernetes_config_map.test.metadata.0.name}"
             items {
               key  = "raw"
               path = "raw.txt"
@@ -2656,7 +2656,7 @@ resource "kubernetes_pod_v1" "test" {
         }
         sources {
           config_map {
-            name = "${kubernetes_config_map_v1.test2.metadata.0.name}"
+            name = "${kubernetes_config_map.test2.metadata.0.name}"
             items {
               key  = "raw"
               path = "raw-again.txt"
@@ -2941,7 +2941,7 @@ func testAccKubernetesPodV1ConfigEnvUpdate(podName, imageName, val string) strin
 }
 
 func testAccKubernetesPodV1ConfigWithAutomountServiceAccountToken(saName string, podName string, imageName string) string {
-	return fmt.Sprintf(`resource "kubernetes_service_account_v1" "test" {
+	return fmt.Sprintf(`resource "kubernetes_service_account" "test" {
   metadata {
     name = "%s"
   }
@@ -2957,7 +2957,7 @@ resource "kubernetes_pod_v1" "test" {
   }
 
   spec {
-    service_account_name            = kubernetes_service_account_v1.test.metadata.0.name
+    service_account_name            = kubernetes_service_account.test.metadata.0.name
     automount_service_account_token = true
 
     container {
@@ -3104,7 +3104,7 @@ resource "kubernetes_secret_v1" "test_from" {
   }
 }
 
-resource "kubernetes_config_map_v1" "test" {
+resource "kubernetes_config_map" "test" {
   metadata {
     name = "%s"
   }
@@ -3114,7 +3114,7 @@ resource "kubernetes_config_map_v1" "test" {
   }
 }
 
-resource "kubernetes_config_map_v1" "test_from" {
+resource "kubernetes_config_map" "test_from" {
   metadata {
     name = "%s-from"
   }
@@ -3159,7 +3159,7 @@ resource "kubernetes_pod_v1" "test" {
         name = "EXPORTED_VARIABLE_FROM_CONFIG_MAP"
         value_from {
           config_map_key_ref {
-            name     = "${kubernetes_config_map_v1.test.metadata.0.name}"
+            name     = "${kubernetes_config_map.test.metadata.0.name}"
             key      = "one"
             optional = true
           }
@@ -3168,7 +3168,7 @@ resource "kubernetes_pod_v1" "test" {
 
       env_from {
         config_map_ref {
-          name     = "${kubernetes_config_map_v1.test_from.metadata.0.name}"
+          name     = "${kubernetes_config_map.test_from.metadata.0.name}"
           optional = true
         }
         prefix = "FROM_CM_"
@@ -3251,7 +3251,7 @@ func testAccKubernetesPodV1ConfigWithVolume(name, imageName, serviceAccount stri
   storage_provisioner = "k8s.io/minikube-hostpath"
 }
 
-resource "kubernetes_service_account_v1" "test" {
+resource "kubernetes_service_account" "test" {
   metadata {
     name = "test"
   }
@@ -3409,14 +3409,18 @@ variable "scheduler_cluster_version" {
   default = ""
 }
 
-resource "kubernetes_service_account_v1" "scheduler" {
+resource "kubernetes_service_account" "scheduler" {
   metadata {
     name      = var.scheduler_name
     namespace = var.namespace
   }
 }
 
-resource "kubernetes_cluster_role_binding_v1" "kube_scheduler" {
+# kubernetes_cluster_role_binding (non-versioned alias) is used here intentionally.
+# kubernetes_cluster_role_binding_v1 is served by the Framework provider and is not
+# reachable from SDKv2-only test factories due to the import cycle between the
+# kubernetes/ package and internal/mux.
+resource "kubernetes_cluster_role_binding" "kube_scheduler" {
   metadata {
     name = "${var.scheduler_name}-as-kube-scheduler"
   }
@@ -3432,7 +3436,7 @@ resource "kubernetes_cluster_role_binding_v1" "kube_scheduler" {
   }
 }
 
-resource "kubernetes_cluster_role_binding_v1" "volume_scheduler" {
+resource "kubernetes_cluster_role_binding" "volume_scheduler" {
   metadata {
     name = "${var.scheduler_name}-as-volume-scheduler"
   }
@@ -3448,7 +3452,7 @@ resource "kubernetes_cluster_role_binding_v1" "volume_scheduler" {
   }
 }
 
-resource "kubernetes_role_binding_v1" "authentication_reader" {
+resource "kubernetes_role_binding" "authentication_reader" {
   metadata {
     name      = "${var.scheduler_name}-extension-apiserver-authentication-reader"
     namespace = var.namespace
@@ -3465,7 +3469,7 @@ resource "kubernetes_role_binding_v1" "authentication_reader" {
   }
 }
 
-resource "kubernetes_config_map_v1" "scheduler_config" {
+resource "kubernetes_config_map" "scheduler_config" {
   metadata {
     name      = "${var.scheduler_name}-config"
     namespace = var.namespace
@@ -3495,7 +3499,7 @@ resource "kubernetes_pod_v1" "scheduler" {
   }
 
   spec {
-    service_account_name = kubernetes_service_account_v1.scheduler.metadata.0.name
+    service_account_name = kubernetes_service_account.scheduler.metadata.0.name
     container {
       name = var.scheduler_name
       command = [
@@ -3527,7 +3531,7 @@ resource "kubernetes_pod_v1" "scheduler" {
     volume {
       name = "config-volume"
       config_map {
-        name = kubernetes_config_map_v1.scheduler_config.metadata.0.name
+        name = kubernetes_config_map.scheduler_config.metadata.0.name
       }
     }
   }

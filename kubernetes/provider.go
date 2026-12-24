@@ -254,15 +254,10 @@ func Provider() *schema.Provider {
 			"kubernetes_service":                    resourceKubernetesServiceV1("Deprecated; use kubernetes_service_v1."),
 			"kubernetes_service_v1":                 resourceKubernetesServiceV1(""),
 			"kubernetes_service_account":            resourceKubernetesServiceAccountV1("Deprecated; use kubernetes_service_account_v1."),
-			"kubernetes_service_account_v1":         resourceKubernetesServiceAccountV1(""),
 			"kubernetes_default_service_account":    resourceKubernetesDefaultServiceAccountV1("Deprecated; use kubernetes_default_service_account_v1."),
-			"kubernetes_default_service_account_v1": resourceKubernetesDefaultServiceAccountV1(""),
 			"kubernetes_config_map":                 resourceKubernetesConfigMapV1("Deprecated; use kubernetes_config_map_v1."),
-			"kubernetes_config_map_v1":              resourceKubernetesConfigMapV1(""),
-			"kubernetes_config_map_v1_data":         resourceKubernetesConfigMapV1Data(),
 			"kubernetes_secret":                     resourceKubernetesSecretV1("Deprecated; use kubernetes_secret_v1."),
 			"kubernetes_secret_v1":                  resourceKubernetesSecretV1(""),
-			"kubernetes_secret_v1_data":             resourceKubernetesSecretV1Data(),
 			"kubernetes_pod":                        resourceKubernetesPodV1("Deprecated; use kubernetes_pod_v1."),
 			"kubernetes_pod_v1":                     resourceKubernetesPodV1(""),
 			"kubernetes_endpoints":                  resourceKubernetesEndpointsV1("Deprecated; use kubernetes_endpoints_v1."),
@@ -270,7 +265,6 @@ func Provider() *schema.Provider {
 			"kubernetes_endpoint_slice_v1":          resourceKubernetesEndpointSliceV1(),
 			"kubernetes_env":                        resourceKubernetesEnv(),
 			"kubernetes_limit_range":                resourceKubernetesLimitRangeV1("Deprecated; use kubernetes_limit_range_v1."),
-			"kubernetes_limit_range_v1":             resourceKubernetesLimitRangeV1(""),
 			"kubernetes_node_taint":                 resourceKubernetesNodeTaint(),
 			"kubernetes_persistent_volume":          resourceKubernetesPersistentVolumeV1("Deprecated; use kubernetes_persistent_volume_v1."),
 			"kubernetes_persistent_volume_v1":       resourceKubernetesPersistentVolumeV1(""),
@@ -278,8 +272,8 @@ func Provider() *schema.Provider {
 			"kubernetes_persistent_volume_claim_v1": resourceKubernetesPersistentVolumeClaimV1(""),
 			"kubernetes_replication_controller":     resourceKubernetesReplicationControllerV1("Deprecated; use kubernetes_replication_controller_v1."),
 			"kubernetes_replication_controller_v1":  resourceKubernetesReplicationControllerV1(""),
-			"kubernetes_resource_quota":             resourceKubernetesResourceQuotaV1("Deprecated; use kubernetes_resource_quota_v1."),
-			"kubernetes_resource_quota_v1":          resourceKubernetesResourceQuotaV1(""),
+			// kubernetes_resource_quota_v1 has migrated to the Plugin Framework provider (internal/framework/provider/corev1).
+			"kubernetes_resource_quota": resourceKubernetesResourceQuotaV1("Deprecated; use kubernetes_resource_quota_v1."),
 
 			// api registration
 			"kubernetes_api_service":    resourceKubernetesAPIServiceV1("Deprecated; use kubernetes_api_service_v1."),
@@ -310,14 +304,12 @@ func Provider() *schema.Provider {
 			"kubernetes_certificate_signing_request_v1": resourceKubernetesCertificateSigningRequestV1(),
 
 			// rbac
-			"kubernetes_role":                    resourceKubernetesRoleV1("Deprecated; use kubernetes_role_v1."),
-			"kubernetes_role_v1":                 resourceKubernetesRoleV1(""),
-			"kubernetes_role_binding":            resourceKubernetesRoleBindingV1("Deprecated; use kubernetes_role_binding_v1."),
-			"kubernetes_role_binding_v1":         resourceKubernetesRoleBindingV1(""),
-			"kubernetes_cluster_role":            resourceKubernetesClusterRoleV1("Deprecated; use kubernetes_cluster_role_v1."),
-			"kubernetes_cluster_role_v1":         resourceKubernetesClusterRoleV1(""),
-			"kubernetes_cluster_role_binding":    resourceKubernetesClusterRoleBindingV1("Deprecated; use kubernetes_cluster_role_binding_v1."),
-			"kubernetes_cluster_role_binding_v1": resourceKubernetesClusterRoleBindingV1(""),
+			// kubernetes_role_v1, kubernetes_role_binding_v1 and kubernetes_cluster_role_binding_v1 have migrated to the Plugin Framework provider (internal/framework/provider/rbacv1).
+			"kubernetes_role":                 resourceKubernetesRoleV1("Deprecated; use kubernetes_role_v1."),
+			"kubernetes_role_binding":         resourceKubernetesRoleBindingV1("Deprecated; use kubernetes_role_binding_v1."),
+			"kubernetes_cluster_role":         resourceKubernetesClusterRoleV1("Deprecated; use kubernetes_cluster_role_v1."),
+			"kubernetes_cluster_role_v1":      resourceKubernetesClusterRoleV1(""),
+			"kubernetes_cluster_role_binding": resourceKubernetesClusterRoleBindingV1("Deprecated; use kubernetes_cluster_role_binding_v1."),
 
 			// networking
 			"kubernetes_ingress":           resourceKubernetesIngressV1Beta1("Deprecated; use kubernetes_ingress_v1."),
@@ -331,9 +323,8 @@ func Provider() *schema.Provider {
 			"kubernetes_pod_disruption_budget":    resourceKubernetesPodDisruptionBudget(),
 			"kubernetes_pod_disruption_budget_v1": resourceKubernetesPodDisruptionBudgetV1(),
 
-			// scheduling
-			"kubernetes_priority_class":    resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
-			"kubernetes_priority_class_v1": resourceKubernetesPriorityClassV1(""),
+			// scheduling (priority_class_v1 is now handled by the Plugin Framework resource)
+			"kubernetes_priority_class": resourceKubernetesPriorityClassV1("Deprecated; use kubernetes_priority_class_v1."),
 
 			// admission control
 			"kubernetes_validating_webhook_configuration":    resourceKubernetesValidatingWebhookConfigurationV1Beta1("Deprecated; use kubernetes_validating_webhook_configuration_v1."),

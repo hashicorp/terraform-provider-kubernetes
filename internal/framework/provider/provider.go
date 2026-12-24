@@ -18,6 +18,8 @@ import (
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/certificatesv1"
 	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/corev1"
 	pfunctions "github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/functions"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/rbacv1"
+	"github.com/hashicorp/terraform-provider-kubernetes/internal/framework/provider/schedulingv1"
 )
 
 // Ensure KubernetesProvider satisfies various provider interfaces.
@@ -196,7 +198,18 @@ func (p *KubernetesProvider) Schema(ctx context.Context, req provider.SchemaRequ
 func (p *KubernetesProvider) Resources(ctx context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		admissionregistrationv1.NewValidatingAdmissionPolicy,
+		corev1.NewLimitRangeV1,
+		rbacv1.NewClusterRoleBindingV1,
+		corev1.NewDefaultServiceAccountV1,
+		corev1.NewConfigMapV1,
+		corev1.NewConfigMapV1Data,
 		corev1.NewNamespaceV1,
+		corev1.NewResourceQuotaV1,
+		corev1.NewSecretV1Data,
+		rbacv1.NewRoleBindingV1,
+		corev1.NewServiceAccountV1,
+		rbacv1.NewRoleV1,
+		schedulingv1.NewPriorityClassV1,
 	}
 }
 

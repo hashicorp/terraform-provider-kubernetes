@@ -618,7 +618,6 @@ func containerFields(isUpdatable bool) map[string]*schema.Schema {
 		"restart_policy": {
 			Type:        schema.TypeString,
 			Optional:    true,
-			Computed:    true,
 			ForceNew:    !isUpdatable,
 			Description: "Restart policy for designating init container as a sidecar. Can only be `Always`. More info: https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/#pod-sidecar-containers.",
 			ValidateFunc: validation.StringInSlice([]string{

@@ -1320,6 +1320,44 @@ func TestAccKubernetesDeploymentV1_with_restart_policy(t *testing.T) {
 	})
 }
 
+func TestAccKubernetesDeploymentV1_initContainerRestartPolicyInsert(t *testing.T) {
+	var conf appsv1.Deployment
+	name := fmt.Sprintf("tf-acc-test-%s", acctest.RandStringFromCharSet(10, acctest.CharSetAlphaNum))
+	resourceName := "kubernetes_deployment_v1.test"
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:          func() { testAccPreCheck(t) },
+		ProviderFactories: testAccProviderFactories,
+		CheckDestroy:      testAccCheckKubernetesDeploymentV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccKubernetesDeploymentV1Config_initContainerRestartPolicy(name, busyboxImage, false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(resourceName, "spec.0.template.0.spec.0.init_container.0.restart_policy", ""),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.template.0.spec.0.init_container.1.restart_policy", "Always"),
+				),
+			},
+			{ // Insert an init container in front, so the one without restart_policy moves to the old sidecar's position.
+				Config: testAccKubernetesDeploymentV1Config_initContainerRestartPolicy(name, busyboxImage, true),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckKubernetesDeploymentV1Exists(resourceName, &conf),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.template.0.spec.0.init_container.0.restart_policy", ""),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.template.0.spec.0.init_container.1.restart_policy", ""),
+					resource.TestCheckResourceAttr(resourceName, "spec.0.template.0.spec.0.init_container.2.restart_policy", "Always"),
+					func(s *terraform.State) error {
+						for _, c := range conf.Spec.Template.Spec.InitContainers[:2] {
+							if c.RestartPolicy != nil {
+								return fmt.Errorf("init container %q has restartPolicy %q, want unset", c.Name, *c.RestartPolicy)
+							}
+						}
+						return nil
+					},
+				),
+			},
+		},
+	})
+}
+
 func testAccCheckKubernetesDeploymentForceNew(old, new *appsv1.Deployment, wantNew bool) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		if wantNew {
@@ -1566,6 +1604,58 @@ func testAccKubernetesDeploymentV1Config_with_restart_policy(name, imageName, re
   }
 }
 `, name, imageName, restartPolicy)
+}
+
+func testAccKubernetesDeploymentV1Config_initContainerRestartPolicy(name, imageName string, insertFirst bool) string {
+	first := ""
+	if insertFirst {
+		first = fmt.Sprintf(`init_container {
+          name    = "c"
+          image   = "%s"
+          command = ["true"]
+        }`, imageName)
+	}
+	return fmt.Sprintf(`resource "kubernetes_deployment_v1" "test" {
+  metadata {
+    name = "%s"
+  }
+  spec {
+    replicas = 1
+    selector {
+      match_labels = {
+        TestLabelOne = "one"
+      }
+    }
+    template {
+      metadata {
+        labels = {
+          TestLabelOne = "one"
+        }
+      }
+      spec {
+        container {
+          name    = "main"
+          image   = "%s"
+          command = ["sleep", "300"]
+        }
+        %s
+        init_container {
+          name    = "a"
+          image   = "%s"
+          command = ["true"]
+        }
+        init_container {
+          name           = "b"
+          image          = "%s"
+          restart_policy = "Always"
+          command        = ["sleep", "300"]
+        }
+        termination_grace_period_seconds = 1
+      }
+    }
+  }
+}
+`, name, imageName, first, imageName, imageName)
 }
 
 func testAccKubernetesDeploymentV1Config_initContainer(namespace, name, imageName, imageName1, memory, envName, initName, initCommand, pullPolicy string) string {

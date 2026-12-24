@@ -1,0 +1,3 @@
+```release-note:bug
+`kubernetes_pod_v1`, `kubernetes_deployment_v1` and other workload resources: Fix init containers keeping a `restart_policy` that the configuration no longer sets when init containers are inserted or reordered.
+```

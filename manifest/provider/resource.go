@@ -116,12 +116,12 @@ func (ps *RawProviderServer) TFTypeFromOpenAPI(ctx context.Context, gvk schema.G
 			return nil, hints, fmt.Errorf("cannot get resource type from OpenAPI (%s): %s", gvk.String(), err)
 		}
 	}
-	// remove "status" attribute from resource type
-	if tsch.Is(tftypes.Object{}) && !status {
+	if tsch.Is(tftypes.Object{}) {
 		ot := tsch.(tftypes.Object)
 		atts := make(map[string]tftypes.Type)
 		for k, t := range ot.AttributeTypes {
-			if k != "status" {
+			// remove "status" attribute from resource type unless requested
+			if k != "status" || status {
 				atts[k] = t
 			}
 		}

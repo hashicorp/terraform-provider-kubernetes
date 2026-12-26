@@ -8,7 +8,10 @@ package acceptance
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/terraform-provider-kubernetes/manifest/provider"
@@ -158,5 +161,106 @@ func TestDataSourceKubernetesResources(t *testing.T) {
 		"data.kubernetes_resources.example.objects.0.metadata.labels.test": "terraform",
 		"data.kubernetes_resources.example.objects.1.metadata.labels.test": "terraform",
 		"data.kubernetes_resources.example.objects.2.metadata.labels.test": "terraform",
+	})
+}
+
+func TestDataSourceKubernetesResource_CustomResource(t *testing.T) {
+	ctx := context.Background()
+
+	reattachInfo, err := provider.ServeTest(ctx, hclog.Default(), t)
+	if err != nil {
+		t.Errorf("Failed to create provider instance: %q", err)
+	}
+
+	kind := strings.Title(randString(8))
+	plural := strings.ToLower(kind) + "s"
+	group := "terraform.io"
+	version := "v1"
+	groupVersion := group + "/" + version
+	crd := fmt.Sprintf("%s.%s", plural, group)
+
+	name := strings.ToLower(randName())
+	namespace := "default"
+
+	tfvars := TFVARS{
+		"name":          name,
+		"namespace":     namespace,
+		"kind":          kind,
+		"plural":        plural,
+		"group":         group,
+		"group_version": groupVersion,
+		"cr_version":    version,
+	}
+
+	// STEP 1: Create a CRD whose schema does not declare apiVersion, kind and metadata
+	step1 := tfhelper.RequireNewWorkingDir(ctx, t)
+	step1.SetReattachInfo(ctx, reattachInfo)
+	defer func() {
+		step1.Destroy(ctx)
+		step1.Close()
+		k8shelper.AssertResourceDoesNotExist(t, "apiextensions.k8s.io/v1", "customresourcedefinitions", crd)
+	}()
+
+	tfconfig := loadTerraformConfig(t, "CustomResourceDefinition/customresourcedefinition.tf", tfvars)
+	step1.SetConfig(ctx, tfconfig)
+	step1.Init(ctx)
+	step1.Apply(ctx)
+	k8shelper.AssertResourceExists(t, "apiextensions.k8s.io/v1", "customresourcedefinitions", crd)
+
+	// wait for API to finish ingesting the CRD
+	time.Sleep(5 * time.Second) //lintignore:R018
+
+	// STEP 2: Create a custom resource to use as a data source
+	reattachInfo2, err := provider.ServeTest(ctx, hclog.Default(), t)
+	if err != nil {
+		t.Errorf("Failed to create additional provider instance: %q", err)
+	}
+	step2 := tfhelper.RequireNewWorkingDir(ctx, t)
+	step2.SetReattachInfo(ctx, reattachInfo2)
+	defer func() {
+		step2.Destroy(ctx)
+		step2.Close()
+		k8shelper.AssertResourceDoesNotExist(t, groupVersion, kind, name)
+	}()
+
+	tfconfig = loadTerraformConfig(t, "CustomResource/custom_resource.tf", tfvars)
+	step2.SetConfig(ctx, tfconfig)
+	step2.Init(ctx)
+	step2.Apply(ctx)
+
+	// STEP 3: Read the custom resource using both data sources
+	step3 := tfhelper.RequireNewWorkingDir(ctx, t)
+	step3.SetReattachInfo(ctx, reattachInfo2)
+	defer func() {
+		step3.Destroy(ctx)
+		step3.Close()
+	}()
+
+	tfconfig = loadTerraformConfig(t, "datasource-customresource/test.tf", tfvars)
+	step3.SetConfig(ctx, tfconfig)
+	step3.Init(ctx)
+	err = step3.Apply(ctx)
+	if err != nil {
+		t.Fatal(err.Error())
+	}
+
+	s3, err := step3.State(ctx)
+	if err != nil {
+		t.Fatalf("Failed to retrieve terraform state: %q", err)
+	}
+	tfstate := tfstatehelper.NewHelper(s3)
+
+	tfstate.AssertAttributeLen(t, "data.kubernetes_resources.test.objects", 1)
+	tfstate.AssertAttributeValues(t, tfstatehelper.AttributeValues{
+		"data.kubernetes_resource.test.object.apiVersion":             groupVersion,
+		"data.kubernetes_resource.test.object.kind":                   kind,
+		"data.kubernetes_resource.test.object.metadata.name":          name,
+		"data.kubernetes_resource.test.object.metadata.namespace":     namespace,
+		"data.kubernetes_resource.test.object.data":                   "this is a test",
+		"data.kubernetes_resources.test.objects.0.apiVersion":         groupVersion,
+		"data.kubernetes_resources.test.objects.0.kind":               kind,
+		"data.kubernetes_resources.test.objects.0.metadata.name":      name,
+		"data.kubernetes_resources.test.objects.0.metadata.namespace": namespace,
+		"data.kubernetes_resources.test.objects.0.data":               "this is a test",
 	})
 }

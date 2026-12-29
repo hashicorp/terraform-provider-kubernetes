@@ -9,12 +9,16 @@ on:
       - "_examples/kubernetes_manifest/**"
       - "**.go"
   pull_request:
+    # ready_for_review: run when a draft is marked ready. Not labeled: a run that skips on an
+    # unrelated label would replace an earlier result on the same commit.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
       - v3-major-release
     paths:
       - "_examples/kubernetes_manifest/**"
       - "**.go"
+      - ".github/workflows/check_examples.yaml"
   workflow_dispatch:
 
 env:
@@ -22,6 +26,8 @@ env:
 
 jobs:
   check:
+    # Skipped on draft PRs without the `pr/run-acc-tests` label. The label takes effect on the next push.
+    if: ${{ !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'pr/run-acc-tests') }}
     runs-on: ubuntu-latest
     strategy:
       matrix:

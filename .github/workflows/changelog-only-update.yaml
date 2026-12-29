@@ -1,0 +1,58 @@
+name: Check for a changelog-only PR update
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        required: true
+        type: string
+    outputs:
+      skip:
+        value: ${{ jobs.check.outputs.skip }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.compare.outputs.skip }}
+    steps:
+      - id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          WORKFLOW: ${{ inputs.workflow }}
+          # Must match the run-name in acceptance_test_dfa.yaml, acceptance_tests_kind.yaml,
+          # manifest_acc.yaml and check_examples.yaml; the previous run is looked up by this title.
+          RUN_TITLE: 'PR #${{ github.event.number }} on ${{ github.event.pull_request.base.sha }}'
+        run: |
+          # Only trust complete, forward comparisons; GitHub caps the files array at 300.
+          if ! comparison=$(gh api "repos/$REPO/compare/$BEFORE...$AFTER?per_page=1"); then
+            echo "::warning::Could not compare PR heads; running tests."
+            exit 0
+          fi
+          if ! jq -e '
+            def changelog: . == "CHANGELOG.md" or test("\\A\\.changelog/[^/]+\\.txt\\z");
+            .status == "ahead" and (.files | length > 0 and length < 300) and
+            all(.files[]; (.filename | changelog) and
+              (.status != "renamed" or (.previous_filename | changelog)))
+          ' <<< "$comparison" >/dev/null; then
+            echo "Not a verified changelog-only update; running tests."
+            exit 0
+          fi
+
+          # The title records the base at trigger time, even if the base branch has since advanced.
+          if ! runs=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?event=pull_request&head_sha=$BEFORE&per_page=100"); then
+            echo "::warning::Could not verify the previous workflow run; running tests."
+            exit 0
+          fi
+          if jq -e --arg title "$RUN_TITLE" '
+            first(.workflow_runs[] | select(.display_title == $title)) |
+            .status == "completed" and .conclusion == "success"
+          ' <<< "$runs" >/dev/null; then
+            echo "Reusing successful acceptance run for $BEFORE ($RUN_TITLE)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No matching successful acceptance run; running tests."
+          fi

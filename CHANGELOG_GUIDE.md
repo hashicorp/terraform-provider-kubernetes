@@ -25,6 +25,13 @@ CHANGELOG entries are expected to be txt files created inside this folder
 be linked when the CHANGELOG is generated. So for example, if your pull request is
 \#1234, your file name would be `.changelog/1234.txt`.
 
+On an open PR, a follow-up push that only edits `CHANGELOG.md` or `.changelog/*.txt`
+can reuse the previous successful kind, manifest, deferred-actions, or examples run.
+Each suite checks its own result for the previous PR head and the same base commit;
+if it cannot verify a pass, it runs normally. The changelog check still runs.
+Only a new commit on top of the previous head qualifies: an amended or rebased
+commit (force-push) runs the full suites. Re-running a workflow also forces a full run.
+
 While for git commit messages, we expect the leading subject to be more specific
 as to the section it updates, for example a change with k8s might be:
 

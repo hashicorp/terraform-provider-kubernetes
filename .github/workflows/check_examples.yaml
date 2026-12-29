@@ -1,4 +1,8 @@
 name: Check examples
+# Must match RUN_TITLE in changelog-only-update.yaml: that workflow finds the
+# previous run by this title to decide whether a changelog-only push can skip tests.
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} on {1}', github.event.number, github.event.pull_request.base.sha) || github.workflow }}
 
 on:
   push:
@@ -15,13 +19,25 @@ on:
     paths:
       - "_examples/kubernetes_manifest/**"
       - "**.go"
+      - ".github/workflows/check_examples.yaml"
+      - ".github/workflows/changelog-only-update.yaml"
   workflow_dispatch:
 
 env:
   KUBECONFIG: ${{ github.workspace }}/.kube/config
 
 jobs:
+  changelog_update:
+    if: github.event.action == 'synchronize' && github.run_attempt == '1'
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/changelog-only-update.yaml
+    with:
+      workflow: check_examples.yaml
   check:
+    needs: changelog_update
+    if: ${{ !cancelled() && needs.changelog_update.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:

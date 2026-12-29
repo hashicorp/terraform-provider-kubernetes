@@ -106,8 +106,9 @@ func dataSourceKubernetesServiceAccountV1Read(ctx context.Context, d *schema.Res
 		return diagMsg
 	}
 
+	// Kubernetes mounts the token when the field is unset, so nil must read as true.
 	if svcAcc.AutomountServiceAccountToken == nil {
-		err = d.Set("automount_service_account_token", false)
+		err = d.Set("automount_service_account_token", true)
 		if err != nil {
 			diagMsg = append(diagMsg, diag.FromErr(err)...)
 			return diagMsg

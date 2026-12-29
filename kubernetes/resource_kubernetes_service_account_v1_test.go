@@ -6,6 +6,8 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"testing"
 
@@ -15,6 +17,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	restclient "k8s.io/client-go/rest"
 
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
@@ -384,6 +388,52 @@ func testAccCheckKubernetesServiceAccountV1Destroy(s *terraform.State) error {
 	}
 
 	return nil
+}
+
+// serviceAccountTestMeta returns provider metadata whose API server always answers with serviceAccountJSON.
+func serviceAccountTestMeta(t *testing.T, serviceAccountJSON string) providerMetadata {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, serviceAccountJSON)
+	}))
+	t.Cleanup(srv.Close)
+	cs, err := kubernetes.NewForConfig(&restclient.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return providerMetadata{mainClientset: cs}
+}
+
+func TestServiceAccountV1_readAutomountServiceAccountToken(t *testing.T) {
+	cases := map[string]struct {
+		json     string
+		expected bool
+	}{
+		// `kubectl create serviceaccount` leaves the field unset, which Kubernetes treats as true.
+		"unset is read as true": {
+			json:     `{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"demo","namespace":"default"}}`,
+			expected: true,
+		},
+		"explicit false is read as false": {
+			json:     `{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"demo","namespace":"default"},"automountServiceAccountToken":false}`,
+			expected: false,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			meta := serviceAccountTestMeta(t, tc.json)
+			d := resourceKubernetesServiceAccountV1("").TestResourceData()
+			d.SetId("default/demo")
+
+			if diags := resourceKubernetesServiceAccountV1Read(context.Background(), d, meta); diags.HasError() {
+				t.Fatalf("unexpected error: %v", diags)
+			}
+			if got := d.Get("automount_service_account_token").(bool); got != tc.expected {
+				t.Fatalf("automount_service_account_token = %t, expected %t", got, tc.expected)
+			}
+		})
+	}
 }
 
 func testAccCheckKubernetesServiceAccountV1Exists(n string, obj *corev1.ServiceAccount) resource.TestCheckFunc {

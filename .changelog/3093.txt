@@ -1,0 +1,3 @@
+```release-note:bug
+`resource/kubernetes_service_account`, `resource/kubernetes_service_account_v1`, `data-source/kubernetes_service_account` and `data-source/kubernetes_service_account_v1`: Fix `automount_service_account_token` being read as `false` when unset on the Kubernetes object. Kubernetes defaults this to `true`, so the value is now read as `true`, which lets `automount_service_account_token = false` be applied and drift detected.
+```

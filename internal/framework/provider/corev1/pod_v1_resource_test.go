@@ -1894,33 +1894,6 @@ func testAccCheckKubernetesPodForceNew(old, new *api.Pod, wantNew bool) resource
 	}
 }
 
-func testAccCheckKubernetesServiceAccountV1Exists(n string, obj *api.ServiceAccount) resource.TestCheckFunc {
-	return func(s *terraform.State) error {
-		rs, ok := s.RootModule().Resources[n]
-		if !ok {
-			return fmt.Errorf("not found: %s", n)
-		}
-
-		conn, err := kubetest.Clientset()
-		if err != nil {
-			return err
-		}
-
-		namespace, name, err := kubernetes.IdParts(rs.Primary.ID)
-		if err != nil {
-			return err
-		}
-
-		out, err := conn.CoreV1().ServiceAccounts(namespace).Get(context.Background(), name, metav1.GetOptions{})
-		if err != nil {
-			return err
-		}
-
-		*obj = *out
-		return nil
-	}
-}
-
 func testAccCheckKubernetesPersistentVolumeClaimV1IsDestroyed(obj *api.PersistentVolumeClaim) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		meta := obj.GetObjectMeta()

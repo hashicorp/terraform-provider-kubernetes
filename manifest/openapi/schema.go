@@ -4,7 +4,6 @@
 package openapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,14 +35,10 @@ func resolveSchemaRef(ref *openapi3.SchemaRef, defs map[string]*openapi3.SchemaR
 	// These are exceptional situations that require non-standard types.
 	switch sid {
 	case "io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.v1.JSONSchemaProps":
-		t := openapi3.Schema{
-			Type: "",
-		}
+		t := openapi3.Schema{}
 		return &t, nil
 	case "io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.v1beta1.JSONSchemaProps":
-		t := openapi3.Schema{
-			Type: "",
-		}
+		t := openapi3.Schema{}
 		return &t, nil
 	}
 
@@ -67,15 +62,8 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 	// Check if attribute type is tagged as 'x-kubernetes-preserve-unknown-fields' in OpenAPI.
 	// If so, we add a type hint to indicate this and return DynamicPseudoType for this attribute,
 	// since we have no further structural information about it.
-	if xpufJSON, ok := elem.Extensions[manifest.PreserveUnknownFieldsLabel]; ok {
-		var xpuf bool
-		v, err := xpufJSON.(json.RawMessage).MarshalJSON()
-		if err == nil {
-			err = json.Unmarshal(v, &xpuf)
-			if err == nil && xpuf {
-				th[ap.String()] = manifest.PreserveUnknownFieldsLabel
-			}
-		}
+	if xpuf, ok := elem.Extensions[manifest.PreserveUnknownFieldsLabel].(bool); ok && xpuf {
+		th[ap.String()] = manifest.PreserveUnknownFieldsLabel
 	}
 
 	// check if type is in cache
@@ -85,40 +73,32 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 	// 		return t.(tftypes.Type), nil
 	// 	}
 	// }
-	switch elem.Type {
-	case "string":
+	switch {
+	case elem.Type.Is("string"):
 		if elem.Format == "int-or-string" {
 			th[ap.String()] = "io.k8s.apimachinery.pkg.util.intstr.IntOrString"
 		}
 		return tftypes.String, nil
 
-	case "boolean":
+	case elem.Type.Is("boolean"):
 		return tftypes.Bool, nil
 
-	case "number":
+	case elem.Type.Is("number"):
 		return tftypes.Number, nil
 
-	case "integer":
+	case elem.Type.Is("integer"):
 		return tftypes.Number, nil
 
-	case "":
-		if xv, ok := elem.Extensions["x-kubernetes-int-or-string"]; ok {
-			xb, err := xv.(json.RawMessage).MarshalJSON()
-			if err != nil {
-				return tftypes.DynamicPseudoType, nil
-			}
-			var x bool
-			err = json.Unmarshal(xb, &x)
-			if err == nil && x {
-				th[ap.String()] = "io.k8s.apimachinery.pkg.util.intstr.IntOrString"
-				return tftypes.String, nil
-			}
+	case elem.Type.IsEmpty() || elem.Type.Is(""):
+		if x, ok := elem.Extensions["x-kubernetes-int-or-string"].(bool); ok && x {
+			th[ap.String()] = "io.k8s.apimachinery.pkg.util.intstr.IntOrString"
+			return tftypes.String, nil
 		}
 		return tftypes.DynamicPseudoType, nil // this is where DynamicType is set for when an attribute is tagged as 'x-kubernetes-preserve-unknown-fields'
 
-	case "array":
+	case elem.Type.Is("array"):
 		switch {
-		case elem.Items != nil && elem.AdditionalProperties == nil: // normal array - translates to a tftypes.List
+		case elem.Items != nil && elem.AdditionalProperties.Schema == nil: // normal array - translates to a tftypes.List
 			it, err := resolveSchemaRef(elem.Items, defs)
 			if err != nil {
 				return nil, fmt.Errorf("failed to resolve schema for items: %s", err)
@@ -137,8 +117,8 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 				typeCache.Store(h, t)
 			}
 			return t, nil
-		case elem.AdditionalProperties != nil && elem.Items == nil: // "overriden" array - translates to a tftypes.Tuple
-			it, err := resolveSchemaRef(elem.AdditionalProperties, defs)
+		case elem.AdditionalProperties.Schema != nil && elem.Items == nil: // "overriden" array - translates to a tftypes.Tuple
+			it, err := resolveSchemaRef(elem.AdditionalProperties.Schema, defs)
 			if err != nil {
 				return nil, fmt.Errorf("failed to resolve schema for items: %s", err)
 			}
@@ -151,10 +131,10 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 			return t, nil
 		}
 
-	case "object":
+	case elem.Type.Is("object"):
 
 		switch {
-		case elem.Properties != nil && elem.AdditionalProperties == nil:
+		case elem.Properties != nil && elem.AdditionalProperties.Schema == nil:
 			// this is a standard OpenAPI object
 			atts := make(map[string]tftypes.Type, len(elem.Properties))
 			for p, v := range elem.Properties {
@@ -175,9 +155,9 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 			}
 			return t, nil
 
-		case elem.Properties == nil && elem.AdditionalProperties != nil:
+		case elem.Properties == nil && elem.AdditionalProperties.Schema != nil:
 			// this is how OpenAPI defines associative arrays
-			s, err := resolveSchemaRef(elem.AdditionalProperties, defs)
+			s, err := resolveSchemaRef(elem.AdditionalProperties.Schema, defs)
 			if err != nil {
 				return nil, fmt.Errorf("failed to resolve schema: %s", err)
 			}
@@ -192,7 +172,7 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 			}
 			return t, nil
 
-		case elem.Properties == nil && elem.AdditionalProperties == nil:
+		case elem.Properties == nil && elem.AdditionalProperties.Schema == nil:
 			// this is a strange case, encountered with io.k8s.apimachinery.pkg.apis.meta.v1.FieldsV1 and also io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.v1.CustomResourceSubresourceStatus
 			t = tftypes.DynamicPseudoType
 			if herr == nil {
@@ -203,7 +183,7 @@ func getTypeFromSchema(elem *openapi3.Schema, stackdepth uint64, typeCache *sync
 		}
 	}
 
-	return nil, fmt.Errorf("unknown type: %s", elem.Type)
+	return nil, fmt.Errorf("unknown type: %v", elem.Type.Slice())
 }
 
 func isTypeFullyKnown(t tftypes.Type) bool {

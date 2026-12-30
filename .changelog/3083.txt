@@ -1,0 +1,3 @@
+```release-note:note
+`resource/kubernetes_secret_v1_data`: Migrated from SDKv2 to the Plugin Framework. No configuration changes needed. After upgrading, you may see a one-time update for `data = {}` (only with `-refresh=false`) or for `null` entries in `data`. These updates only change Terraform state, not the Secret. See the [Plugin Framework upgrade guide](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/guides/plugin-framework-upgrade-guide#resource-kubernetes_secret_v1_data) for details.
+```

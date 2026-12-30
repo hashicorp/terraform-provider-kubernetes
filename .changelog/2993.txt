@@ -1,0 +1,19 @@
+```release-note:note
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Migrated from SDKv2 to the Plugin Framework, keeping the existing resource addresses and configuration syntax. You do not need to re-import existing accounts. The first plan may show one-time updates to Terraform state that do not change the ServiceAccount. Terraform 1.8 or later supports `moved` blocks from the deprecated `kubernetes_service_account` and `kubernetes_default_service_account` resources. See the [Plugin Framework upgrade guide](https://registry.terraform.io/providers/hashicorp/kubernetes/latest/docs/guides/plugin-framework-upgrade-guide#resource-kubernetes_service_account_v1-and-kubernetes_default_service_account_v1) for details.
+```
+
+```release-note:note
+`resource/kubernetes_default_service_account_v1`: Import and `moved` blocks now reject identifiers that do not name the `default` ServiceAccount, instead of importing another account that the next plan would replace. Existing state that refers to another account still refreshes and plans as before.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Validate that `metadata.labels` and `metadata.annotations` entries contain non-null strings. Previously accepted null entries are now rejected during planning; omit those entries or provide string values. Entire maps may still be omitted or set to `null`.
+```
+
+```release-note:breaking-change
+`resource/kubernetes_service_account_v1`: Setting both `metadata.name` and `metadata.generate_name` is now rejected during plan, including `generate_name = ""`. Earlier versions allowed it, but the Kubernetes API ignores `generate_name` whenever `name` is set. To keep the existing ServiceAccount, remove `generate_name` if it is `""`; otherwise remove `name` and keep the original `generate_name`, because removing a non-empty `generate_name` replaces the ServiceAccount.
+```
+
+```release-note:bug
+`resource/kubernetes_service_account_v1`, `resource/kubernetes_default_service_account_v1`: Fix imports that planned no changes with `automount_service_account_token = false` even though Kubernetes mounts the token by default when the API field is unset. Terraform now plans an in-place update to disable automounting on the ServiceAccount. See [#3093](https://github.com/hashicorp/terraform-provider-kubernetes/issues/3093).
+```

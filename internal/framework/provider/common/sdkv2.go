@@ -44,3 +44,34 @@ func SDKv2MapToFramework(ctx context.Context, m map[string]string) (types.Map, d
 	}
 	return types.MapValueFrom(ctx, types.StringType, m)
 }
+
+// SDKv2NamespacedMetadataToFramework converts one metadata element of SDKv2 state, as read by a
+// MoveState from the deprecated resource, into the framework model. Absent and empty label and
+// annotation maps stay distinct. SDKv2 stores an unset generate_name as "", which becomes null:
+// left as "", a plan with -refresh=false compares "" against null and RequiresReplace recreates
+// the object.
+func SDKv2NamespacedMetadataToFramework(ctx context.Context, m SDKv2NamespacedMetadataV0) (NamespacedMetadataModel, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	meta := NamespacedMetadataModel{
+		MetadataModel: MetadataModel{
+			MetadataBase: MetadataBase{
+				Name:            types.StringValue(m.Name),
+				Generation:      types.Int64Value(m.Generation),
+				ResourceVersion: types.StringValue(m.ResourceVersion),
+				UID:             types.StringValue(m.UID),
+			},
+			GenerateName: types.StringNull(),
+		},
+		Namespace: types.StringValue(m.Namespace),
+	}
+	if m.GenerateName != "" {
+		meta.GenerateName = types.StringValue(m.GenerateName)
+	}
+
+	var d diag.Diagnostics
+	meta.Labels, d = SDKv2MapToFramework(ctx, m.Labels)
+	diags.Append(d...)
+	meta.Annotations, d = SDKv2MapToFramework(ctx, m.Annotations)
+	diags.Append(d...)
+	return meta, diags
+}

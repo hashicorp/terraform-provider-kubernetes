@@ -32,6 +32,10 @@ import (
 // list-level RequiresReplace would compare the whole object, including the nested computed
 // values the framework marks unknown on any non-empty plan and the "" SDKv2 stored for unset
 // bound_object_ref fields.
+//
+// SizeAtLeast(1) rejects an empty spec or bound_object_ref list. SDKv2 read zero blocks as
+// omitted and kept the computed values, but a configured [] cannot be planned as the prior
+// state, so it would force a new token. Omission is expressed with null instead.
 func (r *TokenRequestV1) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "TokenRequest requests a token for a given service account.",
@@ -48,6 +52,7 @@ func (r *TokenRequestV1) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Optional:            true,
 				Computed:            true,
 				Validators: []validator.List{
+					listvalidator.SizeAtLeast(1),
 					listvalidator.SizeAtMost(1),
 				},
 				PlanModifiers: []planmodifier.List{
@@ -71,6 +76,7 @@ func (r *TokenRequestV1) Schema(_ context.Context, _ resource.SchemaRequest, res
 							Optional:            true,
 							Computed:            true,
 							Validators: []validator.List{
+								listvalidator.SizeAtLeast(1),
 								listvalidator.SizeAtMost(1),
 							},
 							PlanModifiers: []planmodifier.List{

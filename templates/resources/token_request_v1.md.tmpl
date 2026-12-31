@@ -18,6 +18,10 @@ description: |-
 
 ## Upgrading the provider
 
+~> **Breaking change in 4.0:** a configuration that uses `spec` or `bound_object_ref` block
+syntax fails with `Unsupported block type` until it is changed as shown below. Existing state
+and tokens are kept.
+
 In 4.0, `spec` and its `bound_object_ref` are list attributes instead of blocks.
 Change `spec { ... }` to `spec = [{ ... }]`, and `bound_object_ref { ... }` to
 `bound_object_ref = [{ ... }]`:
@@ -47,14 +51,29 @@ spec = [{
 ```
 
 Both stay lists of at most one element, so references such as `spec[0].audiences` and
-`spec[0].bound_object_ref[0].name` do not change. `metadata` remains a block. Replace a
-dynamic `spec` or `bound_object_ref` block with a list expression.
+`spec[0].bound_object_ref[0].name` do not change. `metadata` remains a block.
 
-Existing state upgrades in place, and the token is not reissued. A configuration that sets
-`bound_object_ref` without all four of its arguments plans a one-time in-place update that
-changes only Terraform state. So does one with `labels = {}` or `annotations = {}`. With
+Replace a dynamic `spec` or `bound_object_ref` block with a conditional expression that is
+`null`, not an empty list, when the block would have been left out. An empty list is
+rejected, because in 3.x zero blocks meant the argument was omitted:
+
+```terraform
+spec = length(var.audiences) == 0 ? null : [{
+  audiences = var.audiences
+}]
+```
+
+Existing state upgrades in place, and the token is not reissued. The first plan can show a
+one-time in-place update that changes only Terraform state. Expect it for a token request
+that does not set `labels` or `annotations`, which 3.x recorded as `{}` on refresh, and for
+one that sets `bound_object_ref` without all four of its arguments. With
 `terraform plan -refresh=false`, every token request upgraded from 3.x plans this update
 once.
+
+After the upgrade, an unset `metadata.generate_name`, and an unset argument of a configured
+`bound_object_ref`, read as `null` instead of `""`. An output or expression that reads one
+of them changes once, so the first `terraform plan -detailed-exitcode` can return 2 even when
+no resource changes. Compare such values with `null`, not `""`.
 
 As in 3.x, leaving out `spec`, or any of its arguments, keeps the values the API server
 chose when the token was issued, and changing a `spec` argument issues a new token.

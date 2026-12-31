@@ -515,6 +515,28 @@ func TestAccKubernetesTokenRequestV1_boundObjectRefSizeLimit(t *testing.T) {
 	})
 }
 
+// An empty spec or bound_object_ref list would force a new token over state that holds the
+// API server's values, where SDKv2 read zero blocks as omitted; null is the omitted form.
+func TestAccKubernetesTokenRequestV1_emptyListsRejected(t *testing.T) {
+	name := acctest.RandomWithPrefix("tf-acc-token")
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccMuxProtoV6ProviderFactories,
+		CheckDestroy:             testAccCheckTokenRequestV1Destroy,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccKubernetesTokenRequestV1Config_emptySpec(name),
+				ExpectError: regexp.MustCompile(`must\s+contain\s+at\s+least\s+1\s+elements`),
+			},
+			{
+				Config:      testAccKubernetesTokenRequestV1Config_emptyBoundObjectRef(name),
+				ExpectError: regexp.MustCompile(`must\s+contain\s+at\s+least\s+1\s+elements`),
+			},
+		},
+	})
+}
+
 func TestAccKubernetesTokenRequestV1_missingMetadata(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -991,6 +1013,29 @@ func testAccKubernetesTokenRequestV1Config_twoBoundObjectRefs(name string) strin
       { kind = "Secret", name = "one" },
       { kind = "Secret", name = "two" },
     ]
+  }]
+}
+`, name)
+}
+
+func testAccKubernetesTokenRequestV1Config_emptySpec(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_token_request_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec = []
+}
+`, name)
+}
+
+func testAccKubernetesTokenRequestV1Config_emptyBoundObjectRef(name string) string {
+	return fmt.Sprintf(`resource "kubernetes_token_request_v1" "test" {
+  metadata {
+    name = %[1]q
+  }
+  spec = [{
+    audiences        = ["api"]
+    bound_object_ref = []
   }]
 }
 `, name)

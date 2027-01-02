@@ -1,0 +1,7 @@
+```release-note:breaking-change
+`resource/kubernetes_token_request_v1`: `spec` and its `bound_object_ref` change from blocks to list arguments. Change `spec { ... }` to `spec = [{ ... }]` and `bound_object_ref { ... }` to `bound_object_ref = [{ ... }]`; references such as `spec[0].audiences` do not change. Replace a `dynamic` `spec` or `bound_object_ref` block with an expression that is `null` when the block would have been left out, since an empty list is rejected. See the resource's upgrade section.
+```
+
+```release-note:enhancement
+`resource/kubernetes_token_request_v1`: Migrate to the Terraform Plugin Framework. The resource type name and existing state are kept, and the token is not reissued. A token request without `labels` or `annotations`, or with a `bound_object_ref` that leaves out any of its arguments, can show a one-time in-place update that changes only Terraform state. An unset `metadata.generate_name`, and an unset argument of a configured `bound_object_ref`, now read as `null` instead of `""`.
+```

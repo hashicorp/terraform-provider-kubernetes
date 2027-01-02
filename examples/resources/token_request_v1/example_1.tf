@@ -8,15 +8,16 @@ resource "kubernetes_token_request_v1" "test" {
   metadata {
     name = kubernetes_service_account_v1.test.metadata.0.name
   }
-  spec {
+  spec = [{
     audiences = [
       "api",
       "vault",
       "factors"
     ]
-  }
+  }]
 }
 
 output "tokenValue" {
-  value = kubernetes_token_request_v1.test.token
+  value     = kubernetes_token_request_v1.test.token
+  sensitive = true
 }

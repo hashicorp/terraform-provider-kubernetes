@@ -329,9 +329,6 @@ func Provider() *schema.Provider {
 			"kubernetes_labels":      resourceKubernetesLabels(),
 			"kubernetes_annotations": resourceKubernetesAnnotations(),
 
-			// authentication
-			"kubernetes_token_request_v1": resourceKubernetesTokenRequestV1(),
-
 			// node
 			"kubernetes_runtime_class_v1": resourceKubernetesRuntimeClassV1(),
 		},
